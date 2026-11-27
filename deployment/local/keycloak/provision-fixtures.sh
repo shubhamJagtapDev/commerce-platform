@@ -56,5 +56,8 @@ if [ -z "$maintainer_subject" ]; then
     exit 1
 fi
 printf '%s' "$maintainer_subject" > /opt/keycloak/fixture-output/commerce.catalog-security.fixture-subject
+printf '%s' "$maintainer_subject" > /opt/keycloak/fixture-output/commerce.local-bearer.fixture-subject
+
+/bin/sh /opt/keycloak/provision/configure-local-maintainer.sh
 
 echo "Keycloak private synthetic fixtures provisioned."

@@ -10,6 +10,10 @@ paths:
     post:
       operationId: createCatalogAuthorizationProbe
       summary: Prove the catalog-maintainer authorization boundary.
+      description: >-
+        Catalog accepts its configured BFF authorized party. Explicitly enabled local
+        development also accepts the synthetic maintainer client with a live Keycloak
+        session. Both credentials require an active Catalog grant.
       security:
         - catalogBearer: []
       parameters:

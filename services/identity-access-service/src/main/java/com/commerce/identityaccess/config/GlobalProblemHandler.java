@@ -74,6 +74,9 @@ public class GlobalProblemHandler {
 
     @ExceptionHandler(GatewayRequestRejectedException.class)
     ProblemDetail gatewayRejected(GatewayRequestRejectedException exception) {
+        if (exception.status() == HttpStatus.SERVICE_UNAVAILABLE) {
+            LOGGER.warn("Local maintainer session validation dependency unavailable");
+        }
         String type = "urn:commerce:problem:"
                 + exception.code().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
         ProblemDetail problem = problem(exception.status(), type, "Gateway request rejected");

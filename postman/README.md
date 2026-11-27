@@ -53,3 +53,24 @@ The collection's BFF tests accept the contract's meaningful outcomes (201/200, 4
 ## Contract coverage
 
 The collection covers every operation in `contracts/openapi/identity-access-v1.yaml` and `contracts/openapi/catalog-v1.yaml`: liveness/readiness, OIDC discovery and login redirect, CSRF retrieval, direct Catalog bearer authorization, BFF gateway authorization, idempotency replay shape, and the documented Problem responses.
+
+## COM-85 local maintainer login and logout
+
+1. Start the stack with `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev start`.
+2. Set the local `localMaintainerClientSecret` value from `IDENTITY_LOCAL_BEARER_CLIENT_SECRET` in `.env`.
+3. Set the local maintainer and customer fixture password values from `.env`.
+4. Run `05 - Local maintainer bearer access` in collection order with the local environment.
+
+The folder gets two separate Keycloak logins. It commits a Catalog probe through the gateway, logs out the first login, and tries its copied access token before it expires. It also verifies that the first login cannot refresh and that the second login can still commit a probe. The runner keeps tokens in run-local variables.
+
+Run the same assertions from the repository root with:
+
+```sh
+scripts/verify-local-maintainer-postman.sh
+```
+
+The script uses a temporary local environment file and disables run reporting. The collection stays in the repository under the existing Commerce Platform workspace binding. Use Postman Local Mode to open the repository collection.
+
+Start with `./dev start` to return to the default BFF path. The local Keycloak provider denies password logins in this mode. The bootstrap also disables any previously enabled local password client. The `stg` and `prd` profiles reject local bearer enablement.
+
+Run `scripts/verify-local-maintainer-runtime.py` against the enabled Docker stack to verify grant denial and logout across restarts. This verification temporarily changes the synthetic Catalog grant and restarts Keycloak, Identity Access, and Catalog. Run it without concurrent use of the synthetic fixture.

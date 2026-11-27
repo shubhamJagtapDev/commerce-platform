@@ -1,0 +1,25 @@
+$kind: http-request
+order: 3000
+url: "{{identityBaseUrl}}/api/v1/catalog/authorization-probes"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{$guid}}"
+  X-Authenticated-Subject: forged-subject
+  X-Authenticated-Role: forged-role
+body:
+  type: json
+  content: '{"purpose":"COM_46_AUTHORIZATION_GATE"}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Identity headers alone do not authorize the probe', function () {
+        pm.response.to.have.status(401);
+      });
+      pm.test('Returns the expected Problem code', function () {
+        pm.expect(pm.response.json().code).to.eql('AUTHENTICATION_REQUIRED');
+      });

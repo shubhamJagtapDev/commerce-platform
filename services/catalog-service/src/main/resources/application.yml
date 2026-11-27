@@ -30,6 +30,9 @@ spring:
           jwk-set-uri: ${CATALOG_OIDC_JWK_SET_URI:http://keycloak:8080/realms/commerce/protocol/openid-connect/certs}
 
 commerce:
+  local-bearer:
+    enabled: ${COMMERCE_LOCAL_BEARER_ENABLED:false}
+    client-secret: ${IDENTITY_LOCAL_BEARER_CLIENT_SECRET:}
   catalog-security:
     issuer: ${CATALOG_OIDC_ISSUER:http://localhost:8082/realms/commerce}
     jwk-set-uri: ${CATALOG_OIDC_JWK_SET_URI:http://keycloak:8080/realms/commerce/protocol/openid-connect/certs}

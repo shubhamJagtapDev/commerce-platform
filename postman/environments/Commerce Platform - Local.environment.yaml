@@ -28,3 +28,5 @@ values:
     value: ''
   - key: idempotencyKey
     value: ''
+  - key: localMaintainerClientSecret
+    value: ''

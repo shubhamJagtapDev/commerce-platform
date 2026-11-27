@@ -1,0 +1,64 @@
+#!/bin/sh
+set -eu
+
+KCADM=/opt/keycloak/bin/kcadm.sh
+CLIENT_ID=identity-access-local-maintainer
+FLOW=commerce-local-maintainer-grant
+PROVIDER=commerce-local-maintainer
+CLIENT_CONFIG=/opt/keycloak/provision/local-maintainer-client.json
+
+client_uuid="$("$KCADM" get clients -r commerce -q "clientId=$CLIENT_ID" --fields id --format csv --noquotes)"
+case "${COMMERCE_LOCAL_BEARER_ENABLED:-false}" in
+    false)
+        if [ -n "$client_uuid" ]; then
+            "$KCADM" update "clients/$client_uuid" -r commerce -s enabled=false
+        fi
+        exit 0
+        ;;
+    true) ;;
+    *)
+        echo "COMMERCE_LOCAL_BEARER_ENABLED must be true or false." >&2
+        exit 1
+        ;;
+esac
+: "${IDENTITY_LOCAL_BEARER_CLIENT_SECRET:?Local maintainer client secret is required}"
+
+# Disable any previous client until its grant flow and credentials are reconciled.
+if [ -n "$client_uuid" ]; then
+    "$KCADM" update "clients/$client_uuid" -r commerce -s enabled=false
+fi
+
+find_flow() {
+    flow_rows="$("$KCADM" get authentication/flows -r commerce --fields id,alias --format csv --noquotes)" || return
+    printf '%s\n' "$flow_rows" | sed -n "s/^\([^,]*\),$FLOW$/\1/p"
+}
+flow_id="$(find_flow)"
+if [ -z "$flow_id" ]; then
+    "$KCADM" create 'authentication/flows/direct%20grant/copy' -r commerce -s "newName=$FLOW" >/dev/null
+    flow_id="$(find_flow)"
+fi
+: "${flow_id:?Local maintainer grant flow is missing}"
+
+find_execution() {
+    execution_rows="$("$KCADM" get "authentication/flows/$FLOW/executions" \
+        -r commerce --fields id,providerId --format csv --noquotes)" || return
+    printf '%s\n' "$execution_rows" | sed -n "s/^\([^,]*\),$PROVIDER$/\1/p"
+}
+execution_id="$(find_execution)"
+if [ -z "$execution_id" ]; then
+    "$KCADM" create "authentication/flows/$FLOW/executions/execution" -r commerce -s "provider=$PROVIDER" >/dev/null
+    execution_id="$(find_execution)"
+fi
+: "${execution_id:?Local maintainer grant check is missing}"
+"$KCADM" update "authentication/flows/$FLOW/executions" -r commerce -n \
+    -s "id=$execution_id" -s requirement=REQUIRED -s priority=40
+
+if [ -z "$client_uuid" ]; then
+    client_uuid="$("$KCADM" create clients -r commerce -f "$CLIENT_CONFIG" -i -s enabled=false)"
+fi
+: "${client_uuid:?Local maintainer client is missing}"
+"$KCADM" update "clients/$client_uuid" -r commerce -f "$CLIENT_CONFIG" \
+    -s "authenticationFlowBindingOverrides.direct_grant=$flow_id" \
+    -s "secret=$IDENTITY_LOCAL_BEARER_CLIENT_SECRET" -s enabled=true
+
+echo "Local synthetic maintainer client configured."

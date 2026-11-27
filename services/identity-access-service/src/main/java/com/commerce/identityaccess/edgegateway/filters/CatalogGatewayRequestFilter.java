@@ -5,6 +5,7 @@ import com.commerce.identityaccess.auth.models.PrincipalContext;
 import com.commerce.identityaccess.auth.models.ResolvedBffSession;
 import com.commerce.identityaccess.auth.services.BffSessionService;
 import com.commerce.identityaccess.edgegateway.GatewayRequestRejectedException;
+import com.commerce.identityaccess.edgegateway.LocalMaintainerBearer;
 import com.commerce.identityaccess.edgegateway.config.GatewayRouteSpec;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
@@ -21,15 +22,21 @@ public final class CatalogGatewayRequestFilter implements Function<ServerRequest
     private final GatewayRouteSpec route;
     private final BffSessionService sessionService;
 
-    public CatalogGatewayRequestFilter(GatewayRouteSpec route, BffSessionService sessionService) {
+    private final LocalMaintainerBearer localMaintainerBearer;
+
+    public CatalogGatewayRequestFilter(
+            GatewayRouteSpec route, BffSessionService sessionService, LocalMaintainerBearer localMaintainerBearer) {
         this.route = route;
         this.sessionService = sessionService;
+        this.localMaintainerBearer = localMaintainerBearer;
     }
 
     @Override
     public ServerRequest apply(ServerRequest request) {
         enforceLimits(request);
-        String accessToken = sessionService.resolveMaintainerAccessToken(maintainerPrincipal(request));
+        String accessToken = localMaintainerBearer.selects(request.servletRequest())
+                ? localMaintainerBearer.validatedToken(request.servletRequest())
+                : sessionService.resolveMaintainerAccessToken(maintainerPrincipal(request));
         return sanitizedRequest(request, accessToken);
     }
 

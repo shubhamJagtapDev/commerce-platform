@@ -4,15 +4,19 @@ set -Eeuo pipefail
 workspace_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$workspace_dir"
 
+local_bearer_enabled="${COMMERCE_LOCAL_BEARER_ENABLED-}"
 source .env
+local_bearer_enabled="${local_bearer_enabled:-${COMMERCE_LOCAL_BEARER_ENABLED:-false}}"
 temporary_dir="$(mktemp -d)"
 verification_step="initializing"
 admin_token=""
 mixed_role_user_id=""
 mixed_roles_payload=""
 registration_user_ids=()
+local_bearer_session=""
 
 cleanup() {
+  close_local_bearer_session || true
   if [[ -n "$admin_token" && -n "$mixed_role_user_id" && -n "$mixed_roles_payload" ]]; then
     curl --silent --show-error --max-time 5 \
       --request DELETE \
@@ -506,6 +510,62 @@ verify_accepted_login() {
   verify_catalog_authorization_gate "$name" "$cookie_jar" "$csrf_response"
 }
 
+close_local_bearer_session() {
+  [[ -n "$local_bearer_session" ]] || return 0
+  jq -jr '@uri "refresh_token=\(.refresh_token)"' <<<"$local_bearer_session" |
+    curl --silent --show-error --fail --max-time 5 \
+      --netrc-file "$temporary_dir/local-bearer.netrc" \
+      --header 'Content-Type: application/x-www-form-urlencoded' \
+      --data-binary @- --output /dev/null \
+      http://localhost:8082/realms/commerce/protocol/openid-connect/logout
+  local_bearer_session=""
+}
+
+verify_mixed_authentication() {
+  local cookie_jar="$1"
+  local csrf_token="$2"
+  local idempotency_key="$3"
+  local authorization="$temporary_dir/local-bearer.headers"
+  local response="$temporary_dir/mixed-auth-probe.json"
+
+  verification_step="maintainer: obtain a local bearer token for mixed credentials"
+  printf 'machine localhost login identity-access-local-maintainer password %s\n' \
+    "$IDENTITY_LOCAL_BEARER_CLIENT_SECRET" > "$temporary_dir/local-bearer.netrc"
+  local_bearer_session="$(curl --silent --show-error --fail --max-time 5 \
+    --netrc-file "$temporary_dir/local-bearer.netrc" \
+    --data-urlencode 'grant_type=password' \
+    --data-urlencode 'username=synthetic-maintainer' \
+    --data-urlencode "password=$IDENTITY_FIXTURE_MAINTAINER_PASSWORD" \
+    http://localhost:8082/realms/commerce/protocol/openid-connect/token)"
+  jq -er '"Authorization: Bearer " + .access_token' <<<"$local_bearer_session" > "$authorization"
+
+  local status
+  local scenario
+  for scenario in csrf origin; do
+    local origin='http://localhost:8080'
+    local csrf='invalid-csrf-token'
+    if [[ "$scenario" == "origin" ]]; then
+      origin='https://different.example'
+      csrf="$csrf_token"
+    fi
+    verification_step="maintainer: reject invalid $scenario with both cookie and bearer present"
+    status="$(curl --silent --show-error --max-time 5 \
+      --cookie "$cookie_jar" \
+      --header "@$authorization" \
+      --header 'Content-Type: application/json' \
+      --header "Origin: $origin" \
+      --header "X-CSRF-TOKEN: $csrf" \
+      --header "Idempotency-Key: $idempotency_key" \
+      --data '{"purpose":"COM_46_AUTHORIZATION_GATE"}' \
+      --output "$response" --write-out '%{http_code}' \
+      http://localhost:8080/api/v1/catalog/authorization-probes)"
+    [[ "$status" == "403" ]]
+    jq -e '.status == 403 and .type == "urn:commerce:problem:csrf-rejected"' "$response" >/dev/null
+  done
+  close_local_bearer_session
+  echo "BFF origin and CSRF controls with mixed credentials: PASS"
+}
+
 verify_catalog_authorization_gate() {
   local name="$1"
   local cookie_jar="$2"
@@ -538,6 +598,9 @@ verify_catalog_authorization_gate() {
       http://localhost:8080/api/v1/catalog/authorization-probes)"
     [[ "$rejected_csrf_status" == "403" ]]
     jq -e '.status == 403 and .code == "CSRF_REJECTED"' "$rejected_csrf_response" >/dev/null
+    if [[ "$local_bearer_enabled" == "true" ]]; then
+      verify_mixed_authentication "$cookie_jar" "$csrf_token" "$idempotency_key"
+    fi
   fi
   verification_step="$name: invoke the catalog authorization probe"
   first_status="$(curl --silent --show-error --max-time 5 \

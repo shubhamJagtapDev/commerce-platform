@@ -63,6 +63,67 @@ paths:
                 $ref: "#/components/schemas/CsrfToken"
         "401":
           $ref: "#/components/responses/MissingSession"
+  /api/v1/catalog/authorization-probes:
+    post:
+      operationId: gatewayCatalogAuthorizationProbe
+      summary: Forward a protected Catalog authorization probe.
+      description: >-
+        The session cookie selects BFF credentials and requires the same-origin and
+        X-CSRF-Token checks. Without a session cookie, explicitly enabled local
+        development accepts a valid synthetic maintainer bearer token with an active
+        Keycloak session. Catalog checks its own grant before writing.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1authorization-probes/post/parameters/0"
+      requestBody:
+        $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1authorization-probes/post/requestBody"
+      responses:
+        "200":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1authorization-probes/post/responses/200"
+        "201":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1authorization-probes/post/responses/201"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor, origin, CSRF, or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          $ref: "./catalog-v1.yaml#/components/responses/Conflict"
+        "413":
+          description: Gateway request size limit exceeded.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: Gateway admission limit exceeded.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /actuator/health/liveness:
     get:
       operationId: identityLiveness
@@ -78,6 +139,15 @@ paths:
         "503":
           description: An authoritative dependency is unavailable.
 components:
+  securitySchemes:
+    bffSession:
+      type: apiKey
+      in: cookie
+      name: commerce-session
+    localMaintainerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
   schemas:
     CsrfToken:
       type: object
@@ -98,6 +168,8 @@ components:
           type: string
         status:
           type: integer
+        code:
+          type: string
   responses:
     AuthenticationFailed:
       description: Generic authentication failure without provider details.

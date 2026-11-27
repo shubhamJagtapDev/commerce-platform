@@ -1,0 +1,27 @@
+$kind: http-request
+order: 10000
+url: "{{keycloakBaseUrl}}/realms/{{realm}}/protocol/openid-connect/token"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: basic
+  credentials:
+    username: identity-access-local-maintainer
+    password: "{{localMaintainerClientSecret}}"
+body:
+  type: urlencoded
+  content:
+    grant_type: "refresh_token"
+    refresh_token: "{{firstRefreshToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Refresh did not restore the terminated login', function () {
+        pm.response.to.have.status(400);
+      });
+      pm.test('Keycloak denied the grant', function () {
+        pm.expect(pm.response.json().error).to.eql('invalid_grant');
+      });

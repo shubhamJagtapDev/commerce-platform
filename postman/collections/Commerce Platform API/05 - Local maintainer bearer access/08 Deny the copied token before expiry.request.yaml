@@ -1,0 +1,32 @@
+$kind: http-request
+order: 8000
+url: "{{identityBaseUrl}}/api/v1/catalog/authorization-probes"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{$guid}}"
+  X-Authenticated-Subject: forged-subject
+  X-Authenticated-Role: forged-role
+  Authorization: "Bearer {{copiedAccessToken}}"
+body:
+  type: json
+  content: '{"purpose":"COM_46_AUTHORIZATION_GATE"}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.test('The copied token has not reached its natural expiry', function () {
+        pm.expect(Date.now()).to.be.below(Number(pm.variables.get('copiedAccessTokenExpiry')));
+      });
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The gateway denies the terminated login', function () {
+        pm.response.to.have.status(401);
+      });
+      pm.test('Returns the expected Problem code', function () {
+        pm.expect(pm.response.json().code).to.eql('AUTHENTICATION_REQUIRED');
+      });
