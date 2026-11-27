@@ -24,7 +24,7 @@ Use `./dev reset` only when intentionally deleting local database volumes.
 For every implementation, refactoring, debugging, or code-review task:
 
 1. Read `docs/development/java-spring-boot-coding-standards.md`
-   before changing or reviewing Java, Spring, API, persistence,
+   before reviewing Java, Spring, API, persistence,
    migration, configuration, or test code.
 2. Treat MUST and MUST NOT rules as mandatory.
 3. Follow SHOULD rules unless the change explains why another
@@ -52,3 +52,42 @@ History uses Conventional Commit subjects such as `feat(platform): ...`. Jira wo
 ## Security & Agent Instructions
 
 Product-management and design work also follows `docs/product/AGENTS.md`. Never commit `.env`, credentials, tokens, PII-bearing logs, or build output. Agents must inspect applicable requirements and the coding standard before editing, preserve unrelated changes, review the final diff, and report checks not run. Reviews should cite concrete file/line violations and distinguish required fixes from optional improvements.
+
+## Agent skills
+
+### Issue tracker
+
+Use Jira Commerce (`COM-*`) for work items. Before reading or
+changing tracked work, read `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+For issue triage, use the five roles mapped in
+`docs/agents/triage-labels.md`.
+
+### Domain docs
+
+This repository uses multiple domain contexts. Before exploring
+a capability, follow `docs/agents/domain.md` and read the relevant
+glossaries listed in `GLOSSARY-MAP.md`.
+
+## Response style
+
+Use ASD-STE100 Simplified Technical English, Issue 9, for English prose
+in progress updates, questions, explanations, and final replies.
+
+### Writing rules
+
+- Use the official writing rules and dictionary. Use approved words
+  with their approved meanings and parts of speech.
+- Use technical nouns and verbs as permitted by the standard.
+- Use the same term for the same concept throughout a reply.
+- Prefer active voice. Give one instruction per step.
+- Limit procedural sentences to 20 words and descriptive sentences
+  to 25 words.
+- Copy commands, file paths, identifiers, and quotations exactly.
+
+### Compliance
+
+Claim ASD-STE100 compliance only after checking the reply against
+the official writing rules and dictionary.
