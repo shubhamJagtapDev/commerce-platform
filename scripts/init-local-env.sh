@@ -54,4 +54,10 @@ ensure_value IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD "$fixture_non_maintainer_p
 ensure_value IDENTITY_FIXTURE_MAINTAINER_PASSWORD "$fixture_maintainer_password"
 ensure_value IDENTITY_FIXTURE_LOCKOUT_PASSWORD "$fixture_lockout_password"
 
+ensure_value IDENTITY_LOCAL_CUSTOMER_CLIENT_SECRET "$(openssl rand -hex 32)"
+
+ensure_value IDENTITY_LOCAL_CUSTOMER_MOCK_INGRESS_KEY "$(openssl rand -hex 32)"
+
+ensure_value IDENTITY_FIXTURE_CUSTOMER_B_PASSWORD "$(openssl rand -hex 32)"
+
 echo "Ensured secret-safe local overrides at .env (mode 600, git-ignored)."

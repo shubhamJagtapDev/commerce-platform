@@ -23,18 +23,21 @@ case "${1:-help}" in
   start)
     scripts/init-local-env.sh
     run_gradle :extensions:keycloak-registration-gate:jar
-    "${compose[@]}" up --build -d
+    if [[ "${COMMERCE_LOCAL_BEARER_ENABLED:-false}" == true ]]; then
+      compose+=(-f deployment/local/compose.customer.yaml)
+    fi
+    "${compose[@]}" up --build -d --remove-orphans
     ;;
   test)
     run_gradle clean check
     ;;
   stop)
     [[ -f .env ]] || scripts/init-local-env.sh
-    "${compose[@]}" down
+    "${compose[@]}" down --remove-orphans
     ;;
   reset)
     [[ -f .env ]] || scripts/init-local-env.sh
-    "${compose[@]}" down --volumes
+    "${compose[@]}" down --remove-orphans --volumes
     ;;
   status)
     [[ -f .env ]] || scripts/init-local-env.sh
@@ -52,8 +55,14 @@ case "${1:-help}" in
     curl --fail --silent http://localhost:8082/realms/commerce/.well-known/openid-configuration | grep -q '"issuer":"http://localhost:8082/realms/commerce"'
     scripts/verify-keycloak-realm-drift.sh
     scripts/verify-bff-oidc-flow.sh
-    curl --fail --silent http://localhost:8080/actuator/gatewayRoutes | grep -q '"routeCount":1'
-    curl --fail --silent http://localhost:8080/actuator/gatewayRoutes | grep -q 'catalog-authorization-probe'
+    gateway_routes="$(curl --fail --silent http://localhost:8080/actuator/gatewayRoutes)"
+    jq -e 'any(.routes[]; .id == "catalog-authorization-probe")' <<<"$gateway_routes" >/dev/null
+    if [[ -n "$("${compose[@]}" ps --services | awk '$0 == "local-customer-mock"')" ]]; then
+      jq -e '.routeCount == 3 and ([.routes[] | select(.access == "CUSTOMER") | .method] | sort == ["GET", "PUT"])' \
+        <<<"$gateway_routes" >/dev/null
+    else
+      jq -e '.routeCount == 1' <<<"$gateway_routes" >/dev/null
+    fi
     [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' \
       --request POST \
       --header 'Content-Type: application/json' \

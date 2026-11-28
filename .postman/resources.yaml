@@ -7,3 +7,5 @@ localResources:
     - ../contracts/openapi/catalog-v1.yaml
     - ../contracts/openapi/identity-access-v1.yaml
     - ../contracts/openapi/local-maintainer-keycloak-v1.yaml
+    - ../contracts/openapi/local-customer-mock-v1.yaml
+    - ../contracts/openapi/local-customer-keycloak-v1.yaml

@@ -10,7 +10,9 @@ import com.commerce.identityaccess.auth.services.BffSessionCookieService;
 import com.commerce.identityaccess.auth.services.BffSessionService;
 import com.commerce.identityaccess.auth.services.OidcBffAuthenticationSuccessHandler;
 import com.commerce.identityaccess.auth.services.SafeOidcAuthenticationFailureHandler;
+import com.commerce.identityaccess.edgegateway.GatewayRouteRegistry;
 import com.commerce.identityaccess.edgegateway.LocalMaintainerBearer;
+import com.commerce.identityaccess.edgegateway.config.LocalCustomerBearerProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -37,20 +39,28 @@ public class SecurityConfiguration {
             BffSessionService sessionService,
             BffSessionCookieService cookieService,
             AuthProperties authProperties,
-            LocalMaintainerBearer localMaintainerBearer)
+            LocalMaintainerBearer localMaintainerBearer,
+            LocalCustomerBearerProperties localCustomer)
             throws Exception {
         BffSessionAuthenticationFilter sessionFilter =
                 new BffSessionAuthenticationFilter(sessionService, cookieService);
         UnsafeRequestOriginFilter originFilter = new UnsafeRequestOriginFilter(authProperties);
         var catalogProbe = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes");
+        var customerReads = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.GET, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
+        var customerWrites = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.PUT, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
         return http.securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
                 .requestCache(cache -> cache.requestCache(new NullRequestCache()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .csrf(csrf -> csrf.csrfTokenRepository(new SessionBoundCsrfTokenRepository())
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                         .ignoringRequestMatchers(
-                                request -> catalogProbe.matches(request) && localMaintainerBearer.selects(request)))
+                                request -> catalogProbe.matches(request) && localMaintainerBearer.selects(request),
+                                request -> localCustomer.enabled()
+                                        && customerWrites.matches(request)
+                                        && localMaintainerBearer.selects(request)))
                 .addFilterBefore(sessionFilter, CsrfFilter.class)
                 .addFilterAfter(originFilter, BffSessionAuthenticationFilter.class)
                 .authorizeHttpRequests(authorize -> authorize
@@ -66,6 +76,10 @@ public class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers("/bff/csrf")
                         .authenticated()
+                        .requestMatchers(request -> localCustomer.enabled()
+                                && (customerReads.matches(request) || customerWrites.matches(request)))
+                        .access((authentication, context) ->
+                                new AuthorizationDecision(localMaintainerBearer.selects(context.getRequest())))
                         .requestMatchers(catalogProbe)
                         .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
                                                 .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)

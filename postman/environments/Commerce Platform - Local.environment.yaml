@@ -30,3 +30,7 @@ values:
     value: ''
   - key: localMaintainerClientSecret
     value: ''
+  - key: localCustomerClientSecret
+    value: ''
+  - key: fixtureCustomerBPassword
+    value: ''

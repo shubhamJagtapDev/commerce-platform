@@ -74,3 +74,32 @@ The script uses a temporary local environment file and disables run reporting. T
 Start with `./dev start` to return to the default BFF path. The local Keycloak provider denies password logins in this mode. The bootstrap also disables any previously enabled local password client. The `stg` and `prd` profiles reject local bearer enablement.
 
 Run `scripts/verify-local-maintainer-runtime.py` against the enabled Docker stack to verify grant denial and logout across restarts. This verification temporarily changes the synthetic Catalog grant and restarts Keycloak, Identity Access, and Catalog. Run it without concurrent use of the synthetic fixture.
+
+## COM-86 local customer ownership
+
+1. Start the stack with `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev start`.
+2. Open the repository collection in Postman Local Mode under Commerce Platform.
+3. Select the local environment.
+4. Set these current values from the local `.env`.
+
+| Postman variable | Local setting |
+| --- | --- |
+| `localCustomerClientSecret` | `IDENTITY_LOCAL_CUSTOMER_CLIENT_SECRET` |
+| `fixtureCustomerPassword` | `IDENTITY_FIXTURE_CUSTOMER_PASSWORD` |
+| `fixtureCustomerBPassword` | `IDENTITY_FIXTURE_CUSTOMER_B_PASSWORD` |
+
+Run `06 - Local customer bearer access` in collection order. The folder acquires both tokens, checks resource ownership in both directions, and checks logout and refresh denial. It holds tokens in run-local variables.
+
+Run the same collection from the repository root with:
+
+```sh
+scripts/verify-local-customer-postman.sh
+```
+
+The CLI reads a temporary environment file with user-only permissions. It disables Postman run reporting. The collection and its tests stay on disk.
+
+Local startup prepares both bindings in Identity Access. It synchronizes the protected Keycloak profile attribute and verifies both issued claims before the gateway admits customer requests. If initialization fails, customer admission fails closed and Catalog remains available. The mock has no published port. The gateway adds a private ingress credential and forwards the original signed token. Mock values are held in memory and reset when the mock restarts.
+
+Run `./dev start` without the enablement setting to return to the default local configuration.
+
+Run `scripts/verify-local-customer-runtime.py` for profile protection, direct ingress denial, and logout across restarts. Run it without concurrent use of the synthetic customers.

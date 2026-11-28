@@ -1,0 +1,19 @@
+$kind: http-request
+order: 10000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerBId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerBToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("The owner can read the original value", function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json()).to.deep.equal({accountId: pm.variables.get("customerBId"), value: "customer-b"});
+      });

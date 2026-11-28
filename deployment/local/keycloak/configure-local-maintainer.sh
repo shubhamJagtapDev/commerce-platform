@@ -7,6 +7,12 @@ FLOW=commerce-local-maintainer-grant
 PROVIDER=commerce-local-maintainer
 CLIENT_CONFIG=/opt/keycloak/provision/local-maintainer-client.json
 
+customer_client=identity-access-local-customer
+customer_uuid="$("$KCADM" get clients -r commerce -q "clientId=$customer_client" --fields id --format csv --noquotes)"
+if [ -n "$customer_uuid" ]; then
+    "$KCADM" update "clients/$customer_uuid" -r commerce -s enabled=false
+fi
+
 client_uuid="$("$KCADM" get clients -r commerce -q "clientId=$CLIENT_ID" --fields id --format csv --noquotes)"
 case "${COMMERCE_LOCAL_BEARER_ENABLED:-false}" in
     false)
@@ -62,3 +68,15 @@ fi
     -s "secret=$IDENTITY_LOCAL_BEARER_CLIENT_SECRET" -s enabled=true
 
 echo "Local synthetic maintainer client configured."
+
+if [ "${COMMERCE_LOCAL_CUSTOMER_ENABLED:-false}" = true ]; then
+    : "${IDENTITY_LOCAL_CUSTOMER_CLIENT_SECRET:?Local customer client secret is required}"
+    customer_config=/opt/keycloak/provision/local-customer-client.json
+    if [ -z "$customer_uuid" ]; then
+        customer_uuid="$("$KCADM" create clients -r commerce -f "$customer_config" -i)"
+    fi
+    : "${customer_uuid:?Local customer client is missing}"
+    "$KCADM" update "clients/$customer_uuid" -r commerce -f "$customer_config" \
+        -s "authenticationFlowBindingOverrides.direct_grant=$flow_id" \
+        -s "secret=$IDENTITY_LOCAL_CUSTOMER_CLIENT_SECRET"
+fi

@@ -73,15 +73,19 @@ public class GlobalProblemHandler {
     }
 
     @ExceptionHandler(GatewayRequestRejectedException.class)
-    ProblemDetail gatewayRejected(GatewayRequestRejectedException exception) {
+    ResponseEntity<ProblemDetail> gatewayRejected(GatewayRequestRejectedException exception) {
         if (exception.status() == HttpStatus.SERVICE_UNAVAILABLE) {
-            LOGGER.warn("Local maintainer session validation dependency unavailable");
+            LOGGER.warn("Gateway admission or downstream dependency unavailable");
         }
         String type = "urn:commerce:problem:"
                 + exception.code().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
         ProblemDetail problem = problem(exception.status(), type, "Gateway request rejected");
         problem.setProperty("code", exception.code());
-        return problem;
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(exception.status());
+        if (exception.status() == HttpStatus.TOO_MANY_REQUESTS) {
+            response.header("Retry-After", "1");
+        }
+        return response.body(problem);
     }
 
     @ExceptionHandler(ResourceAccessException.class)

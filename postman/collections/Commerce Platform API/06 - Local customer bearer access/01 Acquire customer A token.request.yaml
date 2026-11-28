@@ -1,0 +1,36 @@
+$kind: http-request
+order: 1000
+url: "{{keycloakBaseUrl}}/realms/{{realm}}/protocol/openid-connect/token"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: basic
+  credentials:
+    username: identity-access-local-customer
+    password: "{{localCustomerClientSecret}}"
+body:
+  type: urlencoded
+  content:
+    grant_type: "password"
+    username: "synthetic-customer"
+    password: "{{fixtureCustomerPassword}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Customer A received valid login credentials", function () {
+        pm.response.to.have.status(200);
+        const tokens = pm.response.json();
+        const claims = JSON.parse(require("buffer").Buffer.from(tokens.access_token.split(".")[1], "base64").toString());
+        const accountId = claims.customer_account_id;
+        pm.expect(typeof accountId === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(accountId)).to.be.true;
+        pm.expect(claims.aud).to.include("local-customer-mock");
+        pm.expect(claims.azp).to.eql("identity-access-local-customer");
+        pm.expect(Boolean(tokens.refresh_token)).to.be.true;
+        pm.variables.set("customerAToken", tokens.access_token);
+        pm.variables.set("customerARefresh", tokens.refresh_token);
+        pm.variables.set("customerAId", accountId);
+        pm.variables.set("customerAExpiry", claims.exp * 1000);
+      });

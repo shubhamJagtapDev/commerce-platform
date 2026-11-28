@@ -61,7 +61,17 @@ public final class GatewayRouteValidator {
             throw new IllegalStateException("Maintainer Catalog routes require the reviewed one-second deadline");
         }
         String host = route.target().getHost();
-        if (host == null || !(host.equals("catalog-service") || host.equals("localhost") || host.equals("127.0.0.1"))) {
+        if (route.access() == GatewayRouteSpec.AccessClass.CUSTOMER) {
+            if (!GatewayRouteRegistry.LOCAL_CUSTOMER_MOCK_HOST.equals(host)
+                    || !GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH.equals(route.path())
+                    || !Set.of("GET", "PUT").contains(route.method())
+                    || !"http".equals(route.target().getScheme())
+                    || route.target().getPort() != 8080
+                    || !Duration.ofSeconds(1).equals(route.deadline())) {
+                throw new IllegalStateException("Customer gateway route lacks the reviewed mock policy: " + route.id());
+            }
+        } else if (host == null
+                || !(host.equals("catalog-service") || host.equals("localhost") || host.equals("127.0.0.1"))) {
             throw new IllegalStateException(
                     "Gateway route target is not an approved private Catalog host: " + route.id());
         }

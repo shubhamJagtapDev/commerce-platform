@@ -57,6 +57,15 @@ public class CustomerAccountService {
                 account.accountId(), account.issuer(), account.subject(), account.securityEpoch());
     }
 
+    @Transactional(readOnly = true)
+    public boolean isActiveBinding(UUID accountId, String issuer, String subject) {
+        return repository
+                .findByIssuerAndSubject(issuer, subject)
+                .filter(account -> account.getStatus() == CustomerAccountStatus.ACTIVE)
+                .filter(account -> accountId.equals(account.getAccountId()))
+                .isPresent();
+    }
+
     private static CustomerAccount toAccount(CustomerAccountEntity entity) {
         return new CustomerAccount(
                 entity.getAccountId(),

@@ -1,8 +1,10 @@
 package com.commerce.identityaccess.customeraccount;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.commerce.identityaccess.auth.exceptions.MissingSessionException;
 import com.commerce.identityaccess.auth.models.CreatedBffSession;
@@ -10,6 +12,7 @@ import com.commerce.identityaccess.auth.models.OidcTokenBundle;
 import com.commerce.identityaccess.auth.models.PrincipalKind;
 import com.commerce.identityaccess.auth.models.ValidatedOidcPrincipal;
 import com.commerce.identityaccess.auth.services.BffSessionService;
+import com.commerce.identityaccess.customeraccount.exceptions.CustomerAccountBindingException;
 import com.commerce.identityaccess.customeraccount.models.CustomerAccount;
 import com.commerce.identityaccess.customeraccount.services.CustomerAccountService;
 import java.sql.Timestamp;
@@ -71,6 +74,26 @@ class CustomerAccountRepositoryTest {
 
             assertEquals(1, accountIds.size());
         }
+    }
+
+    @Test
+    void retryRecoversTheSameAccountAndNeverReactivatesAnInactiveBinding() {
+        String issuer = "https://id.example/realms/commerce";
+        String subject = "local-customer-fixture";
+        var accountId = customerAccountService.establish(issuer, subject).accountId();
+        var otherId = customerAccountService
+                .establish(issuer, "other-local-customer-fixture")
+                .accountId();
+
+        assertEquals(
+                accountId, customerAccountService.establish(issuer, subject).accountId());
+        assertTrue(customerAccountService.isActiveBinding(accountId, issuer, subject));
+        assertFalse(customerAccountService.isActiveBinding(otherId, issuer, subject));
+
+        jdbcTemplate.update("update customer_account set status = 'DISABLED' where account_id = ?", accountId);
+
+        assertThrows(CustomerAccountBindingException.class, () -> customerAccountService.establish(issuer, subject));
+        assertFalse(customerAccountService.isActiveBinding(accountId, issuer, subject));
     }
 
     @Test

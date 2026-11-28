@@ -1,0 +1,21 @@
+$kind: http-request
+order: 5000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerBId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerAToken}}"
+headers:
+  X-Customer-Account-Id: "{{customerBId}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Cross-owner read denied", function () {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().code).to.eql("RESOURCE_NOT_FOUND");
+      });

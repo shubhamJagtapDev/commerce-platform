@@ -1,0 +1,20 @@
+$kind: http-request
+order: 14000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerAId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerAToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("The unexpired copied token fails after logout", function () {
+        pm.expect(Date.now()).to.be.below(pm.variables.get("customerAExpiry"));
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().code).to.eql("AUTHENTICATION_REQUIRED");
+      });

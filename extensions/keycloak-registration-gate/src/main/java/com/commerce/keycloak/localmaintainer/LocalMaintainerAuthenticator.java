@@ -26,13 +26,12 @@ public final class LocalMaintainerAuthenticator implements Authenticator, Authen
         RealmModel realm = context.getRealm();
         RoleModel maintainer = realm.getRole("CATALOG_MAINTAINER");
         RoleModel customer = realm.getRole("CUSTOMER");
+        String client = context.getAuthenticationSession().getClient().getClientId();
         if (enabled
                 && user != null
-                && "synthetic-maintainer".equals(user.getUsername())
                 && maintainer != null
-                && user.hasRole(maintainer)
                 && customer != null
-                && !user.hasRole(customer)) {
+                && allowed(user, client, maintainer, customer)) {
             context.success();
             return;
         }
@@ -41,6 +40,21 @@ public final class LocalMaintainerAuthenticator implements Authenticator, Authen
                 .entity(Map.of("error", "invalid_grant", "error_description", "Invalid login"))
                 .build();
         context.failure(AuthenticationFlowError.INVALID_CREDENTIALS, denial);
+    }
+
+    private static boolean allowed(UserModel user, String client, RoleModel maintainer, RoleModel customer) {
+        return switch (client) {
+            case "identity-access-local-maintainer" ->
+                "synthetic-maintainer".equals(user.getUsername())
+                        && user.hasRole(maintainer)
+                        && !user.hasRole(customer);
+            case "identity-access-local-customer" ->
+                ("synthetic-customer".equals(user.getUsername()) || "synthetic-customer-b".equals(user.getUsername()))
+                        && user.hasRole(customer)
+                        && !user.hasRole(maintainer)
+                        && user.getAttributeStream("customer_account_id").count() == 1;
+            default -> false;
+        };
     }
 
     @Override
@@ -73,7 +87,7 @@ public final class LocalMaintainerAuthenticator implements Authenticator, Authen
 
     @Override
     public String getDisplayType() {
-        return "Commerce local synthetic maintainer";
+        return "Commerce local synthetic users";
     }
 
     @Override
@@ -83,7 +97,7 @@ public final class LocalMaintainerAuthenticator implements Authenticator, Authen
 
     @Override
     public String getHelpText() {
-        return "Restricts the local direct grant to the synthetic Catalog maintainer.";
+        return "Restricts local direct grants to the synthetic users for each client.";
     }
 
     @Override

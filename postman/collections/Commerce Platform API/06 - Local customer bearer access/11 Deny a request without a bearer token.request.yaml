@@ -1,0 +1,17 @@
+$kind: http-request
+order: 11000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerAId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Bearer credentials are required", function () {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().code).to.eql("AUTHENTICATION_REQUIRED");
+      });

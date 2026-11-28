@@ -158,9 +158,9 @@ def wait_until_ready(url):
 
 def verify_restart(session, independent):
     oidc("logout", 204, refresh_token=session["refresh_token"])
-    restart_services = ("keycloak", "identity-access-service", "catalog-service")
-    subprocess.run((*COMPOSE, "restart", *restart_services), check=True)
+    subprocess.run((*COMPOSE, "restart", "keycloak"), check=True)
     wait_until_ready(f"{ISSUER}/.well-known/openid-configuration")
+    subprocess.run((*COMPOSE, "restart", "identity-access-service", "catalog-service"), check=True)
     wait_until_ready(f"{GATEWAY}/actuator/health/readiness")
     wait_until_ready(f"{CATALOG}/actuator/health/readiness")
 

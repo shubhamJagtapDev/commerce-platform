@@ -120,6 +120,7 @@ submit_registration() {
     --data-urlencode 'lastName=Registration' \
     --data-urlencode 'password=registration-test-password-2026' \
     --data-urlencode 'password-confirm=registration-test-password-2026' \
+    --data-urlencode 'user.attributes.customer_account_id=6837be6a-d85a-4beb-a6d8-95c41f35d36c' \
     "$registration_action"
 }
 
@@ -221,6 +222,11 @@ verify_registration_entrypoint() {
     --header "Authorization: Bearer $admin_token" \
     "http://localhost:8082/admin/realms/commerce/users/$user_id/role-mappings/realm/composite" \
     | jq -e 'any(.[]; .name == "CUSTOMER")' >/dev/null
+  verification_step="registration: reject a caller-supplied account attribute"
+  curl --fail --silent --show-error --max-time 5 \
+    --header "Authorization: Bearer $admin_token" \
+    "http://localhost:8082/admin/realms/commerce/users/$user_id" \
+    | jq -e '(.attributes // {}) | has("customer_account_id") | not' >/dev/null
   verification_step="registration: reject replayed admission intent"
   local replay_username="registration-replay-$(openssl rand -hex 8)"
   local replay_cookie_jar="$temporary_dir/registration-replay.cookies"

@@ -8,6 +8,7 @@ import static org.springframework.cloud.gateway.server.mvc.handler.HandlerFuncti
 import com.commerce.identityaccess.auth.services.BffSessionService;
 import com.commerce.identityaccess.edgegateway.config.GatewayRouteSpec;
 import com.commerce.identityaccess.edgegateway.config.LocalBearerProperties;
+import com.commerce.identityaccess.edgegateway.config.LocalCustomerBearerProperties;
 import com.commerce.identityaccess.edgegateway.filters.CatalogGatewayRequestFilter;
 import com.commerce.identityaccess.edgegateway.filters.GatewayAdmissionFilter;
 import java.net.http.HttpClient;
@@ -24,7 +25,7 @@ import org.springframework.web.servlet.function.RouterFunction;
 import org.springframework.web.servlet.function.ServerResponse;
 
 @Configuration(proxyBeanMethods = false)
-@EnableConfigurationProperties(LocalBearerProperties.class)
+@EnableConfigurationProperties({LocalBearerProperties.class, LocalCustomerBearerProperties.class})
 public class CatalogGatewayConfiguration {
     @Bean
     ProxyExchange catalogGatewayProxyExchange(GatewayMvcProperties gatewayProperties) {
@@ -45,9 +46,6 @@ public class CatalogGatewayConfiguration {
             GatewayRouteRegistry registry,
             BffSessionService sessionService,
             LocalMaintainerBearer localMaintainerBearer) {
-        if (registry.routes().size() != 1) {
-            throw new IllegalStateException("COM-46 requires exactly one explicit Catalog gateway route");
-        }
         GatewayRouteSpec specification = registry.routes().getFirst();
         CatalogGatewayRequestFilter requestFilter =
                 new CatalogGatewayRequestFilter(specification, sessionService, localMaintainerBearer);

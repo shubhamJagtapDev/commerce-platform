@@ -1,0 +1,24 @@
+$kind: http-request
+order: 6000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerBId}}"
+method: PUT
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerAToken}}"
+headers:
+  X-Customer-Account-Id: "{{customerBId}}"
+body:
+  type: json
+  content: "{\"value\": \"unauthorized\", \"accountId\": \"{{customerBId}}\"}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Cross-owner update denied", function () {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().code).to.eql("RESOURCE_NOT_FOUND");
+      });
