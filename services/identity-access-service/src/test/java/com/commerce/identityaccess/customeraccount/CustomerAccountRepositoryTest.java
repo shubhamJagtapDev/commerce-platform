@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.commerce.identityaccess.auth.exceptions.AuthenticationFailureException;
+import com.commerce.identityaccess.auth.exceptions.BffLogoutUnavailableException;
 import com.commerce.identityaccess.auth.exceptions.MissingSessionException;
 import com.commerce.identityaccess.auth.models.CreatedBffSession;
 import com.commerce.identityaccess.auth.models.OidcTokenBundle;
@@ -18,6 +20,7 @@ import com.commerce.identityaccess.customeraccount.services.CustomerAccountServi
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -129,6 +132,48 @@ class CustomerAccountRepositoryTest {
 
         assertNull(session.principal().accountId());
         assertNull(session.principal().securityEpoch());
+    }
+
+    @Test
+    void localLogoutDeniesConcurrentCallbacksEvenWhenProviderLogoutCannotComplete() throws Exception {
+        String issuer = "http://localhost:8082/realms/commerce";
+        String subject = "concurrent-logout-customer";
+        Set<String> authorities = Set.of("ROLE_CUSTOMER");
+        var selected = new ValidatedOidcPrincipal(
+                issuer, subject, "selected-provider-login", PrincipalKind.CUSTOMER, authorities);
+        var separate = new ValidatedOidcPrincipal(
+                issuer, subject, "separate-provider-login", PrincipalKind.CUSTOMER, authorities);
+        var tokens = new OidcTokenBundle("id-token", "access-token", null);
+        CreatedBffSession session = sessionService.create(selected, tokens);
+        CreatedBffSession independent = sessionService.create(separate, tokens);
+        CountDownLatch start = new CountDownLatch(1);
+
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            var callback = executor.submit(() -> {
+                start.await();
+                try {
+                    return Optional.of(sessionService.create(selected, tokens));
+                } catch (AuthenticationFailureException exception) {
+                    return Optional.<CreatedBffSession>empty();
+                }
+            });
+            var logout = executor.submit(() -> {
+                start.await();
+                assertThrows(BffLogoutUnavailableException.class, () -> sessionService.logout(session.principal()));
+                return null;
+            });
+            start.countDown();
+            logout.get();
+            callback.get()
+                    .ifPresent(created -> assertThrows(
+                            MissingSessionException.class, () -> sessionService.resolve(created.rawHandle())));
+        }
+
+        assertThrows(MissingSessionException.class, () -> sessionService.resolve(session.rawHandle()));
+        assertThrows(AuthenticationFailureException.class, () -> sessionService.create(selected, tokens));
+        assertEquals(
+                independent.principal().accountId(),
+                sessionService.resolve(independent.rawHandle()).principal().accountId());
     }
 
     @Test

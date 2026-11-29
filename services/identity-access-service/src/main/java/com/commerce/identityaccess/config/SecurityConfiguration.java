@@ -2,6 +2,7 @@ package com.commerce.identityaccess.config;
 
 import com.commerce.identityaccess.auth.configs.AuthProperties;
 import com.commerce.identityaccess.auth.configs.SessionBoundCsrfTokenRepository;
+import com.commerce.identityaccess.auth.controllers.BffAuthenticationController;
 import com.commerce.identityaccess.auth.filters.BffSessionAuthenticationFilter;
 import com.commerce.identityaccess.auth.filters.UnsafeRequestOriginFilter;
 import com.commerce.identityaccess.auth.repositories.DatabaseAuthorizationRequestRepository;
@@ -42,8 +43,10 @@ public class SecurityConfiguration {
             LocalMaintainerBearer localMaintainerBearer,
             LocalCustomerBearerProperties localCustomer)
             throws Exception {
+        var endLogin = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, BffAuthenticationController.LOGOUT_PATH);
         BffSessionAuthenticationFilter sessionFilter =
-                new BffSessionAuthenticationFilter(sessionService, cookieService);
+                new BffSessionAuthenticationFilter(sessionService, cookieService, endLogin);
         UnsafeRequestOriginFilter originFilter = new UnsafeRequestOriginFilter(authProperties);
         var catalogProbe = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes");
@@ -54,9 +57,14 @@ public class SecurityConfiguration {
         return http.securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
                 .requestCache(cache -> cache.requestCache(new NullRequestCache()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .logout(logout -> logout.disable())
                 .csrf(csrf -> csrf.csrfTokenRepository(new SessionBoundCsrfTokenRepository())
                         .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
                         .ignoringRequestMatchers(
+                                request -> endLogin.matches(request)
+                                        && request.getAttribute(
+                                                        BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
+                                                == null,
                                 request -> catalogProbe.matches(request) && localMaintainerBearer.selects(request),
                                 request -> localCustomer.enabled()
                                         && customerWrites.matches(request)
@@ -76,10 +84,14 @@ public class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers("/bff/csrf")
                         .authenticated()
+                        .requestMatchers(endLogin)
+                        .permitAll()
                         .requestMatchers(request -> localCustomer.enabled()
                                 && (customerReads.matches(request) || customerWrites.matches(request)))
-                        .access((authentication, context) ->
-                                new AuthorizationDecision(localMaintainerBearer.selects(context.getRequest())))
+                        .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
+                                                .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
+                                        != null
+                                || localMaintainerBearer.selects(context.getRequest())))
                         .requestMatchers(catalogProbe)
                         .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
                                                 .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)

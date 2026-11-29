@@ -52,7 +52,8 @@ The collection's BFF tests accept the contract's meaningful outcomes (201/200, 4
 
 ## Contract coverage
 
-The collection covers every operation in `contracts/openapi/identity-access-v1.yaml` and `contracts/openapi/catalog-v1.yaml`: liveness/readiness, OIDC discovery and login redirect, CSRF retrieval, direct Catalog bearer authorization, BFF gateway authorization, idempotency replay shape, and the documented Problem responses.
+The collection covers liveness and readiness, OIDC discovery and login, CSRF retrieval, direct Catalog bearer authorization, BFF gateway authorization, idempotency replay, and Problem responses.
+The [BFF runbook](../docs/development/gate2-bff-local-runbook.md#customer-ownership-in-both-local-login-modes) gives the steps for comparing customer ownership and ending a BFF login.
 
 ## COM-85 local maintainer login and logout
 

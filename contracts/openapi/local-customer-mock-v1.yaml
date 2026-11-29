@@ -6,6 +6,7 @@ info:
 servers:
   - url: http://localhost:8080
 security:
+  - BffSession: []
   - LocalCustomerBearer: []
 paths:
   /api/v1/local/customer-resources/{accountId}:
@@ -27,7 +28,7 @@ paths:
         '401':
           description: The customer login or account binding is invalid or inactive.
         '403':
-          description: The token has an unsupported actor role.
+          description: The login has an unsupported actor role.
         '404':
           description: The authenticated customer does not own the fixture resource.
         '413':
@@ -45,7 +46,15 @@ paths:
           description: The downstream deadline expired.
     put:
       operationId: replaceLocalCustomerResource
-      description: Replace the fixture value. Repeating the same request has the same effect.
+      description: >-
+        Replace the fixture value. Repeating the same request has the same effect.
+        A BFF session cookie takes precedence and requires a same-origin request
+        with the current X-CSRF-Token.
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          schema:
+            type: string
       requestBody:
         required: true
         content:
@@ -66,7 +75,7 @@ paths:
         '401':
           description: The customer login or account binding is invalid or inactive.
         '403':
-          description: The token has an unsupported actor role.
+          description: Actor, origin, or CSRF check failed.
         '404':
           description: The authenticated customer does not own the fixture resource.
         '413':
@@ -86,6 +95,11 @@ paths:
           description: The downstream deadline expired.
 components:
   securitySchemes:
+    BffSession:
+      type: apiKey
+      in: cookie
+      name: commerce-session
+      description: The opaque cookie issued by the standard BFF login.
     LocalCustomerBearer:
       type: http
       scheme: bearer

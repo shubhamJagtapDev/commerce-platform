@@ -63,6 +63,35 @@ paths:
                 $ref: "#/components/schemas/CsrfToken"
         "401":
           $ref: "#/components/responses/MissingSession"
+  /api/v1/session/logout:
+    post:
+      operationId: bffLogout
+      summary: End the current BFF login.
+      description: >-
+        The session cookie selects the login. A same-origin request with the
+        current X-CSRF-Token invalidates local access first, ends the associated
+        Keycloak login, and clears the BFF cookie. A request without a known
+        session is a no-op. A revoked cookie can only retry logout.
+      security:
+        - bffSession: []
+        - {}
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          description: Required when a known session cookie selects a login.
+          schema:
+            type: string
+      responses:
+        "204":
+          description: The selected login ended and its cookie was cleared, or no known session exists.
+        "403":
+          description: Same-origin or CSRF check failed.
+        "503":
+          description: Logout could not be confirmed. Retry with the same cookie and CSRF token.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /api/v1/catalog/authorization-probes:
     post:
       operationId: gatewayCatalogAuthorizationProbe

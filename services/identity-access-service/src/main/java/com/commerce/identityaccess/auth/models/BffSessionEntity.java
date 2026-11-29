@@ -7,9 +7,11 @@ import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
 import lombok.Getter;
+import org.hibernate.annotations.DynamicUpdate;
 import org.jspecify.annotations.Nullable;
 
 @Entity
+@DynamicUpdate
 @Table(name = "bff_session")
 public class BffSessionEntity {
     @Id
@@ -52,6 +54,7 @@ public class BffSessionEntity {
     private @Nullable Long securityEpoch;
 
     @Column(name = "oidc_session_id")
+    @Getter
     private @Nullable String oidcSessionId;
 
     @Column(name = "authenticated_at", nullable = false)

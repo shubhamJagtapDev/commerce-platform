@@ -6,6 +6,7 @@ const jwksUrl = 'http://keycloak:8080/realms/commerce/protocol/openid-connect/ce
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const route = /^\/api\/v1\/local\/customer-resources\/([^/]+)$/;
 const ingressKey = Buffer.from(process.env.MOCK_INGRESS_KEY ?? '');
+const customerClients = new Set(['identity-access-bff', 'identity-access-local-customer']);
 const values = new Map();
 let keySet;
 let keysExpireAt = 0;
@@ -59,7 +60,7 @@ async function accountFromToken(authorization) {
     const claims = decode(payload);
     const now = Date.now() / 1000;
     const roles = claims.realm_access?.roles;
-    if (claims.iss !== issuer || claims.azp !== 'identity-access-local-customer' || claims.typ !== 'Bearer'
+    if (claims.iss !== issuer || !customerClients.has(claims.azp) || claims.typ !== 'Bearer'
         || typeof claims.sub !== 'string' || !claims.sub || typeof claims.sid !== 'string' || !claims.sid
         || !Number.isFinite(claims.exp) || claims.exp <= now
         || (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf > now))

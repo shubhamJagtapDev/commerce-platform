@@ -623,7 +623,7 @@ verify_catalog_authorization_gate() {
     --write-out '%{http_code}' \
     http://localhost:8080/api/v1/catalog/authorization-probes)"
 
-  if [[ "$name" == "customer" ]]; then
+  if [[ "$name" == customer* ]]; then
     if [[ "$first_status" != "403" ]]; then
       printf 'Customer catalog probe returned HTTP %s with code %s.\n' \
         "$first_status" "$(jq -r '.code // "missing"' "$first_response")" >&2
@@ -714,13 +714,51 @@ verify_rejected_login() {
   ! grep -qi '^set-cookie: commerce-session=' "$callback_headers"
 }
 
+verify_bff_logout() {
+  local name="$1"
+  local cookie_jar="$temporary_dir/$name.cookies"
+  local csrf_token
+  csrf_token="$(jq -er '.token' "$temporary_dir/$name-csrf.json")"
+  verification_step="$name: end the BFF login"
+  [[ "$(curl --silent --show-error --max-time 5 \
+    --request POST --cookie "$cookie_jar" \
+    --header 'Origin: http://localhost:8080' \
+    --header "X-CSRF-Token: $csrf_token" \
+    --output /dev/null --write-out '%{http_code}' \
+    http://localhost:8080/api/v1/session/logout)" == "204" ]]
+  verification_step="$name: reject the copied BFF session cookie"
+  [[ "$(curl --silent --show-error --max-time 5 \
+    --cookie "$cookie_jar" --output /dev/null --write-out '%{http_code}' \
+    http://localhost:8080/bff/csrf)" == "401" ]]
+}
+
 verify_id_token_claim_contract customer synthetic-customer "$IDENTITY_FIXTURE_CUSTOMER_PASSWORD" CUSTOMER
 verify_id_token_claim_contract maintainer synthetic-maintainer "$IDENTITY_FIXTURE_MAINTAINER_PASSWORD" CATALOG_MAINTAINER
 verify_registration_entrypoint
 verify_registration_bypasses_are_rejected
 verify_accepted_login customer synthetic-customer "$IDENTITY_FIXTURE_CUSTOMER_PASSWORD"
 verify_customer_account_binding
+if [[ "$local_bearer_enabled" == "true" ]]; then
+  verify_accepted_login customer-b synthetic-customer-b "$IDENTITY_FIXTURE_CUSTOMER_B_PASSWORD"
+  verification_step="customer: use the same private resource through both login modes"
+  python3 scripts/verify-local-customer-runtime.py --bff "$temporary_dir/customer.cookies" \
+    "$temporary_dir/customer-csrf.json" "$temporary_dir/customer-b.cookies"
+  verify_bff_logout customer-b
+else
+  verify_bff_logout customer
+fi
 verify_accepted_login maintainer synthetic-maintainer "$IDENTITY_FIXTURE_MAINTAINER_PASSWORD"
+if [[ "$local_bearer_enabled" == "true" ]]; then
+  verification_step="maintainer: deny BFF access to customer resources"
+  [[ "$(curl --silent --show-error --max-time 5 \
+      --cookie "$temporary_dir/maintainer.cookies" --output /dev/null --write-out '%{http_code}' \
+      http://localhost:8080/api/v1/local/customer-resources/00000000-0000-0000-0000-000000000000)" == "403" ]]
+  verification_step="maintainer: end the BFF login and verify Catalog and refresh denial"
+  python3 scripts/verify-local-customer-runtime.py --bff-maintainer "$temporary_dir/maintainer.cookies" \
+    "$temporary_dir/maintainer-csrf.json"
+else
+  verify_bff_logout maintainer
+fi
 verify_rejected_login non-maintainer synthetic-non-maintainer "$IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD"
 assign_mixed_actor_roles
 verify_rejected_login mixed-role synthetic-non-maintainer "$IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD"

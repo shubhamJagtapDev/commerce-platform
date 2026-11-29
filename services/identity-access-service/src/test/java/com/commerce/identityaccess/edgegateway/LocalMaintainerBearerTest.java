@@ -13,6 +13,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.commerce.identityaccess.auth.configs.AuthProperties;
+import com.commerce.identityaccess.auth.filters.BffSessionAuthenticationFilter;
+import com.commerce.identityaccess.auth.models.PrincipalContext;
+import com.commerce.identityaccess.auth.models.PrincipalKind;
+import com.commerce.identityaccess.auth.models.ResolvedBffSession;
+import com.commerce.identityaccess.auth.services.BffSessionService;
 import com.commerce.identityaccess.config.GlobalProblemHandler;
 import com.commerce.identityaccess.customeraccount.services.CustomerAccountService;
 import com.commerce.identityaccess.edgegateway.config.GatewayRouteProperties;
@@ -67,6 +72,9 @@ import org.springframework.http.MediaType;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.security.oauth2.client.registration.ClientRegistration;
+import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
+import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -80,6 +88,7 @@ class LocalMaintainerBearerTest {
     private static final String ISSUER = "http://issuer.example/realms/commerce";
     private static final String SUBJECT = "fixture-subject";
     private static final String CLIENT = "identity-access-local-maintainer";
+    private static final String BFF_CLIENT = "identity-access-bff";
     private static final String COOKIE = "commerce-session";
 
     private final AuthProperties auth = mock(AuthProperties.class);
@@ -231,7 +240,9 @@ class LocalMaintainerBearerTest {
                         environment,
                         new LocalBearerProperties(true, "test-fixture", SUBJECT),
                         mock(CustomerAccountService.class),
-                        customerProperties()))
+                        customerProperties(),
+                        mock(BffSessionService.class),
+                        bffRegistrations()))
                 .withMessage("Local bearer access requires development profiles");
     }
 
@@ -381,7 +392,68 @@ class LocalMaintainerBearerTest {
         }
     }
 
+    @Test
+    void customerGatewayDeniesBffWritesWithInvalidClaimsOrAnInactiveAccount() throws Exception {
+        var accounts = mock(CustomerAccountService.class);
+        var sessions = mock(BffSessionService.class);
+        LocalCustomerAccess customer = customerAccess(accounts, sessions);
+        customer.completeInitialization(Set.of(SUBJECT));
+        introspectionOverride.set(new ProviderResponse(200, "{\"active\":true}"));
+        UUID accountId = UUID.randomUUID();
+        PrincipalContext principal = new PrincipalContext(
+                UUID.randomUUID(),
+                ISSUER,
+                SUBJECT,
+                PrincipalKind.CUSTOMER,
+                accountId,
+                0L,
+                NOW,
+                Set.of("ROLE_CUSTOMER"));
+        var invalidClaims = List.of(
+                customerClaims(),
+                customerClaims().claim("customer_account_id", "not-a-uuid"),
+                customerClaims()
+                        .claim(
+                                "customer_account_id",
+                                List.of(accountId.toString(), UUID.randomUUID().toString())),
+                customerClaims().claim("customer_account_id", UUID.randomUUID().toString()),
+                customerClaims().claim("customer_account_id", accountId.toString()));
+        var downstream = mock(ProxyExchangeHandlerFunction.class);
+        try (StaticWebApplicationContext context = new StaticWebApplicationContext()) {
+            MockMvc http = customerGateway(customer, context, downstream);
+            for (JWTClaimsSet.Builder claims : invalidClaims) {
+                String token = sign(claims.claim("azp", BFF_CLIENT), JWSAlgorithm.RS256, key);
+                when(sessions.resolveCustomerAccessToken(principal)).thenReturn(token);
+                replaceBffFixture(http, accountId, principal).andExpect(status().isUnauthorized());
+            }
+            String unsupportedActor = sign(
+                    customerClaims()
+                            .claim("azp", BFF_CLIENT)
+                            .claim("customer_account_id", accountId.toString())
+                            .claim("realm_access", Map.of("roles", List.of("CUSTOMER", "CATALOG_MAINTAINER"))),
+                    JWSAlgorithm.RS256,
+                    key);
+            when(sessions.resolveCustomerAccessToken(principal)).thenReturn(unsupportedActor);
+            replaceBffFixture(http, accountId, principal).andExpect(status().isForbidden());
+            verify(downstream, never()).handle(any());
+        }
+    }
+
+    private static ResultActions replaceBffFixture(MockMvc http, UUID accountId, PrincipalContext principal)
+            throws Exception {
+        return http.perform(put(GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH, accountId)
+                .requestAttr(
+                        BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE,
+                        new ResolvedBffSession(principal, "test-csrf"))
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"value\":\"denied\"}"));
+    }
+
     private LocalCustomerAccess customerAccess(CustomerAccountService accounts) {
+        return customerAccess(accounts, mock(BffSessionService.class));
+    }
+
+    private LocalCustomerAccess customerAccess(CustomerAccountService accounts, BffSessionService sessions) {
         MockEnvironment environment = new MockEnvironment();
         environment.setActiveProfiles("dev");
         return new LocalCustomerAccess(
@@ -390,7 +462,20 @@ class LocalMaintainerBearerTest {
                 environment,
                 new LocalBearerProperties(true, "test-fixture", SUBJECT),
                 accounts,
-                customerProperties());
+                customerProperties(),
+                sessions,
+                bffRegistrations());
+    }
+
+    private static InMemoryClientRegistrationRepository bffRegistrations() {
+        return new InMemoryClientRegistrationRepository(ClientRegistration.withRegistrationId("keycloak")
+                .clientId(BFF_CLIENT)
+                .clientSecret("test-bff-secret")
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .authorizationUri(ISSUER + "/auth")
+                .tokenUri(ISSUER + "/token")
+                .redirectUri("{baseUrl}/login/oauth2/code/{registrationId}")
+                .build());
     }
 
     private static LocalCustomerBearerProperties customerProperties() {

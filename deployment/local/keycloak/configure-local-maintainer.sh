@@ -13,6 +13,40 @@ if [ -n "$customer_uuid" ]; then
     "$KCADM" update "clients/$customer_uuid" -r commerce -s enabled=false
 fi
 
+bff_uuid="$("$KCADM" get clients -r commerce -q clientId=identity-access-bff --fields id --format csv --noquotes)"
+: "${bff_uuid:?BFF client is missing}"
+bff_mappers="clients/$bff_uuid/protocol-mappers/models"
+bff_mapper_rows="$("$KCADM" get "$bff_mappers" -r commerce --fields id,name --format csv --noquotes)"
+
+reconcile_bff_customer_mapper() {
+    mapper_name="$1"
+    mapper_id="$(printf '%s\n' "$bff_mapper_rows" | sed -n "s/^\([^,]*\),$mapper_name$/\1/p")"
+    if [ "${COMMERCE_LOCAL_CUSTOMER_ENABLED:-false}" != true ] \
+        || [ "${COMMERCE_LOCAL_BEARER_ENABLED:-false}" != true ]; then
+        if [ -n "$mapper_id" ]; then
+            "$KCADM" delete "$bff_mappers/$mapper_id" -r commerce
+        fi
+        return
+    fi
+
+    mapper_type="$2"
+    mapper_config="$3"
+    set -- -r commerce -s "name=$mapper_name" -s protocol=openid-connect \
+        -s "protocolMapper=$mapper_type" -s "config=$mapper_config"
+    if [ -z "$mapper_id" ]; then
+        "$KCADM" create "$bff_mappers" "$@" >/dev/null
+    else
+        "$KCADM" update "$bff_mappers/$mapper_id" "$@" -s "id=$mapper_id"
+    fi
+}
+
+reconcile_bff_customer_mapper local-customer-account-id oidc-usermodel-attribute-mapper \
+    '{"user.attribute":"customer_account_id","claim.name":"customer_account_id","jsonType.label":"String","access.token.claim":"true","id.token.claim":"false","userinfo.token.claim":"false","multivalued":"false"}'
+reconcile_bff_customer_mapper local-customer-mock-audience oidc-audience-mapper \
+    '{"included.client.audience":"local-customer-mock","access.token.claim":"true","introspection.token.claim":"true"}'
+reconcile_bff_customer_mapper local-bff-introspection-audience oidc-audience-mapper \
+    '{"included.client.audience":"identity-access-bff","access.token.claim":"true","introspection.token.claim":"true"}'
+
 client_uuid="$("$KCADM" get clients -r commerce -q "clientId=$CLIENT_ID" --fields id --format csv --noquotes)"
 case "${COMMERCE_LOCAL_BEARER_ENABLED:-false}" in
     false)
