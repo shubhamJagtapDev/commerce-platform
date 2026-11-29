@@ -7,6 +7,15 @@
 > **Related routing decision:** [`IDA-DEC-005`](decisions/IDA-DEC-005-embedded-spring-cloud-gateway.md)  
 > **Last updated:** 2026-08-17
 
+## Local development extension, 2026-11-27
+
+The [development authentication design](development-bearer-access-design.md) defines the owner-selected extension; implementation has not started.
+Its customer accounts will be initialized before login, and an optional bearer adapter will complement the existing session adapter.
+Keycloak will issue the signed account claim. The gateway will check account status and logout revocation before forwarding.
+Downstream business logic must receive a validated principal without depending on the login flow.
+The session-specific `PrincipalContext` is existing code, not yet a general bearer principal.
+The baseline below remains applicable to existing BFF behavior and Catalog grants.
+
 ## 1. Implementation decision summary
 
 Use a ports-and-adapters structure inside each independently deployable Spring application. The Identity Access Service contains four cohesive business/security modules—`auth`, `customeraccount`, `deletion`, and `securityaudit`—plus an `edgegateway` infrastructure module. `edgegateway` embeds Spring Cloud Gateway Server Web MVC and declares explicit Java WebMvc.fn routes and filters; it owns no session, account, or business state. `auth` manages the real OIDC/BFF/session flow for both customers and catalog maintainers; `customeraccount` creates and manages only local customer accounts after a validated customer sign-up/login. The Catalog Service contains a `catalogsecurity` module now and the E1 catalog domain later. No service imports another service's Java classes or repositories.

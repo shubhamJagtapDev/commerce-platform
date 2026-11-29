@@ -34,6 +34,7 @@ services:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       KC_HEALTH_ENABLED: "true"
+      COMMERCE_LOCAL_BEARER_ENABLED: ${COMMERCE_LOCAL_BEARER_ENABLED:-false}
       KC_HOSTNAME: http://localhost:8082
       KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
       IDENTITY_OIDC_CLIENT_SECRET: ${IDENTITY_OIDC_CLIENT_SECRET}
@@ -64,9 +65,13 @@ services:
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
       IDENTITY_FIXTURE_CUSTOMER_PASSWORD: ${IDENTITY_FIXTURE_CUSTOMER_PASSWORD}
       IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD: ${IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD}
+      COMMERCE_LOCAL_BEARER_ENABLED: ${COMMERCE_LOCAL_BEARER_ENABLED:-false}
+      IDENTITY_LOCAL_BEARER_CLIENT_SECRET: ${IDENTITY_LOCAL_BEARER_CLIENT_SECRET:-}
       IDENTITY_FIXTURE_MAINTAINER_PASSWORD: ${IDENTITY_FIXTURE_MAINTAINER_PASSWORD}
       IDENTITY_FIXTURE_LOCKOUT_PASSWORD: ${IDENTITY_FIXTURE_LOCKOUT_PASSWORD}
     volumes:
+      - ./keycloak/configure-local-maintainer.sh:/opt/keycloak/provision/configure-local-maintainer.sh:ro
+      - ./keycloak/local-maintainer-client.json:/opt/keycloak/provision/local-maintainer-client.json:ro
       - ./keycloak/provision-fixtures.sh:/opt/keycloak/provision/provision-fixtures.sh:ro
       - ./keycloak/configure-registration-flow.sh:/opt/keycloak/configuration/configure-registration-flow.sh:ro
       - catalog-fixtures:/opt/keycloak/fixture-output
@@ -82,9 +87,12 @@ services:
       dockerfile: services/identity-access-service/Dockerfile
     environment:
       SPRING_PROFILES_ACTIVE: dev
+      COMMERCE_LOCAL_BEARER_ENABLED: ${COMMERCE_LOCAL_BEARER_ENABLED:-false}
+      IDENTITY_LOCAL_BEARER_CLIENT_SECRET: ${IDENTITY_LOCAL_BEARER_CLIENT_SECRET:-}
       IDENTITY_DB_URL: jdbc:postgresql://postgres:5432/identity_access?connectTimeout=2&socketTimeout=2&tcpKeepAlive=true
       IDENTITY_DB_USER: identity_access_app
       IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD}
+      SPRING_CONFIG_IMPORT: optional:configtree:/run/identity-fixtures/
       IDENTITY_HTTP_PORT: 8080
       IDENTITY_OIDC_CLIENT_SECRET: ${IDENTITY_OIDC_CLIENT_SECRET}
       IDENTITY_AUTH_ENCRYPTION_KEY_ID: ${IDENTITY_AUTH_ENCRYPTION_KEY_ID}
@@ -94,6 +102,8 @@ services:
       IDENTITY_REGISTRATION_INTENT_HMAC_KEY: ${IDENTITY_REGISTRATION_INTENT_HMAC_KEY}
     ports:
       - "127.0.0.1:8080:8080"
+    volumes:
+      - catalog-fixtures:/run/identity-fixtures:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -115,6 +125,8 @@ services:
       dockerfile: services/catalog-service/Dockerfile
     environment:
       SPRING_PROFILES_ACTIVE: dev
+      COMMERCE_LOCAL_BEARER_ENABLED: ${COMMERCE_LOCAL_BEARER_ENABLED:-false}
+      IDENTITY_LOCAL_BEARER_CLIENT_SECRET: ${IDENTITY_LOCAL_BEARER_CLIENT_SECRET:-}
       CATALOG_DB_URL: jdbc:postgresql://postgres:5432/catalog?connectTimeout=2&socketTimeout=2&tcpKeepAlive=true
       CATALOG_DB_USER: catalog_app
       CATALOG_DB_PASSWORD: ${CATALOG_DB_PASSWORD}

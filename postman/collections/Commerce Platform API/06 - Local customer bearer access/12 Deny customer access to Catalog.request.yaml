@@ -1,0 +1,24 @@
+$kind: http-request
+order: 12000
+url: "{{identityBaseUrl}}/api/v1/catalog/authorization-probes"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerAToken}}"
+headers:
+  Idempotency-Key: "com-86-customer"
+body:
+  type: json
+  content: "{\"purpose\": \"COM_46_AUTHORIZATION_GATE\"}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Catalog rejects the customer token", function () {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().code).to.eql("AUTHENTICATION_REQUIRED");
+      });

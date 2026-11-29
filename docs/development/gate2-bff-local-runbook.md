@@ -1,8 +1,7 @@
 # Gate 2 local BFF authentication runbook
 
-Gate 2 is deliberately an authentication-only boundary. It creates an opaque BFF session for a
-synthetic `CUSTOMER` or `CATALOG_MAINTAINER`; it does not create or bind a customer account.
-Existing Gate 2 sessions are never upgraded implicitly when Gate 4 introduces account binding.
+The BFF uses OIDC Authorization Code with PKCE and issues an opaque session cookie.
+Customer sign-in establishes or recovers the Commerce customer account for the Keycloak identity.
 
 ## Local setup
 
@@ -55,5 +54,35 @@ Keycloak over HTTPS, update Keycloak's exact web origin and callback redirect UR
 `IDENTITY_BFF_PUBLIC_ORIGIN` and `IDENTITY_OIDC_PUBLIC_ISSUER` to those HTTPS origins, and retain the
 production cookie attributes. This gate does not automate local TLS.
 
-Logout, refresh, back-channel logout, registration, customer-account endpoints, Catalog routing, and
-Gateway token relay are intentionally absent from Gate 2.
+## Customer ownership in both local login modes
+
+1. Run `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev start`.
+2. Sign in through `/bff/login` as `synthetic-customer` using the fixture password from `.env`.
+3. Use the [local customer token request](../../postman/README.md#com-86-local-customer-ownership)
+   to get an independent bearer login for the same fixture.
+4. Use the signed `customer_account_id` claim from the bearer token in
+   `GET /api/v1/local/customer-resources/{accountId}`.
+5. Send the BFF cookie and the bearer token in separate requests to the same URL.
+6. For a BFF `PUT`, send the cookie, `Origin: http://localhost:8080`, and the token from
+   `GET /bff/csrf` in `X-CSRF-Token`.
+
+Both requests identify the same customer account. The private mock returns 404 for another owner's
+resource. The BFF relays the original Keycloak access token from its server-side session.
+If both credentials are present, the BFF cookie selects the login and requires the browser write checks.
+The mock is local verification infrastructure. Use `./dev start` without the setting for the default
+local configuration. Staging and production reject customer mock enablement.
+
+## End the selected login
+
+- For BFF login, send a same-origin `POST /api/v1/session/logout` with the session cookie
+  and `X-CSRF-Token`. Identity Access first revokes the BFF session in its database.
+  HTTP 204 confirms logout and clears the cookie. Repeating the logout is safe.
+  On HTTP 503, retry logout with the same cookie and CSRF token.
+  After local revocation, the cookie can only retry logout.
+- For local bearer login, use the collection's logout request for the selected customer or maintainer.
+  It submits that login's refresh token to Keycloak with the matching local client credentials.
+
+After logout, the selected login cannot refresh or access the protected gateway.
+A separately established login for the same customer remains usable.
+
+Run `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev verify` to check both flows against the running local stack.

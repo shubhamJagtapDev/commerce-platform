@@ -1,0 +1,18 @@
+$kind: http-request
+order: 16000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerBId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerBToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("The other login remains active", function () {
+        pm.response.to.have.status(200);
+      });

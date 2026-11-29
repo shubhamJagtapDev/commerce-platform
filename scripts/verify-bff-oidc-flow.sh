@@ -4,15 +4,19 @@ set -Eeuo pipefail
 workspace_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$workspace_dir"
 
+local_bearer_enabled="${COMMERCE_LOCAL_BEARER_ENABLED-}"
 source .env
+local_bearer_enabled="${local_bearer_enabled:-${COMMERCE_LOCAL_BEARER_ENABLED:-false}}"
 temporary_dir="$(mktemp -d)"
 verification_step="initializing"
 admin_token=""
 mixed_role_user_id=""
 mixed_roles_payload=""
 registration_user_ids=()
+local_bearer_session=""
 
 cleanup() {
+  close_local_bearer_session || true
   if [[ -n "$admin_token" && -n "$mixed_role_user_id" && -n "$mixed_roles_payload" ]]; then
     curl --silent --show-error --max-time 5 \
       --request DELETE \
@@ -116,6 +120,7 @@ submit_registration() {
     --data-urlencode 'lastName=Registration' \
     --data-urlencode 'password=registration-test-password-2026' \
     --data-urlencode 'password-confirm=registration-test-password-2026' \
+    --data-urlencode 'user.attributes.customer_account_id=6837be6a-d85a-4beb-a6d8-95c41f35d36c' \
     "$registration_action"
 }
 
@@ -217,6 +222,11 @@ verify_registration_entrypoint() {
     --header "Authorization: Bearer $admin_token" \
     "http://localhost:8082/admin/realms/commerce/users/$user_id/role-mappings/realm/composite" \
     | jq -e 'any(.[]; .name == "CUSTOMER")' >/dev/null
+  verification_step="registration: reject a caller-supplied account attribute"
+  curl --fail --silent --show-error --max-time 5 \
+    --header "Authorization: Bearer $admin_token" \
+    "http://localhost:8082/admin/realms/commerce/users/$user_id" \
+    | jq -e '(.attributes // {}) | has("customer_account_id") | not' >/dev/null
   verification_step="registration: reject replayed admission intent"
   local replay_username="registration-replay-$(openssl rand -hex 8)"
   local replay_cookie_jar="$temporary_dir/registration-replay.cookies"
@@ -506,6 +516,62 @@ verify_accepted_login() {
   verify_catalog_authorization_gate "$name" "$cookie_jar" "$csrf_response"
 }
 
+close_local_bearer_session() {
+  [[ -n "$local_bearer_session" ]] || return 0
+  jq -jr '@uri "refresh_token=\(.refresh_token)"' <<<"$local_bearer_session" |
+    curl --silent --show-error --fail --max-time 5 \
+      --netrc-file "$temporary_dir/local-bearer.netrc" \
+      --header 'Content-Type: application/x-www-form-urlencoded' \
+      --data-binary @- --output /dev/null \
+      http://localhost:8082/realms/commerce/protocol/openid-connect/logout
+  local_bearer_session=""
+}
+
+verify_mixed_authentication() {
+  local cookie_jar="$1"
+  local csrf_token="$2"
+  local idempotency_key="$3"
+  local authorization="$temporary_dir/local-bearer.headers"
+  local response="$temporary_dir/mixed-auth-probe.json"
+
+  verification_step="maintainer: obtain a local bearer token for mixed credentials"
+  printf 'machine localhost login identity-access-local-maintainer password %s\n' \
+    "$IDENTITY_LOCAL_BEARER_CLIENT_SECRET" > "$temporary_dir/local-bearer.netrc"
+  local_bearer_session="$(curl --silent --show-error --fail --max-time 5 \
+    --netrc-file "$temporary_dir/local-bearer.netrc" \
+    --data-urlencode 'grant_type=password' \
+    --data-urlencode 'username=synthetic-maintainer' \
+    --data-urlencode "password=$IDENTITY_FIXTURE_MAINTAINER_PASSWORD" \
+    http://localhost:8082/realms/commerce/protocol/openid-connect/token)"
+  jq -er '"Authorization: Bearer " + .access_token' <<<"$local_bearer_session" > "$authorization"
+
+  local status
+  local scenario
+  for scenario in csrf origin; do
+    local origin='http://localhost:8080'
+    local csrf='invalid-csrf-token'
+    if [[ "$scenario" == "origin" ]]; then
+      origin='https://different.example'
+      csrf="$csrf_token"
+    fi
+    verification_step="maintainer: reject invalid $scenario with both cookie and bearer present"
+    status="$(curl --silent --show-error --max-time 5 \
+      --cookie "$cookie_jar" \
+      --header "@$authorization" \
+      --header 'Content-Type: application/json' \
+      --header "Origin: $origin" \
+      --header "X-CSRF-TOKEN: $csrf" \
+      --header "Idempotency-Key: $idempotency_key" \
+      --data '{"purpose":"COM_46_AUTHORIZATION_GATE"}' \
+      --output "$response" --write-out '%{http_code}' \
+      http://localhost:8080/api/v1/catalog/authorization-probes)"
+    [[ "$status" == "403" ]]
+    jq -e '.status == 403 and .type == "urn:commerce:problem:csrf-rejected"' "$response" >/dev/null
+  done
+  close_local_bearer_session
+  echo "BFF origin and CSRF controls with mixed credentials: PASS"
+}
+
 verify_catalog_authorization_gate() {
   local name="$1"
   local cookie_jar="$2"
@@ -538,6 +604,9 @@ verify_catalog_authorization_gate() {
       http://localhost:8080/api/v1/catalog/authorization-probes)"
     [[ "$rejected_csrf_status" == "403" ]]
     jq -e '.status == 403 and .code == "CSRF_REJECTED"' "$rejected_csrf_response" >/dev/null
+    if [[ "$local_bearer_enabled" == "true" ]]; then
+      verify_mixed_authentication "$cookie_jar" "$csrf_token" "$idempotency_key"
+    fi
   fi
   verification_step="$name: invoke the catalog authorization probe"
   first_status="$(curl --silent --show-error --max-time 5 \
@@ -554,7 +623,7 @@ verify_catalog_authorization_gate() {
     --write-out '%{http_code}' \
     http://localhost:8080/api/v1/catalog/authorization-probes)"
 
-  if [[ "$name" == "customer" ]]; then
+  if [[ "$name" == customer* ]]; then
     if [[ "$first_status" != "403" ]]; then
       printf 'Customer catalog probe returned HTTP %s with code %s.\n' \
         "$first_status" "$(jq -r '.code // "missing"' "$first_response")" >&2
@@ -645,13 +714,51 @@ verify_rejected_login() {
   ! grep -qi '^set-cookie: commerce-session=' "$callback_headers"
 }
 
+verify_bff_logout() {
+  local name="$1"
+  local cookie_jar="$temporary_dir/$name.cookies"
+  local csrf_token
+  csrf_token="$(jq -er '.token' "$temporary_dir/$name-csrf.json")"
+  verification_step="$name: end the BFF login"
+  [[ "$(curl --silent --show-error --max-time 5 \
+    --request POST --cookie "$cookie_jar" \
+    --header 'Origin: http://localhost:8080' \
+    --header "X-CSRF-Token: $csrf_token" \
+    --output /dev/null --write-out '%{http_code}' \
+    http://localhost:8080/api/v1/session/logout)" == "204" ]]
+  verification_step="$name: reject the copied BFF session cookie"
+  [[ "$(curl --silent --show-error --max-time 5 \
+    --cookie "$cookie_jar" --output /dev/null --write-out '%{http_code}' \
+    http://localhost:8080/bff/csrf)" == "401" ]]
+}
+
 verify_id_token_claim_contract customer synthetic-customer "$IDENTITY_FIXTURE_CUSTOMER_PASSWORD" CUSTOMER
 verify_id_token_claim_contract maintainer synthetic-maintainer "$IDENTITY_FIXTURE_MAINTAINER_PASSWORD" CATALOG_MAINTAINER
 verify_registration_entrypoint
 verify_registration_bypasses_are_rejected
 verify_accepted_login customer synthetic-customer "$IDENTITY_FIXTURE_CUSTOMER_PASSWORD"
 verify_customer_account_binding
+if [[ "$local_bearer_enabled" == "true" ]]; then
+  verify_accepted_login customer-b synthetic-customer-b "$IDENTITY_FIXTURE_CUSTOMER_B_PASSWORD"
+  verification_step="customer: use the same private resource through both login modes"
+  python3 scripts/verify-local-customer-runtime.py --bff "$temporary_dir/customer.cookies" \
+    "$temporary_dir/customer-csrf.json" "$temporary_dir/customer-b.cookies"
+  verify_bff_logout customer-b
+else
+  verify_bff_logout customer
+fi
 verify_accepted_login maintainer synthetic-maintainer "$IDENTITY_FIXTURE_MAINTAINER_PASSWORD"
+if [[ "$local_bearer_enabled" == "true" ]]; then
+  verification_step="maintainer: deny BFF access to customer resources"
+  [[ "$(curl --silent --show-error --max-time 5 \
+      --cookie "$temporary_dir/maintainer.cookies" --output /dev/null --write-out '%{http_code}' \
+      http://localhost:8080/api/v1/local/customer-resources/00000000-0000-0000-0000-000000000000)" == "403" ]]
+  verification_step="maintainer: end the BFF login and verify Catalog and refresh denial"
+  python3 scripts/verify-local-customer-runtime.py --bff-maintainer "$temporary_dir/maintainer.cookies" \
+    "$temporary_dir/maintainer-csrf.json"
+else
+  verify_bff_logout maintainer
+fi
 verify_rejected_login non-maintainer synthetic-non-maintainer "$IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD"
 assign_mixed_actor_roles
 verify_rejected_login mixed-role synthetic-non-maintainer "$IDENTITY_FIXTURE_NON_MAINTAINER_PASSWORD"

@@ -1,0 +1,22 @@
+$kind: http-request
+order: 3000
+url: "{{identityBaseUrl}}/api/v1/local/customer-resources/{{customerAId}}"
+method: PUT
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: bearer
+  credentials:
+    token: "{{customerAToken}}"
+body:
+  type: json
+  content: "{\"value\": \"customer-a\"}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("The resource reflects the authorized update", function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json()).to.deep.equal({accountId: pm.variables.get("customerAId"), value: "customer-a"});
+      });

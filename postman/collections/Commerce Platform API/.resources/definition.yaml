@@ -1,6 +1,6 @@
 $kind: collection
 name: Commerce Platform API
-description: Contract-driven requests for the Identity Access BFF and Catalog API. Includes the direct OIDC Authorization Code + PKCE resource-server path and the BFF session + CSRF path. See postman/README.md before running the collection.
+description: Contract-driven requests for Identity Access, Catalog, and local bearer verification. See postman/README.md for setup.
 variables:
   identityBaseUrl: http://localhost:8080
   catalogBaseUrl: http://localhost:8081

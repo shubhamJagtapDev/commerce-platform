@@ -1,0 +1,4 @@
+$kind: collection
+name: 06 - Local customer bearer access
+order: 6000
+description: Verify local customer ownership and logout through the gateway.

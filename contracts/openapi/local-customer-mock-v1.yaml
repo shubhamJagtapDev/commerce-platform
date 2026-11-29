@@ -1,0 +1,122 @@
+openapi: 3.1.0
+info:
+  title: Commerce Local Customer Mock API
+  version: 1.0.0
+  description: Verification infrastructure for synthetic customer ownership in explicitly enabled local development.
+servers:
+  - url: http://localhost:8080
+security:
+  - BffSession: []
+  - LocalCustomerBearer: []
+paths:
+  /api/v1/local/customer-resources/{accountId}:
+    parameters:
+      - name: accountId
+        in: path
+        required: true
+        description: The customer account ID that owns this fixture resource.
+        schema:
+          type: string
+          format: uuid
+    get:
+      operationId: readLocalCustomerResource
+      responses:
+        '200':
+          $ref: '#/components/responses/Resource'
+        '400':
+          description: The request is invalid.
+        '401':
+          description: The customer login or account binding is invalid or inactive.
+        '403':
+          description: The login has an unsupported actor role.
+        '404':
+          description: The authenticated customer does not own the fixture resource.
+        '413':
+          description: GET does not accept a request body. Request headers must be within the gateway limit.
+        '429':
+          description: The gateway is at its admission capacity.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds before the caller can retry.
+        '503':
+          description: Initialization is incomplete or a required service is unavailable.
+        '504':
+          description: The downstream deadline expired.
+    put:
+      operationId: replaceLocalCustomerResource
+      description: >-
+        Replace the fixture value. Repeating the same request has the same effect.
+        A BFF session cookie takes precedence and requires a same-origin request
+        with the current X-CSRF-Token.
+      parameters:
+        - name: X-CSRF-Token
+          in: header
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [value]
+              properties:
+                value:
+                  type: string
+                  pattern: '^[a-zA-Z0-9_-]{1,64}$'
+      responses:
+        '200':
+          $ref: '#/components/responses/Resource'
+        '400':
+          description: The request body is invalid.
+        '401':
+          description: The customer login or account binding is invalid or inactive.
+        '403':
+          description: Actor, origin, or CSRF check failed.
+        '404':
+          description: The authenticated customer does not own the fixture resource.
+        '413':
+          description: The body length is unknown, or the request body or headers exceed a gateway limit.
+        '415':
+          description: The request media type is unsupported.
+        '429':
+          description: The gateway is at its admission capacity.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds before the caller can retry.
+        '503':
+          description: Initialization is incomplete or a required service is unavailable.
+        '504':
+          description: The downstream deadline expired.
+components:
+  securitySchemes:
+    BffSession:
+      type: apiKey
+      in: cookie
+      name: commerce-session
+      description: The opaque cookie issued by the standard BFF login.
+    LocalCustomerBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: A Keycloak access token for the identity-access-local-customer client.
+  responses:
+    Resource:
+      description: The current value of the authenticated customer's fixture resource.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [accountId, value]
+            properties:
+              accountId:
+                type: string
+                format: uuid
+              value:
+                type: string

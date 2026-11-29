@@ -1,0 +1,36 @@
+$kind: http-request
+order: 1000
+url: "{{keycloakBaseUrl}}/realms/{{realm}}/protocol/openid-connect/token"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: basic
+  credentials:
+    username: identity-access-local-maintainer
+    password: "{{localMaintainerClientSecret}}"
+body:
+  type: urlencoded
+  content:
+    grant_type: "password"
+    username: "synthetic-maintainer"
+    password: "{{fixtureMaintainerPassword}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Keycloak issued credentials for this login', function () {
+        pm.response.to.have.status(200);
+      });
+      if (pm.response.code === 200) {
+        const tokens = pm.response.json();
+        pm.test('Issued a bearer token and online refresh token', function () {
+          pm.expect(tokens.token_type.toLowerCase()).to.eql('bearer');
+          pm.expect(Boolean(tokens.access_token && tokens.refresh_token)).to.eql(true);
+          pm.expect(tokens.expires_in).to.be.above(0);
+        });
+        pm.variables.set('copiedAccessToken', tokens.access_token);
+        pm.variables.set('firstRefreshToken', tokens.refresh_token);
+        pm.variables.set('copiedAccessTokenExpiry', Date.now() + tokens.expires_in * 1000);
+      }

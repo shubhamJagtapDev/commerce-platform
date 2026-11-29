@@ -1,0 +1,4 @@
+$kind: collection
+name: 05 - Local maintainer bearer access
+description: Run the folder in order against an explicitly enabled local stack.
+order: 5000

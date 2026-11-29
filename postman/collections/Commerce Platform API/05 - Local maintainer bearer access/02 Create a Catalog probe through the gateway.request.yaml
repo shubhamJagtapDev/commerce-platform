@@ -1,0 +1,29 @@
+$kind: http-request
+order: 2000
+url: "{{identityBaseUrl}}/api/v1/catalog/authorization-probes"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{$guid}}"
+  X-Authenticated-Subject: forged-subject
+  X-Authenticated-Role: forged-role
+  Authorization: "Bearer {{copiedAccessToken}}"
+body:
+  type: json
+  content: '{"purpose":"COM_46_AUTHORIZATION_GATE"}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Catalog committed the authorized probe', function () {
+        pm.response.to.have.status(201);
+      });
+      pm.test('Returns the committed Catalog probe', function () {
+        const probe = pm.response.json();
+        pm.expect(probe.probeId).to.match(/^[0-9a-f-]{36}$/i);
+        pm.expect(probe.version).to.be.a('number');
+        pm.expect(Number.isFinite(Date.parse(probe.committedAt))).to.eql(true);
+      });

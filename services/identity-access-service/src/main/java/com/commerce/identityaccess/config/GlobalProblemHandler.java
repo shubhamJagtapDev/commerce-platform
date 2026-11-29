@@ -1,6 +1,7 @@
 package com.commerce.identityaccess.config;
 
 import com.commerce.identityaccess.auth.exceptions.AuthenticationFailureException;
+import com.commerce.identityaccess.auth.exceptions.BffLogoutUnavailableException;
 import com.commerce.identityaccess.auth.exceptions.MissingSessionException;
 import com.commerce.identityaccess.auth.exceptions.RegistrationRateExceededException;
 import com.commerce.identityaccess.auth.exceptions.RegistrationUnavailableException;
@@ -12,6 +13,7 @@ import java.net.URI;
 import java.net.http.HttpTimeoutException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
@@ -47,6 +49,19 @@ public class GlobalProblemHandler {
         return problem;
     }
 
+    @ExceptionHandler(BffLogoutUnavailableException.class)
+    ResponseEntity<ProblemDetail> bffLogoutUnavailable(BffLogoutUnavailableException exception) {
+        LOGGER.warn("BFF logout could not be confirmed");
+        ProblemDetail problem = problem(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "urn:commerce:problem:dependency-unavailable",
+                "Dependency unavailable");
+        problem.setProperty("code", "DEPENDENCY_UNAVAILABLE");
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .cacheControl(CacheControl.noStore())
+                .body(problem);
+    }
+
     @ExceptionHandler(CustomerOwnershipRequiredException.class)
     ProblemDetail customerOwnershipRequired(CustomerOwnershipRequiredException exception) {
         ProblemDetail problem = problem(HttpStatus.FORBIDDEN, "urn:commerce:problem:forbidden", "Forbidden");
@@ -73,12 +88,19 @@ public class GlobalProblemHandler {
     }
 
     @ExceptionHandler(GatewayRequestRejectedException.class)
-    ProblemDetail gatewayRejected(GatewayRequestRejectedException exception) {
+    ResponseEntity<ProblemDetail> gatewayRejected(GatewayRequestRejectedException exception) {
+        if (exception.status() == HttpStatus.SERVICE_UNAVAILABLE) {
+            LOGGER.warn("Gateway admission or downstream dependency unavailable");
+        }
         String type = "urn:commerce:problem:"
                 + exception.code().toLowerCase(java.util.Locale.ROOT).replace('_', '-');
         ProblemDetail problem = problem(exception.status(), type, "Gateway request rejected");
         problem.setProperty("code", exception.code());
-        return problem;
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(exception.status());
+        if (exception.status() == HttpStatus.TOO_MANY_REQUESTS) {
+            response.header("Retry-After", "1");
+        }
+        return response.body(problem);
     }
 
     @ExceptionHandler(ResourceAccessException.class)

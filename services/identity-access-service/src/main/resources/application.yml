@@ -49,6 +49,17 @@ spring:
             jwk-set-uri: ${IDENTITY_OIDC_JWK_SET_URI:http://keycloak:8080/realms/commerce/protocol/openid-connect/certs}
 
 commerce:
+  local-bearer:
+    enabled: ${COMMERCE_LOCAL_BEARER_ENABLED:false}
+    client-secret: ${IDENTITY_LOCAL_BEARER_CLIENT_SECRET:}
+    customer:
+      enabled: ${COMMERCE_LOCAL_CUSTOMER_ENABLED:false}
+      client-secret: ${IDENTITY_LOCAL_CUSTOMER_CLIENT_SECRET:}
+      mock-ingress-key: ${IDENTITY_LOCAL_CUSTOMER_MOCK_INGRESS_KEY:}
+      admin-username: ${KEYCLOAK_ADMIN_USER:}
+      admin-password: ${KEYCLOAK_ADMIN_PASSWORD:}
+      customer-password: ${IDENTITY_FIXTURE_CUSTOMER_PASSWORD:}
+      customer-b-password: ${IDENTITY_FIXTURE_CUSTOMER_B_PASSWORD:}
   auth:
     public-issuer: ${IDENTITY_OIDC_PUBLIC_ISSUER:http://localhost:8082/realms/commerce}
     client-id: ${IDENTITY_OIDC_CLIENT_ID:identity-access-bff}

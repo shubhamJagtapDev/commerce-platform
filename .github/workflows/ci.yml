@@ -34,6 +34,17 @@ jobs:
       - name: Migration and integration environment
         run: ./dev start
 
+      - name: Wait for Identity Access and Catalog readiness
+        run: |
+          for port in 8080 8081; do
+            readiness="http://127.0.0.1:$port/actuator/health/readiness"
+            printf 'Waiting for %s\n' "$readiness"
+            curl --fail --silent --show-error --output /dev/null \
+              --max-time 3 --retry 60 --retry-all-errors --retry-delay 2 --retry-max-time 120 \
+              "$readiness"
+            printf 'Ready at %s\n' "$readiness"
+          done
+
       - name: Security-negative, readiness, and database-isolation checks
         run: ./dev verify
 

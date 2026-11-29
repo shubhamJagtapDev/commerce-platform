@@ -1,0 +1,23 @@
+$kind: http-request
+order: 13000
+url: "{{keycloakBaseUrl}}/realms/{{realm}}/protocol/openid-connect/logout"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+auth:
+  type: basic
+  credentials:
+    username: identity-access-local-maintainer
+    password: "{{localMaintainerClientSecret}}"
+body:
+  type: urlencoded
+  content:
+    refresh_token: "{{otherRefreshToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The selected login is terminated', function () {
+        pm.response.to.have.status(204);
+      });

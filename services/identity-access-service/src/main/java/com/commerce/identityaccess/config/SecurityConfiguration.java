@@ -2,6 +2,7 @@ package com.commerce.identityaccess.config;
 
 import com.commerce.identityaccess.auth.configs.AuthProperties;
 import com.commerce.identityaccess.auth.configs.SessionBoundCsrfTokenRepository;
+import com.commerce.identityaccess.auth.controllers.BffAuthenticationController;
 import com.commerce.identityaccess.auth.filters.BffSessionAuthenticationFilter;
 import com.commerce.identityaccess.auth.filters.UnsafeRequestOriginFilter;
 import com.commerce.identityaccess.auth.repositories.DatabaseAuthorizationRequestRepository;
@@ -10,6 +11,9 @@ import com.commerce.identityaccess.auth.services.BffSessionCookieService;
 import com.commerce.identityaccess.auth.services.BffSessionService;
 import com.commerce.identityaccess.auth.services.OidcBffAuthenticationSuccessHandler;
 import com.commerce.identityaccess.auth.services.SafeOidcAuthenticationFailureHandler;
+import com.commerce.identityaccess.edgegateway.GatewayRouteRegistry;
+import com.commerce.identityaccess.edgegateway.LocalMaintainerBearer;
+import com.commerce.identityaccess.edgegateway.config.LocalCustomerBearerProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -22,6 +26,7 @@ import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.savedrequest.NullRequestCache;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 
 @Configuration(proxyBeanMethods = false)
 public class SecurityConfiguration {
@@ -34,16 +39,36 @@ public class SecurityConfiguration {
             SafeOidcAuthenticationFailureHandler failureHandler,
             BffSessionService sessionService,
             BffSessionCookieService cookieService,
-            AuthProperties authProperties)
+            AuthProperties authProperties,
+            LocalMaintainerBearer localMaintainerBearer,
+            LocalCustomerBearerProperties localCustomer)
             throws Exception {
+        var endLogin = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, BffAuthenticationController.LOGOUT_PATH);
         BffSessionAuthenticationFilter sessionFilter =
-                new BffSessionAuthenticationFilter(sessionService, cookieService);
+                new BffSessionAuthenticationFilter(sessionService, cookieService, endLogin);
         UnsafeRequestOriginFilter originFilter = new UnsafeRequestOriginFilter(authProperties);
+        var catalogProbe = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes");
+        var customerReads = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.GET, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
+        var customerWrites = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.PUT, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
         return http.securityContext(context -> context.securityContextRepository(new NullSecurityContextRepository()))
                 .requestCache(cache -> cache.requestCache(new NullRequestCache()))
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .logout(logout -> logout.disable())
                 .csrf(csrf -> csrf.csrfTokenRepository(new SessionBoundCsrfTokenRepository())
-                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler()))
+                        .csrfTokenRequestHandler(new CsrfTokenRequestAttributeHandler())
+                        .ignoringRequestMatchers(
+                                request -> endLogin.matches(request)
+                                        && request.getAttribute(
+                                                        BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
+                                                == null,
+                                request -> catalogProbe.matches(request) && localMaintainerBearer.selects(request),
+                                request -> localCustomer.enabled()
+                                        && customerWrites.matches(request)
+                                        && localMaintainerBearer.selects(request)))
                 .addFilterBefore(sessionFilter, CsrfFilter.class)
                 .addFilterAfter(originFilter, BffSessionAuthenticationFilter.class)
                 .authorizeHttpRequests(authorize -> authorize
@@ -59,10 +84,19 @@ public class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers("/bff/csrf")
                         .authenticated()
-                        .requestMatchers(HttpMethod.POST, "/api/v1/catalog/authorization-probes")
+                        .requestMatchers(endLogin)
+                        .permitAll()
+                        .requestMatchers(request -> localCustomer.enabled()
+                                && (customerReads.matches(request) || customerWrites.matches(request)))
                         .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
-                                        .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
-                                != null))
+                                                .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
+                                        != null
+                                || localMaintainerBearer.selects(context.getRequest())))
+                        .requestMatchers(catalogProbe)
+                        .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
+                                                .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
+                                        != null
+                                || localMaintainerBearer.selects(context.getRequest())))
                         .requestMatchers("/api/v1/catalog/**")
                         .permitAll()
                         .anyRequest()

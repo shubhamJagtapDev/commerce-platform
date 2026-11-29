@@ -1,0 +1,64 @@
+openapi: 3.1.0
+info:
+  title: Commerce Local Maintainer Keycloak API
+  version: 1.0.0
+  description: Keycloak endpoints used by the explicitly enabled local maintainer client.
+servers:
+  - url: http://localhost:8082
+security:
+  - localClient: []
+paths:
+  /realms/commerce/protocol/openid-connect/token:
+    post:
+      operationId: getLocalMaintainerToken
+      summary: Start or refresh the synthetic maintainer login.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              oneOf:
+                - type: object
+                  required: [grant_type, username, password]
+                  properties:
+                    grant_type: {const: password}
+                    username: {type: string, const: synthetic-maintainer}
+                    password: {type: string, format: password}
+                - type: object
+                  required: [grant_type, refresh_token]
+                  properties:
+                    grant_type: {const: refresh_token}
+                    refresh_token: {type: string}
+      responses:
+        "200":
+          description: Access and online refresh tokens for the current login.
+        "400":
+          description: The grant, credentials, actor, or login session is invalid.
+        "401":
+          description: The local client is disabled or client authentication failed.
+  /realms/commerce/protocol/openid-connect/logout:
+    post:
+      operationId: terminateLocalMaintainerLogin
+      summary: End the login selected by its refresh token.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token: {type: string}
+      responses:
+        "204":
+          description: The selected login ended or was already absent. Other logins remain active.
+        "400":
+          description: Keycloak rejected the refresh token.
+        "401":
+          description: The local client is disabled or client authentication failed.
+components:
+  securitySchemes:
+    localClient:
+      type: http
+      scheme: basic
+      description: Use client identity-access-local-maintainer and its local client secret.

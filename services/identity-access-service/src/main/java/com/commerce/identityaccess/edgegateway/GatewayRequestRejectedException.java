@@ -12,6 +12,12 @@ public final class GatewayRequestRejectedException extends RuntimeException {
         this.code = code;
     }
 
+    public GatewayRequestRejectedException(HttpStatus status, String code, Throwable cause) {
+        super(code, cause);
+        this.status = status;
+        this.code = code;
+    }
+
     public HttpStatus status() {
         return status;
     }

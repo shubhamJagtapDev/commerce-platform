@@ -4,7 +4,9 @@ set -euo pipefail
 workspace_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$workspace_dir"
 
+local_bearer_enabled="${COMMERCE_LOCAL_BEARER_ENABLED-}"
 source .env
+local_bearer_enabled="${local_bearer_enabled:-${COMMERCE_LOCAL_BEARER_ENABLED:-false}}"
 
 admin_token="$({
   curl --fail --silent --show-error --max-time 3 \
@@ -124,6 +126,17 @@ jq -e '
       "introspection.token.claim": "true",
       "userinfo.token.claim": "false"
     }
+' <<<"$role_mappers" >/dev/null
+
+jq -e --arg enabled "$local_bearer_enabled" '
+  [ .[] | select(.name == "local-customer-account-id"
+    or .name == "local-customer-mock-audience"
+    or .name == "local-bff-introspection-audience") | .name ] | sort
+  | if $enabled == "true" then
+      . == ["local-bff-introspection-audience", "local-customer-account-id", "local-customer-mock-audience"]
+    else
+      length == 0
+    end
 ' <<<"$role_mappers" >/dev/null
 
 echo "Keycloak realm drift check: PASS"
