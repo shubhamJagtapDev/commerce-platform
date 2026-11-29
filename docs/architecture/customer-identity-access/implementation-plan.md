@@ -6,6 +6,15 @@
 > **Design inputs:** [`hld.md`](hld.md), [`lld.md`](lld.md), [`schema-design.md`](schema-design.md), [`IDA-DEC-001`](decisions/IDA-DEC-001-microservices-from-start.md), [`IDA-DEC-005`](decisions/IDA-DEC-005-embedded-spring-cloud-gateway.md)  
 > **Last updated:** 2026-08-17
 
+## Local development extension, 2026-11-27
+
+The [development authentication design](development-bearer-access-design.md) records a separate owner-selected extension; this task changes documentation only.
+Future work must initialize two customer bindings before login and synchronize protected Keycloak account attributes.
+It must add default-off local bearer admission, independent downstream claim validation, and logout revocation enforcement at the gateway.
+The future Orders boundary replaces the baseline customer-token containment rule only for explicitly approved customer routes.
+Catalog retains maintainer-only token relay and its own active grant check.
+The new document lists required evidence; existing gate results do not validate the extension.
+
 ## 1. Outcome and implementation strategy
 
 Deliver the COM-2 capability through two application services and Keycloak:

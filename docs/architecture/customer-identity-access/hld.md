@@ -7,6 +7,15 @@
 > **Related decisions:** [`IDA-DEC-001`](decisions/IDA-DEC-001-microservices-from-start.md), [`IDA-DEC-002`](decisions/IDA-DEC-002-service-boundaries.md), [`IDA-DEC-003`](decisions/IDA-DEC-003-principal-propagation.md), [`IDA-DEC-004`](decisions/IDA-DEC-004-deny-first-deletion.md), [`IDA-DEC-005`](decisions/IDA-DEC-005-embedded-spring-cloud-gateway.md)  
 > **Last updated:** 2026-08-17
 
+## Local development extension, 2026-11-27
+
+The [development authentication design](development-bearer-access-design.md) records the owner-selected extension; no runtime changes have been made.
+It adds optional local bearer login and a distinct customer-token boundary for future Orders.
+Keycloak will sign `customer_account_id`; the gateway will check current account binding, status, and logout revocation before admission.
+Orders will validate the token and enforce ownership without a second account lookup.
+Maintainer relay and Catalog-owned grants remain separate from customer account ownership.
+The baseline below describes the earlier BFF and maintainer-only scope; it does not prohibit the scoped extension in IDA-DEC-006 and IDA-DEC-007.
+
 ## 1. Executive decision summary
 
 Build the capability as a deliberately small microservice system from the start:
