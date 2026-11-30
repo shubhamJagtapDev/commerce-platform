@@ -12,6 +12,8 @@ import org.springframework.data.repository.query.Param;
 public interface CatalogMaintainerGrantRepository extends JpaRepository<CatalogMaintainerGrantEntity, UUID> {
     Optional<CatalogMaintainerGrantEntity> findByIssuerAndSubject(String issuer, String subject);
 
+    boolean existsByIssuerAndSubjectAndStatus(String issuer, String subject, String status);
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             select grant

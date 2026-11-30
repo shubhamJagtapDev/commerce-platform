@@ -20,9 +20,10 @@ public class GatewayRouteRegistry implements InitializingBean {
 
     public GatewayRouteRegistry(GatewayRouteProperties properties, LocalCustomerBearerProperties customer) {
         List<GatewayRouteSpec> configuredRoutes = new ArrayList<>(properties.routes());
-        if (configuredRoutes.size() != 1
-                || configuredRoutes.getFirst().access() != GatewayRouteSpec.AccessClass.MAINTAINER) {
-            throw new IllegalStateException("COM-46 requires exactly one explicit Catalog gateway route");
+        if (configuredRoutes.isEmpty()
+                || configuredRoutes.stream()
+                        .anyMatch(route -> route.access() != GatewayRouteSpec.AccessClass.MAINTAINER)) {
+            throw new IllegalStateException("Catalog gateway routes must be explicit and for maintainers only");
         }
         if (customer.enabled()) {
             configuredRoutes.add(localCustomerRoute("read-local-customer-resource", "GET"));

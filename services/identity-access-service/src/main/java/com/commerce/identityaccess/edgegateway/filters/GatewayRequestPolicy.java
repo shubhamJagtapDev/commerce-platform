@@ -2,7 +2,6 @@ package com.commerce.identityaccess.edgegateway.filters;
 
 import com.commerce.identityaccess.edgegateway.GatewayRequestRejectedException;
 import com.commerce.identityaccess.edgegateway.config.GatewayRouteSpec;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
@@ -34,16 +33,10 @@ public final class GatewayRequestPolicy {
         }
     }
 
+    /** A request has a body only when it declares one: a positive Content-Length or a Transfer-Encoding. */
     private static boolean hasBody(ServerRequest request, long contentLength) {
-        if (contentLength > 0
-                || !request.headers().header(HttpHeaders.TRANSFER_ENCODING).isEmpty()) {
-            return true;
-        }
-        try {
-            return !request.servletRequest().getInputStream().isFinished();
-        } catch (IOException exception) {
-            throw new GatewayRequestRejectedException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", exception);
-        }
+        return contentLength > 0
+                || !request.headers().header(HttpHeaders.TRANSFER_ENCODING).isEmpty();
     }
 
     public static HttpHeaders relayHeaders(ServerRequest request, GatewayRouteSpec route, String accessToken) {

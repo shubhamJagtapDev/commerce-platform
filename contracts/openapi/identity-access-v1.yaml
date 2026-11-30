@@ -153,6 +153,114 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+  /api/v1/catalog/maintenance/categories:
+    get:
+      operationId: gatewayListCatalogCategories
+      summary: Forward the maintainer category list to Catalog.
+      description: >-
+        Same credentials as the authorization probe. A GET needs no CSRF token and must
+        have no body. Catalog checks its own grant before it returns data.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/components/parameters/After"
+        - $ref: "./catalog-v1.yaml#/components/parameters/Limit"
+      responses:
+        "200":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1categories/get/responses/200"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The GET has a body, or the headers are too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The route has reached its concurrent request capacity.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /api/v1/catalog/maintenance/brands:
+    get:
+      operationId: gatewayListCatalogBrands
+      summary: Forward the maintainer brand list to Catalog.
+      description: >-
+        Same credentials as the authorization probe. A GET needs no CSRF token and must
+        have no body. Catalog checks its own grant before it returns data.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/components/parameters/After"
+        - $ref: "./catalog-v1.yaml#/components/parameters/Limit"
+      responses:
+        "200":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1brands/get/responses/200"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The GET has a body, or the headers are too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The route has reached its concurrent request capacity.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /actuator/health/liveness:
     get:
       operationId: identityLiveness

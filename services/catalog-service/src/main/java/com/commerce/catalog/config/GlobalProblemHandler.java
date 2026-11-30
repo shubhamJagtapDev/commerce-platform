@@ -34,6 +34,7 @@ public class GlobalProblemHandler {
         var problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "The request is invalid.");
         problem.setType(URI.create("urn:commerce:problem:invalid-request"));
         problem.setTitle("Invalid request");
+        problem.setProperty("code", "INVALID_REQUEST");
         return problem;
     }
 
