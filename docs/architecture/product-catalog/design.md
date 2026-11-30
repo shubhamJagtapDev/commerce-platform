@@ -244,6 +244,25 @@ Most tests use the Catalog HTTP API with a real database. A few gateway tests ch
 | Catalog `SecurityConfiguration` | Denies the new paths | Authenticated maintenance paths |
 | Hikari connection timeout | 2,000 ms | 250 ms |
 
+## Rules for every catalog ticket
+
+These rules apply to each new ticket. A ticket that adds a failure or a route follows them without a new decision.
+
+```mermaid
+flowchart LR
+    F["New failure"] --> PC["Add a ProblemCode constant"] --> EX["Throw a CatalogProblemException subclass"] --> GH["GlobalProblemHandler maps it"]
+```
+
+| When the ticket adds | Do this | Enforced by |
+|---|---|---|
+| A failure the client sees | Add one `ProblemCode` constant. It sets status, title, and the `urn:commerce:problem:` type. Throw a `CatalogProblemException` subclass. Do not add an `@ExceptionHandler` | `ArchitectureRulesTest` |
+| A problem with extra data, such as `violations` | Add the field to `CatalogProblemException` and map it once in `GlobalProblemHandler`. `PUBLICATION_INCOMPLETE` and `DRAFT_INVALID` are the first users | Review |
+| A gateway route | Add the route in `application.yml`. Add the same method and path to the maintainer rules in the gateway `SecurityConfiguration` and, for a change, to the CSRF rule. Until the rules read the route list, both edits are needed | Gateway route tests |
+| A state or status value | Use an enum, not a string literal | Review |
+| A new `*Exception` class | It extends `CatalogProblemException` | `ArchitectureRulesTest` |
+
+Add each new code to the status table in [api.md](api.md#status-code-glossary).
+
 ## Security and privacy
 
 - The gateway checks the session, origin, and CSRF. Catalog checks the token and the active grant again.

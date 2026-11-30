@@ -1,6 +1,7 @@
 package com.commerce.catalog.catalogsecurity;
 
 import com.commerce.catalog.catalogsecurity.exceptions.CatalogAuthorizationException;
+import com.commerce.catalog.catalogsecurity.models.GrantStatus;
 import com.commerce.catalog.catalogsecurity.repositories.CatalogMaintainerGrantRepository;
 import org.springframework.stereotype.Component;
 
@@ -14,7 +15,7 @@ public class ActiveMaintainerCheck {
     }
 
     public void requireActive(String issuer, String subject) {
-        if (!grants.existsByIssuerAndSubjectAndStatus(issuer, subject, "ACTIVE")) {
+        if (!grants.existsByIssuerAndSubjectAndStatus(issuer, subject, GrantStatus.ACTIVE)) {
             throw new CatalogAuthorizationException();
         }
     }

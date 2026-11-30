@@ -7,6 +7,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.commerce.catalog.catalogsecurity.models.GrantStatus;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
@@ -66,7 +67,7 @@ class MaintenanceReferenceListsApiTest {
     @Test
     void revokedGrantGetsForbidden() throws Exception {
         String subject = "revoked-" + UUID.randomUUID();
-        insertGrant(subject, "REVOKED");
+        insertGrant(subject, GrantStatus.REVOKED);
 
         mvc.perform(get(CATEGORIES).with(token(subject))).andExpect(status().isForbidden());
     }
@@ -180,11 +181,11 @@ class MaintenanceReferenceListsApiTest {
 
     private String activeMaintainer() {
         String subject = "maintainer-" + UUID.randomUUID();
-        insertGrant(subject, "ACTIVE");
+        insertGrant(subject, GrantStatus.ACTIVE);
         return subject;
     }
 
-    private void insertGrant(String subject, String status) {
+    private void insertGrant(String subject, GrantStatus status) {
         Instant now = Instant.now();
         jdbc.update(
                 """
@@ -195,10 +196,10 @@ class MaintenanceReferenceListsApiTest {
                 UUID.randomUUID(),
                 ISSUER,
                 subject,
-                status,
+                status.name(),
                 java.sql.Timestamp.from(now),
                 java.sql.Timestamp.from(now),
-                "REVOKED".equals(status) ? java.sql.Timestamp.from(now) : null);
+                status == GrantStatus.REVOKED ? java.sql.Timestamp.from(now) : null);
     }
 
     private JwtRequestPostProcessor token(String subject) {
