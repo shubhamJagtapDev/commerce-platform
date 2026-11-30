@@ -1,7 +1,10 @@
 package com.commerce.catalog.catalogsecurity.exceptions;
 
-public final class IdempotencyConflictException extends RuntimeException {
+import com.commerce.catalog.problem.CatalogProblemException;
+import com.commerce.catalog.problem.ProblemCode;
+
+public final class IdempotencyConflictException extends CatalogProblemException {
     public IdempotencyConflictException() {
-        super("The idempotency key is already in use");
+        super(ProblemCode.IDEMPOTENCY_CONFLICT, "The idempotency key is already in use");
     }
 }

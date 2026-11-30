@@ -17,6 +17,7 @@ import com.commerce.catalog.catalogsecurity.repositories.CatalogAuthorizationPro
 import com.commerce.catalog.catalogsecurity.repositories.CatalogCommandIdempotencyRepository;
 import com.commerce.catalog.catalogsecurity.repositories.CatalogMaintainerGrantRepository;
 import com.commerce.catalog.catalogsecurity.utils.CatalogIdempotencyHasher;
+import com.commerce.catalog.problem.InvalidRequestException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -132,7 +133,7 @@ class CreateAuthorizationProbeTest {
     @Test
     void invalidProbePurposeIsRejectedBeforeGrantLookup() {
         assertThatThrownBy(() -> useCase.create(ISSUER, SUBJECT, IDEMPOTENCY_KEY, "PRODUCT_CREATE"))
-                .isInstanceOf(IllegalArgumentException.class);
+                .isInstanceOf(InvalidRequestException.class);
 
         verify(grantRepository, never()).lockActive(any(), any());
     }

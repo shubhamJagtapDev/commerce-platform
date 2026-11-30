@@ -1,48 +1,29 @@
 package com.commerce.catalog.config;
 
-import com.commerce.catalog.catalogsecurity.exceptions.CatalogAuthorizationException;
-import com.commerce.catalog.catalogsecurity.exceptions.IdempotencyConflictException;
-import java.net.URI;
+import com.commerce.catalog.problem.CatalogProblemException;
+import com.commerce.catalog.problem.ProblemCode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
+/**
+ * The single place that turns an expected Catalog failure into an RFC 9457 response. Framework errors, such as a
+ * malformed body, keep Spring's own problem handling. Any other exception stays a 500.
+ */
 @RestControllerAdvice
 public class GlobalProblemHandler {
     private static final Logger LOGGER = LoggerFactory.getLogger(GlobalProblemHandler.class);
 
-    @ExceptionHandler(CatalogAuthorizationException.class)
-    ProblemDetail forbidden(CatalogAuthorizationException exception) {
-        LOGGER.info("Catalog authorization denied with reason=grant_missing_or_revoked");
-        return problem(HttpStatus.FORBIDDEN, "urn:commerce:problem:forbidden", "Forbidden", "FORBIDDEN");
-    }
-
-    @ExceptionHandler(IdempotencyConflictException.class)
-    ProblemDetail idempotencyConflict(IdempotencyConflictException exception) {
-        return problem(
-                HttpStatus.CONFLICT,
-                "urn:commerce:problem:idempotency-conflict",
-                "Idempotency conflict",
-                "IDEMPOTENCY_CONFLICT");
-    }
-
-    @ExceptionHandler(IllegalArgumentException.class)
-    ProblemDetail invalidRequest(IllegalArgumentException exception) {
-        var problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "The request is invalid.");
-        problem.setType(URI.create("urn:commerce:problem:invalid-request"));
-        problem.setTitle("Invalid request");
-        problem.setProperty("code", "INVALID_REQUEST");
-        return problem;
-    }
-
-    private ProblemDetail problem(HttpStatus status, String type, String title, String code) {
-        ProblemDetail problem = ProblemDetail.forStatus(status);
-        problem.setType(URI.create(type));
-        problem.setTitle(title);
-        problem.setProperty("code", code);
+    @ExceptionHandler(CatalogProblemException.class)
+    ProblemDetail catalogProblem(CatalogProblemException exception) {
+        ProblemCode code = exception.code();
+        LOGGER.info("Catalog request rejected with code={}", code);
+        ProblemDetail problem = ProblemDetail.forStatus(code.status());
+        problem.setType(code.type());
+        problem.setTitle(code.title());
+        problem.setProperty("code", code.name());
         return problem;
     }
 }

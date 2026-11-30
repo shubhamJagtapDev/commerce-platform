@@ -10,6 +10,7 @@ import com.commerce.catalog.catalogsecurity.repositories.CatalogAuthorizationPro
 import com.commerce.catalog.catalogsecurity.repositories.CatalogCommandIdempotencyRepository;
 import com.commerce.catalog.catalogsecurity.repositories.CatalogMaintainerGrantRepository;
 import com.commerce.catalog.catalogsecurity.utils.CatalogIdempotencyHasher;
+import com.commerce.catalog.problem.InvalidRequestException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Arrays;
@@ -47,10 +48,10 @@ public class CreateAuthorizationProbe {
     @Transactional
     public Result create(String issuer, String subject, String idempotencyKey, String purpose) {
         if (!PURPOSE.equals(purpose)) {
-            throw new IllegalArgumentException("Unsupported authorization probe purpose");
+            throw new InvalidRequestException("Unsupported authorization probe purpose");
         }
         if (idempotencyKey.length() < 16 || idempotencyKey.length() > 128) {
-            throw new IllegalArgumentException("Invalid idempotency key length");
+            throw new InvalidRequestException("Invalid idempotency key length");
         }
 
         CatalogMaintainerGrantEntity grant =

@@ -1,5 +1,6 @@
 package com.commerce.catalog.web;
 
+import com.commerce.catalog.problem.InvalidRequestException;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
@@ -19,7 +20,7 @@ record PageParameters(@Nullable UUID after, int limit) {
         try {
             return UUID.fromString(after);
         } catch (IllegalArgumentException exception) {
-            throw new IllegalArgumentException("The after parameter is not an ID", exception);
+            throw new InvalidRequestException("The after parameter is not an ID", exception);
         }
     }
 
@@ -31,10 +32,10 @@ record PageParameters(@Nullable UUID after, int limit) {
         try {
             parsed = Integer.parseInt(limit);
         } catch (NumberFormatException exception) {
-            throw new IllegalArgumentException("The limit parameter is not a number", exception);
+            throw new InvalidRequestException("The limit parameter is not a number", exception);
         }
         if (parsed < 1 || parsed > MAX_LIMIT) {
-            throw new IllegalArgumentException("The limit parameter is out of range");
+            throw new InvalidRequestException("The limit parameter is out of range");
         }
         return parsed;
     }
