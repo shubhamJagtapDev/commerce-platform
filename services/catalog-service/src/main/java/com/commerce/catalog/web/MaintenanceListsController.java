@@ -1,9 +1,9 @@
 package com.commerce.catalog.web;
 
 import com.commerce.catalog.application.BrandView;
+import com.commerce.catalog.application.CatalogListQueries;
 import com.commerce.catalog.application.CategoryView;
-import com.commerce.catalog.application.ReferencePage;
-import com.commerce.catalog.application.ReferenceQueries;
+import com.commerce.catalog.application.ListPage;
 import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.CacheControl;
@@ -16,22 +16,22 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping("/api/v1/catalog/maintenance")
-public class MaintenanceReferenceController {
-    private final ReferenceQueries queries;
+public class MaintenanceListsController {
+    private final CatalogListQueries queries;
 
-    MaintenanceReferenceController(ReferenceQueries queries) {
+    MaintenanceListsController(CatalogListQueries queries) {
         this.queries = queries;
     }
 
     @GetMapping("/categories")
-    ResponseEntity<ReferencePageResponse<CategoryResponse>> categories(
+    ResponseEntity<ListPageResponse<CategoryResponse>> categories(
             JwtAuthenticationToken authentication,
             @RequestParam(required = false) @Nullable String after,
             @RequestParam(required = false) @Nullable String limit) {
         PageParameters page = PageParameters.parse(after, limit);
-        ReferencePage<CategoryView> result =
+        ListPage<CategoryView> result =
                 queries.categories(issuer(authentication), subject(authentication), page.after(), page.limit());
-        return noStore(new ReferencePageResponse<>(
+        return noStore(new ListPageResponse<>(
                 result.items().stream()
                         .map(item -> new CategoryResponse(item.categoryId(), item.parentId(), item.name()))
                         .toList(),
@@ -40,14 +40,14 @@ public class MaintenanceReferenceController {
     }
 
     @GetMapping("/brands")
-    ResponseEntity<ReferencePageResponse<BrandResponse>> brands(
+    ResponseEntity<ListPageResponse<BrandResponse>> brands(
             JwtAuthenticationToken authentication,
             @RequestParam(required = false) @Nullable String after,
             @RequestParam(required = false) @Nullable String limit) {
         PageParameters page = PageParameters.parse(after, limit);
-        ReferencePage<BrandView> result =
+        ListPage<BrandView> result =
                 queries.brands(issuer(authentication), subject(authentication), page.after(), page.limit());
-        return noStore(new ReferencePageResponse<>(
+        return noStore(new ListPageResponse<>(
                 result.items().stream()
                         .map(item -> new BrandResponse(item.brandId(), item.name()))
                         .toList(),

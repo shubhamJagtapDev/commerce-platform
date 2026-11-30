@@ -15,19 +15,19 @@ import org.springframework.transaction.annotation.Transactional;
 
 /** Read-only lists that a maintainer uses to choose a category or brand. */
 @Service
-public class ReferenceQueries {
+public class CatalogListQueries {
     private final ActiveMaintainerCheck maintainerCheck;
     private final CategoryRepository categories;
     private final BrandRepository brands;
 
-    ReferenceQueries(ActiveMaintainerCheck maintainerCheck, CategoryRepository categories, BrandRepository brands) {
+    CatalogListQueries(ActiveMaintainerCheck maintainerCheck, CategoryRepository categories, BrandRepository brands) {
         this.maintainerCheck = maintainerCheck;
         this.categories = categories;
         this.brands = brands;
     }
 
     @Transactional(readOnly = true)
-    public ReferencePage<CategoryView> categories(String issuer, String subject, @Nullable UUID after, int limit) {
+    public ListPage<CategoryView> categories(String issuer, String subject, @Nullable UUID after, int limit) {
         maintainerCheck.requireActive(issuer, subject);
         // One extra row tells the caller whether another page exists.
         Limit fetch = Limit.of(limit + 1);
@@ -42,7 +42,7 @@ public class ReferenceQueries {
     }
 
     @Transactional(readOnly = true)
-    public ReferencePage<BrandView> brands(String issuer, String subject, @Nullable UUID after, int limit) {
+    public ListPage<BrandView> brands(String issuer, String subject, @Nullable UUID after, int limit) {
         maintainerCheck.requireActive(issuer, subject);
         Limit fetch = Limit.of(limit + 1);
         List<BrandEntity> rows = after == null
@@ -51,11 +51,10 @@ public class ReferenceQueries {
         return page(rows, limit, entity -> new BrandView(entity.getId(), entity.getName()), BrandView::brandId);
     }
 
-    private static <E, V> ReferencePage<V> page(
-            List<E> rows, int limit, Function<E, V> toView, Function<V, UUID> idOf) {
+    private static <E, V> ListPage<V> page(List<E> rows, int limit, Function<E, V> toView, Function<V, UUID> idOf) {
         boolean hasMore = rows.size() > limit;
         List<V> items = rows.stream().limit(limit).map(toView).toList();
         UUID nextAfter = hasMore ? idOf.apply(items.getLast()) : null;
-        return new ReferencePage<>(items, hasMore, nextAfter);
+        return new ListPage<>(items, hasMore, nextAfter);
     }
 }

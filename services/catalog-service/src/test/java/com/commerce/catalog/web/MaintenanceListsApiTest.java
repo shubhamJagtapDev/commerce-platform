@@ -30,7 +30,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @SpringBootTest(properties = "CATALOG_IDEMPOTENCY_HMAC_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
-class MaintenanceReferenceListsApiTest {
+class MaintenanceListsApiTest {
     private static final String ISSUER = "http://issuer.example";
     private static final String CATEGORIES = "/api/v1/catalog/maintenance/categories";
     private static final String BRANDS = "/api/v1/catalog/maintenance/brands";
