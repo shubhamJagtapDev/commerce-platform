@@ -6,6 +6,21 @@ cd "$workspace_dir"
 
 compose=(docker compose --env-file .env -f deployment/local/compose.yaml)
 
+# One setting for start and verify: a value passed in the shell wins, otherwise the value saved by the last start.
+if [[ -z "${COMMERCE_LOCAL_BEARER_ENABLED:-}" ]]; then
+  COMMERCE_LOCAL_BEARER_ENABLED="$(grep -s '^COMMERCE_LOCAL_BEARER_ENABLED=' .env | tail -n 1 | cut -d= -f2 || true)"
+fi
+export COMMERCE_LOCAL_BEARER_ENABLED="${COMMERCE_LOCAL_BEARER_ENABLED:-false}"
+
+save_local_bearer_setting() {
+  local remaining
+  remaining="$(mktemp)"
+  grep -v '^COMMERCE_LOCAL_BEARER_ENABLED=' .env > "$remaining" || true
+  printf 'COMMERCE_LOCAL_BEARER_ENABLED=%s\n' "$COMMERCE_LOCAL_BEARER_ENABLED" >> "$remaining"
+  cat "$remaining" > .env
+  rm -f "$remaining"
+}
+
 run_gradle() {
   if [[ -x ./gradlew ]] && java -version 2>&1 | head -1 | grep -q 'version "25'; then
     ./gradlew "$@"
@@ -22,11 +37,16 @@ run_gradle() {
 case "${1:-help}" in
   start)
     scripts/init-local-env.sh
+    save_local_bearer_setting
     run_gradle :extensions:keycloak-registration-gate:jar
-    if [[ "${COMMERCE_LOCAL_BEARER_ENABLED:-false}" == true ]]; then
+    if [[ "$COMMERCE_LOCAL_BEARER_ENABLED" == true ]]; then
       compose+=(-f deployment/local/compose.customer.yaml)
     fi
     "${compose[@]}" up --build -d --remove-orphans
+    if [[ "$COMMERCE_LOCAL_BEARER_ENABLED" == true ]]; then
+      # The fixtures job disables the local customer client on every run. Identity enables it at startup, so restart it.
+      "${compose[@]}" restart identity-access-service
+    fi
     ;;
   test)
     run_gradle clean check
@@ -44,6 +64,7 @@ case "${1:-help}" in
     "${compose[@]}" ps
     ;;
   verify)
+    trap 'echo "dev verify failed at: $BASH_COMMAND" >&2' ERR
     run_gradle check
     scripts/verify-db-isolation.sh
     curl --fail --silent http://localhost:8080/actuator/health/readiness >/dev/null

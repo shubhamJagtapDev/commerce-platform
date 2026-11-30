@@ -36,6 +36,8 @@ For every implementation, refactoring, debugging, or code-review task:
       architecture checks;
     - report checks that were not run.
 6. During code review:
+    - run `mattpocock-skills:code-review`; it checks the standards and
+      the ticket criteria;
     - report concrete violations with file and line references;
     - identify the violated section or principle;
     - distinguish required corrections from optional improvements;
