@@ -1,8 +1,5 @@
 package com.commerce.catalog.domain;
 
-import com.commerce.catalog.problem.DraftInvalidException;
-import com.commerce.catalog.problem.Violation;
-import com.commerce.catalog.problem.ViolationCode;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
@@ -32,12 +29,8 @@ public final class DraftRules {
         this.categoryExists = categoryExists;
     }
 
-    /**
-     * Returns the normalized draft.
-     *
-     * @throws DraftInvalidException with every violation, when a value breaks a rule
-     */
-    public Draft check(DraftProposal proposal) {
+    /** Returns the normalized draft, or every violation. */
+    public DraftResult check(DraftProposal proposal) {
         Check check = new Check();
         String name = check.optionalText("name", proposal.name(), MAX_NAME);
         String shortDescription =
@@ -51,10 +44,10 @@ public final class DraftRules {
                 check.variants(proposal.variants(), proposal.optionNames().size());
 
         if (categoryId == null || !check.violations.isEmpty()) {
-            throw new DraftInvalidException(check.violations);
+            return new DraftResult.Invalid(check.violations);
         }
-        return new Draft(
-                name, shortDescription, brandId, categoryId, imageUrls, longDescription, optionNames, variants);
+        return new DraftResult.Valid(new Draft(
+                name, shortDescription, brandId, categoryId, imageUrls, longDescription, optionNames, variants));
     }
 
     /** One check of one proposal. A method that returns null or skips an element has recorded the violation. */

@@ -186,7 +186,7 @@ flowchart LR
 
 | Folder | Contains | Annotations |
 |---|---|---|
-| `web` | DTOs and controllers. Only `web` uses the DTOs | Bean Validation |
+| `web` | DTOs and controllers. Only `web` uses the DTOs | Draft values have no Bean Validation: the domain reports them by field |
 | `application` | Command steps, transaction, `CommandReceipt`, `ProductView` | `@Service`. `CatalogTransactions` sets the transaction |
 | `domain` | Plain Java values and rules. It does not copy every table | None |
 | `persistence` | One entity for each table, and conversion to domain | `@Entity` |

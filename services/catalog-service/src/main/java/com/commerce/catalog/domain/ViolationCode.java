@@ -1,4 +1,4 @@
-package com.commerce.catalog.problem;
+package com.commerce.catalog.domain;
 
 /** Why a field was rejected. The names are part of the API contract. */
 public enum ViolationCode {

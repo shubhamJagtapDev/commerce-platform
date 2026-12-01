@@ -2,9 +2,9 @@ package com.commerce.catalog.application;
 
 import com.commerce.catalog.catalogsecurity.ActiveMaintainerCheck;
 import com.commerce.catalog.domain.ProductState;
-import com.commerce.catalog.persistence.ProductDraftStore;
 import com.commerce.catalog.persistence.ProductEntity;
 import com.commerce.catalog.persistence.ProductRepository;
+import com.commerce.catalog.persistence.ProductStore;
 import com.commerce.catalog.persistence.ProductSummary;
 import com.commerce.catalog.problem.ProductNotFoundException;
 import java.util.List;
@@ -19,17 +19,17 @@ public class ProductQueries {
     private final CatalogTransactions transactions;
     private final ActiveMaintainerCheck maintainerCheck;
     private final ProductRepository products;
-    private final ProductDraftStore drafts;
+    private final ProductStore store;
 
     ProductQueries(
             CatalogTransactions transactions,
             ActiveMaintainerCheck maintainerCheck,
             ProductRepository products,
-            ProductDraftStore drafts) {
+            ProductStore store) {
         this.transactions = transactions;
         this.maintainerCheck = maintainerCheck;
         this.products = products;
-        this.drafts = drafts;
+        this.store = store;
     }
 
     public ProductView product(String issuer, String subject, UUID productId) {
@@ -41,7 +41,7 @@ public class ProductQueries {
                     product.getState(),
                     product.getVersion(),
                     product.getFirstPublishedAt(),
-                    drafts.read(productId));
+                    store.readDraft(productId));
         });
     }
 

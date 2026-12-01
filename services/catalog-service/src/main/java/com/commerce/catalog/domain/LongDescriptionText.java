@@ -1,6 +1,5 @@
 package com.commerce.catalog.domain;
 
-import com.commerce.catalog.problem.ViolationCode;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
@@ -39,6 +38,13 @@ final class LongDescriptionText {
     }
 
     private void write(@Nullable Object value) {
+        // Stop early: a small request can expand to a very long text, because 1E+32000 is stored as 32,001 digits.
+        if (problem == null && written.length() > MAX_BYTES) {
+            problem = ViolationCode.TOO_LONG;
+        }
+        if (problem != null) {
+            return;
+        }
         switch (value) {
             case null -> written.append("null");
             case Map<?, ?> object -> {

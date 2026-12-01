@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commerce.catalog.domain.DraftProposal;
+import com.commerce.catalog.domain.DraftResult;
 import com.commerce.catalog.domain.DraftRules;
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -137,9 +138,9 @@ class ProductDraftSchemaTest {
         DraftProposal.Variant variant =
                 new DraftProposal.Variant(UUID.randomUUID().toString(), List.of(), false, null);
 
-        String measured = new DraftRules(brand -> true, category -> true)
-                .check(new DraftProposal(null, null, null, RUNNING, List.of(), value, List.of(), List.of(variant)))
-                .longDescription();
+        DraftResult result = new DraftRules(brand -> true, category -> true)
+                .check(new DraftProposal(null, null, null, RUNNING, List.of(), value, List.of(), List.of(variant)));
+        String measured = ((DraftResult.Valid) result).draft().longDescription();
 
         assertThat(jdbc.queryForObject("select ?::jsonb::text", String.class, measured))
                 .isEqualTo(measured);

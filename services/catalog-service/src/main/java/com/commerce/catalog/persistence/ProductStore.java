@@ -8,14 +8,14 @@ import java.util.UUID;
 import org.springframework.stereotype.Repository;
 
 /**
- * Stores a draft over its three tables. It uses {@code persist}, because {@code save} on a row with its own ID first
+ * Stores a product with its private draft over three tables, and its command records. It uses {@code persist}, because {@code save} on a row with its own ID first
  * reads the row, which would be one extra query for each variant. The caller owns the transaction.
  */
 @Repository
-public class ProductDraftStore {
+public class ProductStore {
     private final EntityManager entities;
 
-    ProductDraftStore(EntityManager entities) {
+    ProductStore(EntityManager entities) {
         this.entities = entities;
     }
 
@@ -33,7 +33,7 @@ public class ProductDraftStore {
     }
 
     /** The draft of an existing product. Every product has one. Variants are in ID order. */
-    public Draft read(UUID productId) {
+    public Draft readDraft(UUID productId) {
         List<ProductDraftVariantEntity> variants = entities.createQuery(
                         "select variant from ProductDraftVariantEntity variant"
                                 + " where variant.id.productId = :productId order by variant.id.variantId",

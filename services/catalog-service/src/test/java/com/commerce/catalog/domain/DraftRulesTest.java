@@ -1,11 +1,8 @@
 package com.commerce.catalog.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
-import com.commerce.catalog.problem.DraftInvalidException;
-import com.commerce.catalog.problem.Violation;
-import com.commerce.catalog.problem.ViolationCode;
+import java.lang.management.ManagementFactory;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -18,6 +15,7 @@ import java.util.UUID;
 import java.util.stream.IntStream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -29,7 +27,7 @@ class DraftRulesTest {
 
     @Test
     void onlyCategoryAndOneVariantAreNeededToSaveADraft() {
-        Draft draft = rules.check(new Proposal().build());
+        Draft draft = saved(new Proposal());
 
         assertThat(draft.name()).isNull();
         assertThat(draft.shortDescription()).isNull();
@@ -51,7 +49,7 @@ class DraftRulesTest {
         proposal.optionNames = List.of(" Size ");
         proposal.variants = List.of(variant(List.of(" M ")));
 
-        Draft draft = rules.check(proposal.build());
+        Draft draft = saved(proposal);
 
         assertThat(draft.name()).isEqualTo("Café Runner");
         assertThat(draft.optionNames()).containsExactly("Size");
@@ -63,7 +61,7 @@ class DraftRulesTest {
         Proposal proposal = new Proposal();
         proposal.name = "👟".repeat(200);
         proposal.shortDescription = "x".repeat(2000);
-        assertThat(rules.check(proposal.build()).name()).hasSize(400);
+        assertThat(saved(proposal).name()).hasSize(400);
 
         proposal.name = "👟".repeat(201);
         proposal.shortDescription = "x".repeat(2001);
@@ -132,7 +130,7 @@ class DraftRulesTest {
         Proposal proposal = new Proposal();
         proposal.imageUrls = images(10);
 
-        assertThat(rules.check(proposal.build()).imageUrls()).hasSize(10).startsWith("https://img.example/0.png");
+        assertThat(saved(proposal).imageUrls()).hasSize(10).startsWith("https://img.example/0.png");
     }
 
     @Test
@@ -179,7 +177,7 @@ class DraftRulesTest {
         String prefix = "https://img.example/";
         Proposal proposal = new Proposal();
         proposal.imageUrls = List.of(prefix + "a".repeat(2048 - prefix.length()));
-        assertThat(rules.check(proposal.build()).imageUrls()).hasSize(1);
+        assertThat(saved(proposal).imageUrls()).hasSize(1);
 
         proposal.imageUrls = List.of(prefix + "a".repeat(2049 - prefix.length()));
         assertThat(violations(proposal)).containsExactly(new Violation("imageUrls[0]", ViolationCode.TOO_LONG));
@@ -267,7 +265,7 @@ class DraftRulesTest {
         Proposal proposal = new Proposal();
         proposal.optionNames = List.of("Size");
         proposal.variants = sizes(100);
-        assertThat(rules.check(proposal.build()).variants()).hasSize(100);
+        assertThat(saved(proposal).variants()).hasSize(100);
 
         proposal.variants = sizes(101);
         assertThat(violations(proposal)).containsExactly(new Violation("variants", ViolationCode.TOO_MANY));
@@ -309,8 +307,7 @@ class DraftRulesTest {
 
     @Test
     void sellableVariantWithoutPriceIsAcceptedInADraft() {
-        assertThat(rules.check(new Proposal().build()).variants().getFirst().sellable())
-                .isTrue();
+        assertThat(saved(new Proposal()).variants().getFirst().sellable()).isTrue();
     }
 
     @Test
@@ -351,7 +348,7 @@ class DraftRulesTest {
         Proposal proposal = new Proposal();
         proposal.longDescription = value;
 
-        Draft draft = rules.check(proposal.build());
+        Draft draft = saved(proposal);
 
         assertThat(draft.longDescription())
                 .isEqualTo("{\"text\": \"quote \\\" slash \\\\ tab \\t bell \\u0007 é\", "
@@ -363,7 +360,7 @@ class DraftRulesTest {
         // {"k": "..."} adds nine bytes around the value.
         Proposal proposal = new Proposal();
         proposal.longDescription = Map.of("k", "x".repeat(32768 - 9));
-        assertThat(rules.check(proposal.build()).longDescription()).hasSize(32768);
+        assertThat(saved(proposal).longDescription()).hasSize(32768);
 
         proposal.longDescription = Map.of("k", "x".repeat(32768 - 8));
         assertThat(violations(proposal)).containsExactly(new Violation("longDescription", ViolationCode.TOO_LONG));
@@ -381,11 +378,33 @@ class DraftRulesTest {
         assertThat(violations(proposal)).containsExactly(new Violation("longDescription", ViolationCode.TOO_LONG));
     }
 
+    @Test
+    @Timeout(5)
+    void manyExpandingNumbersAreRejectedWithoutBuildingTheirText() {
+        // Each number is 7 bytes in a request and 32,001 bytes as stored: 20,000 of them would need over 600 MB.
+        Proposal proposal = new Proposal();
+        proposal.longDescription = Map.of("n", Collections.nCopies(20_000, new BigDecimal("1E+32000")));
+        long before = allocatedBytes();
+
+        assertThat(violations(proposal)).containsExactly(new Violation("longDescription", ViolationCode.TOO_LONG));
+
+        assertThat(allocatedBytes() - before).isLessThan(50_000_000);
+    }
+
+    private static long allocatedBytes() {
+        return ((com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean()).getCurrentThreadAllocatedBytes();
+    }
+
+    private Draft saved(Proposal proposal) {
+        DraftResult result = rules.check(proposal.build());
+        assertThat(result).isInstanceOf(DraftResult.Valid.class);
+        return ((DraftResult.Valid) result).draft();
+    }
+
     private List<Violation> violations(Proposal proposal) {
-        DraftInvalidException failure =
-                catchThrowableOfType(DraftInvalidException.class, () -> rules.check(proposal.build()));
-        assertThat(failure).as("the draft is rejected").isNotNull();
-        return failure.violations();
+        DraftResult result = rules.check(proposal.build());
+        assertThat(result).isInstanceOf(DraftResult.Invalid.class);
+        return ((DraftResult.Invalid) result).violations();
     }
 
     private static DraftProposal.Variant variant(List<@Nullable String> optionValues) {

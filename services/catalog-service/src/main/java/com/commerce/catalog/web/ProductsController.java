@@ -90,7 +90,8 @@ public class ProductsController {
             content = @Content)
     ResponseEntity<ReceiptResponse> create(
             JwtAuthenticationToken authentication, @Parameter(hidden = true) HttpServletRequest httpRequest) {
-        var command = requestReader.read(httpRequest, authentication, CreateProductRequest.class);
+        CommandRequestReader.Command<CreateProductRequest> command =
+                requestReader.read(httpRequest, authentication, CreateProductRequest.class);
         DraftRequest draft = command.body().draft();
         if (draft == null) {
             throw new InvalidRequestException("The draft is missing");

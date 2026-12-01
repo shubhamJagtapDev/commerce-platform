@@ -5,13 +5,15 @@ import com.commerce.catalog.catalogsecurity.exceptions.IdempotencyConflictExcept
 import com.commerce.catalog.domain.CommandOperation;
 import com.commerce.catalog.domain.Draft;
 import com.commerce.catalog.domain.DraftProposal;
+import com.commerce.catalog.domain.DraftResult;
 import com.commerce.catalog.domain.DraftRules;
 import com.commerce.catalog.persistence.BrandRepository;
 import com.commerce.catalog.persistence.CategoryRepository;
 import com.commerce.catalog.persistence.ProductCommandEntity;
 import com.commerce.catalog.persistence.ProductCommandRepository;
-import com.commerce.catalog.persistence.ProductDraftStore;
 import com.commerce.catalog.persistence.ProductEntity;
+import com.commerce.catalog.persistence.ProductStore;
+import com.commerce.catalog.problem.DraftInvalidException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
@@ -25,7 +27,7 @@ public class ProductCommands {
     private final CatalogTransactions transactions;
     private final ActiveMaintainerCheck maintainerCheck;
     private final ProductCommandRepository commands;
-    private final ProductDraftStore drafts;
+    private final ProductStore store;
     private final DraftRules draftRules;
     private final Clock clock;
 
@@ -33,14 +35,14 @@ public class ProductCommands {
             CatalogTransactions transactions,
             ActiveMaintainerCheck maintainerCheck,
             ProductCommandRepository commands,
-            ProductDraftStore drafts,
+            ProductStore store,
             BrandRepository brands,
             CategoryRepository categories,
             Clock clock) {
         this.transactions = transactions;
         this.maintainerCheck = maintainerCheck;
         this.commands = commands;
-        this.drafts = drafts;
+        this.store = store;
         this.draftRules = new DraftRules(brands::existsById, categories::existsById);
         this.clock = clock;
     }
@@ -56,10 +58,14 @@ public class ProductCommands {
             if (applied.isPresent()) {
                 return replay(applied.get(), request);
             }
-            Draft draft = draftRules.check(proposal);
+            Draft draft =
+                    switch (draftRules.check(proposal)) {
+                        case DraftResult.Valid valid -> valid.draft();
+                        case DraftResult.Invalid invalid -> throw new DraftInvalidException(invalid.violations());
+                    };
             // PostgreSQL keeps microseconds, so the first receipt must not have more than a later one.
             Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
-            ProductEntity product = drafts.insert(UUID.randomUUID(), draft, now);
+            ProductEntity product = store.insert(UUID.randomUUID(), draft, now);
             ProductCommandEntity command = new ProductCommandEntity(
                     UUID.randomUUID(),
                     grantId,
@@ -68,7 +74,7 @@ public class ProductCommands {
                     CommandOperation.CREATE_DRAFT,
                     product,
                     now);
-            drafts.insert(command);
+            store.insert(command);
             return receipt(command, false);
         });
     }

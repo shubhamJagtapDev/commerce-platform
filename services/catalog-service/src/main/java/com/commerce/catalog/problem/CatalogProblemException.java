@@ -1,5 +1,6 @@
 package com.commerce.catalog.problem;
 
+import com.commerce.catalog.domain.Violation;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 

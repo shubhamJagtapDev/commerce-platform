@@ -467,6 +467,64 @@ components:
           oneOf:
             - $ref: "#/components/schemas/Price"
             - type: "null"
+    StoredDraft:
+      type: object
+      additionalProperties: false
+      required:
+        - name
+        - shortDescription
+        - brandId
+        - categoryId
+        - imageUrls
+        - longDescription
+        - optionNames
+        - variants
+      properties:
+        name:
+          type: [string, "null"]
+        shortDescription:
+          type: [string, "null"]
+        brandId:
+          type: [string, "null"]
+          format: uuid
+        categoryId:
+          type: string
+          format: uuid
+        imageUrls:
+          type: array
+          items:
+            type: string
+            format: uri
+        longDescription:
+          type: [object, "null"]
+          additionalProperties: true
+        optionNames:
+          type: array
+          items:
+            $ref: "#/components/schemas/OptionText"
+        variants:
+          description: In variant ID order.
+          type: array
+          items:
+            $ref: "#/components/schemas/StoredDraftVariant"
+    StoredDraftVariant:
+      type: object
+      additionalProperties: false
+      required: [variantId, optionValues, sellable, price]
+      properties:
+        variantId:
+          type: string
+          format: uuid
+        optionValues:
+          type: array
+          items:
+            $ref: "#/components/schemas/OptionText"
+        sellable:
+          type: boolean
+        price:
+          oneOf:
+            - $ref: "#/components/schemas/Price"
+            - type: "null"
     OptionText:
       type: string
       minLength: 1
@@ -480,6 +538,8 @@ components:
           description: From 0.01 to 999999999.99. Never rounded.
           type: string
           pattern: "^(0|[1-9][0-9]{0,8})(\\.[0-9]{1,2})?$"
+          not:
+            pattern: "^0(\\.0{1,2})?$"
           examples: ["800.00"]
         currency:
           type: string
@@ -560,7 +620,7 @@ components:
           format: date-time
         draft:
           description: Every draft field is present. An empty value is null or an empty list.
-          $ref: "#/components/schemas/Draft"
+          $ref: "#/components/schemas/StoredDraft"
         public:
           description: Null before the first publish. Publish is not available yet.
           type: "null"

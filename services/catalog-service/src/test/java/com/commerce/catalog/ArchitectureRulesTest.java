@@ -25,7 +25,11 @@ class ArchitectureRulesTest {
                 .resideInAPackage("..domain..")
                 .should()
                 .dependOnClassesThat()
-                .resideInAnyPackage("org.springframework.web..", "jakarta.persistence..", "org.hibernate..")
+                .resideInAnyPackage(
+                        "org.springframework..",
+                        "jakarta.persistence..",
+                        "org.hibernate..",
+                        "com.commerce.catalog.problem..")
                 .allowEmptyShould(true)
                 .check(applicationClasses());
     }
