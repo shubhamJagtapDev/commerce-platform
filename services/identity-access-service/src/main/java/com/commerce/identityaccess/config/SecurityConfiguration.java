@@ -50,6 +50,10 @@ public class SecurityConfiguration {
         UnsafeRequestOriginFilter originFilter = new UnsafeRequestOriginFilter(authProperties);
         var catalogProbe = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes");
+        var catalogReferenceReads = PathPatternRequestMatcher.withDefaults()
+                .matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/categories");
+        var catalogBrandReads =
+                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/brands");
         var customerReads = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
         var customerWrites = PathPatternRequestMatcher.withDefaults()
@@ -92,7 +96,7 @@ public class SecurityConfiguration {
                                                 .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
                                         != null
                                 || localMaintainerBearer.selects(context.getRequest())))
-                        .requestMatchers(catalogProbe)
+                        .requestMatchers(catalogProbe, catalogReferenceReads, catalogBrandReads)
                         .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
                                                 .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
                                         != null

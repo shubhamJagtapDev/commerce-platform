@@ -1,7 +1,10 @@
 package com.commerce.catalog.catalogsecurity.exceptions;
 
-public final class CatalogAuthorizationException extends RuntimeException {
+import com.commerce.catalog.problem.CatalogProblemException;
+import com.commerce.catalog.problem.ProblemCode;
+
+public final class CatalogAuthorizationException extends CatalogProblemException {
     public CatalogAuthorizationException() {
-        super("Catalog authorization was denied");
+        super(ProblemCode.FORBIDDEN, "Catalog authorization was denied: grant missing or revoked");
     }
 }

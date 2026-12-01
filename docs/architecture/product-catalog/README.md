@@ -15,7 +15,7 @@ flowchart LR
 
 | File | Answers |
 |---|---|
-| [design.md](design.md) | How does it work? States, publish, retry, code layout, tests |
+| [design.md](design.md) | How does it work? States, publish, retry, code layout, tests. Rules every ticket follows: problem codes, gateway routes, enums |
 | [schema.md](schema.md) | What is stored, and which rules does the database enforce? |
 | [api.md](api.md) | What can a maintainer send and receive? What does each status code mean? |
 | [decisions/](decisions/) | Why this design, and what does it cost? |

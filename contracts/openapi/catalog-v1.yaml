@@ -2,7 +2,7 @@ openapi: 3.1.0
 info:
   title: Commerce Catalog API
   version: 1.0.0
-  description: Catalog service contract including the COM-46 maintainer authorization probe.
+  description: Catalog service contract: the COM-46 maintainer authorization probe and the maintainer category and brand lists.
 servers:
   - url: http://localhost:8081
 paths:
@@ -55,6 +55,64 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "409":
           $ref: "#/components/responses/Conflict"
+  /api/v1/catalog/maintenance/categories:
+    get:
+      operationId: listCatalogCategories
+      summary: List the approved categories in ID order.
+      description: >-
+        Returns main categories and subcategories. A main category has a null parentId.
+        Catalog checks the token and the active maintainer grant on every call.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of categories.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CategoryPage"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/catalog/maintenance/brands:
+    get:
+      operationId: listCatalogBrands
+      summary: List the approved brands in ID order.
+      description: Catalog checks the token and the active maintainer grant on every call.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of brands.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BrandPage"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /actuator/health/liveness:
     get:
       operationId: catalogLiveness
@@ -75,6 +133,25 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+  parameters:
+    After:
+      name: after
+      in: query
+      required: false
+      description: The ID of the last item of the previous page. Use nextAfter from that page.
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 50
   schemas:
     AuthorizationProbeRequest:
       type: object
@@ -99,6 +176,57 @@ components:
         committedAt:
           type: string
           format: date-time
+    CategoryPage:
+      type: object
+      additionalProperties: false
+      required: [items, hasMore, nextAfter]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Category"
+        hasMore:
+          type: boolean
+        nextAfter:
+          type: [string, "null"]
+          format: uuid
+    Category:
+      type: object
+      additionalProperties: false
+      required: [categoryId, parentId, name]
+      properties:
+        categoryId:
+          type: string
+          format: uuid
+        parentId:
+          type: [string, "null"]
+          format: uuid
+        name:
+          type: string
+    BrandPage:
+      type: object
+      additionalProperties: false
+      required: [items, hasMore, nextAfter]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Brand"
+        hasMore:
+          type: boolean
+        nextAfter:
+          type: [string, "null"]
+          format: uuid
+    Brand:
+      type: object
+      additionalProperties: false
+      required: [brandId, name]
+      properties:
+        brandId:
+          type: string
+          format: uuid
+        name:
+          type: string
     Problem:
       type: object
       additionalProperties: true
@@ -115,7 +243,7 @@ components:
           type: string
   responses:
     InvalidRequest:
-      description: The request is malformed or violates the probe contract.
+      description: The request is malformed or violates the contract, for example a bad after or limit.
       content:
         application/problem+json:
           schema:

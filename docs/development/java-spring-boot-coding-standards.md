@@ -274,6 +274,7 @@ Exceptions communicate exceptional failure, not ordinary branching.
 - Preserve the cause when translating infrastructure exceptions.
 - Translate exceptions once at the appropriate boundary. Avoid catch-log-rethrow patterns that duplicate logs without adding recovery or context.
 - Do not expose vendor exceptions across module or HTTP boundaries.
+- Each service keeps one enum of stable problem codes and one base exception for expected failures. A new failure adds an enum constant and throws a subclass. Only the global handler maps it to a response. Do not add one handler per exception. Catalog shows this in `com.commerce.catalog.problem`.
 - Log unexpected failures once at the boundary responsible for the outcome. Expected client or domain failures usually do not need error-level stack traces.
 - Recovery MUST be explicit. If an exception is ignored because the operation is best-effort, document the accepted loss, emit suitable evidence, and test the behavior.
 

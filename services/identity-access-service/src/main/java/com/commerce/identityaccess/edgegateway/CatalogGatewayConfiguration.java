@@ -4,6 +4,8 @@ import static org.springframework.cloud.gateway.server.mvc.filter.AfterFilterFun
 import static org.springframework.cloud.gateway.server.mvc.filter.BeforeFilterFunctions.uri;
 import static org.springframework.cloud.gateway.server.mvc.handler.GatewayRouterFunctions.route;
 import static org.springframework.cloud.gateway.server.mvc.handler.HandlerFunctions.http;
+import static org.springframework.web.servlet.function.RequestPredicates.method;
+import static org.springframework.web.servlet.function.RequestPredicates.path;
 
 import com.commerce.identityaccess.auth.services.BffSessionService;
 import com.commerce.identityaccess.edgegateway.config.GatewayRouteSpec;
@@ -19,6 +21,7 @@ import org.springframework.cloud.gateway.server.mvc.handler.ProxyExchange;
 import org.springframework.cloud.gateway.server.mvc.handler.RestClientProxyExchange;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.servlet.function.RouterFunction;
@@ -42,17 +45,25 @@ public class CatalogGatewayConfiguration {
     }
 
     @Bean
-    RouterFunction<ServerResponse> catalogAuthorizationProbeRoute(
+    RouterFunction<ServerResponse> catalogMaintainerRoutes(
             GatewayRouteRegistry registry,
             BffSessionService sessionService,
             LocalMaintainerBearer localMaintainerBearer) {
-        GatewayRouteSpec specification = registry.routes().getFirst();
+        return registry.routes().stream()
+                .filter(specification -> specification.access() == GatewayRouteSpec.AccessClass.MAINTAINER)
+                .map(specification -> maintainerRoute(specification, sessionService, localMaintainerBearer))
+                .reduce(RouterFunction::and)
+                .orElseThrow();
+    }
+
+    private static RouterFunction<ServerResponse> maintainerRoute(
+            GatewayRouteSpec specification, BffSessionService sessionService, LocalMaintainerBearer bearer) {
+        HttpMethod httpMethod = HttpMethod.valueOf(specification.method());
         CatalogGatewayRequestFilter requestFilter =
-                new CatalogGatewayRequestFilter(specification, sessionService, localMaintainerBearer);
-        GatewayAdmissionFilter admissionFilter = new GatewayAdmissionFilter(specification.admissionCapacity());
+                new CatalogGatewayRequestFilter(specification, sessionService, bearer);
         return route(specification.id())
-                .POST(specification.path(), http())
-                .filter(admissionFilter)
+                .route(method(httpMethod).and(path(specification.path())), http())
+                .filter(new GatewayAdmissionFilter(specification.admissionCapacity()))
                 .before(requestFilter)
                 .before(uri(specification.target()))
                 .after(removeResponseHeader("Set-Cookie"))

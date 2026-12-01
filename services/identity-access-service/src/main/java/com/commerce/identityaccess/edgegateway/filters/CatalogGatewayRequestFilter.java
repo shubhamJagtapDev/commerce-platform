@@ -26,7 +26,8 @@ public final class CatalogGatewayRequestFilter implements Function<ServerRequest
 
     @Override
     public ServerRequest apply(ServerRequest request) {
-        GatewayRequestPolicy.enforceLimits(request, route, true);
+        // Only a read has no body. A change must declare its body length.
+        GatewayRequestPolicy.enforceLimits(request, route, !"GET".equals(route.method()));
         String accessToken = localMaintainerBearer.selects(request.servletRequest())
                 ? localMaintainerBearer.validatedToken(request.servletRequest())
                 : sessionService.resolveMaintainerAccessToken(maintainerPrincipal(request));

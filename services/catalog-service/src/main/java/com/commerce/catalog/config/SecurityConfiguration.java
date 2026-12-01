@@ -23,6 +23,11 @@ public class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/catalog/authorization-probes")
                         .authenticated()
+                        .requestMatchers(
+                                HttpMethod.GET,
+                                "/api/v1/catalog/maintenance/categories",
+                                "/api/v1/catalog/maintenance/brands")
+                        .authenticated()
                         .anyRequest()
                         .denyAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer

@@ -1,0 +1,25 @@
+$kind: http-request
+order: 2100
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/categories?limit=5"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{copiedAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The maintainer reads the categories through the gateway', function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');
+      });
+      pm.test('Returns one page in stable ID order', function () {
+        const page = pm.response.json();
+        pm.expect(page.items).to.have.lengthOf(5);
+        pm.expect(page.hasMore).to.eql(true);
+        const ids = page.items.map((item) => item.categoryId);
+        pm.expect(ids).to.eql([...ids].sort());
+        pm.expect(page.nextAfter).to.eql(ids[ids.length - 1]);
+      });
