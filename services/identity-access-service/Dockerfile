@@ -5,8 +5,9 @@ RUN --mount=type=cache,target=/home/gradle/.gradle,id=gradle-cache-identity-acce
     gradle :services:identity-access-service:bootJar --no-daemon
 
 FROM eclipse-temurin:25-jre
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl \
+# Retry downloads: CI builds have failed when the Ubuntu mirrors did not respond.
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --create-home app
 WORKDIR /app

@@ -4,6 +4,8 @@
 
 This Java 25 Gradle monorepo contains Spring Boot services under `services/`: `identity-access-service` and `catalog-service`. Each owns `src/main/java`, resources and Flyway migrations under `src/main/resources`, tests in `src/test/java`, its build, container, and PostgreSQL database. Wire contracts live in `contracts/`; deployment assets in `deployment/`; checks in `scripts/`; guidance in `docs/`.
 
+The Catalog gateway runs inside `identity-access-service`: package `edgegateway`, routes under `commerce.gateway.routes` in `application.yml`. A new route also changes the gateway `SecurityConfiguration`, the route counts in `./dev`, both OpenAPI contracts, and the Postman collection. Catalog tickets also follow "Rules for every catalog ticket" in `docs/architecture/product-catalog/design.md`.
+
 Do not add cross-service Gradle dependencies, shared domain models, cross-database joins, or shared migrations. Keep application classes in service root packages and organize by business capability, not global framework packages.
 
 ## Build, Test & Development Commands
@@ -23,19 +25,25 @@ Use `./dev reset` only when intentionally deleting local database volumes.
 
 For every implementation, refactoring, debugging, or code-review task:
 
-1. Read `docs/development/java-spring-boot-coding-standards.md`
-   before reviewing Java, Spring, API, persistence,
-   migration, configuration, or test code.
+1. Use `docs/development/java-spring-boot-coding-standards.md`.
+    - For implementation and debugging, list its headings. Read the
+      sections that apply to the change.
+    - For code review, read the full guide.
 2. Treat MUST and MUST NOT rules as mandatory.
 3. Follow SHOULD rules unless the change explains why another
    approach is clearer or safer.
 4. Do not introduce an exception to the guide silently.
 5. Before finishing an implementation:
+    - for a new or changed endpoint, add the springdoc annotations;
+    - for a new or changed database query, add a row to
+      `docs/development/database-query-register.md`;
     - review the final diff against the guide;
     - run the applicable formatter, static analysis, tests, and
       architecture checks;
     - report checks that were not run.
 6. During code review:
+    - run `mattpocock-skills:code-review`; it checks the standards and
+      the ticket criteria;
     - report concrete violations with file and line references;
     - identify the violated section or principle;
     - distinguish required corrections from optional improvements;
@@ -73,21 +81,13 @@ glossaries listed in `GLOSSARY-MAP.md`.
 
 ## Response style
 
-Use ASD-STE100 Simplified Technical English, Issue 9, for English prose
-in progress updates, questions, explanations, and final replies.
+Write English prose in the style of ASD-STE100 Simplified Technical
+English. This applies to progress updates, questions, explanations, and
+final replies. It is a style goal for clear technical writing. Do not claim
+compliance, because the official dictionary is not available to check it.
 
-### Writing rules
-
-- Use the official writing rules and dictionary. Use approved words
-  with their approved meanings and parts of speech.
-- Use technical nouns and verbs as permitted by the standard.
-- Use the same term for the same concept throughout a reply.
+- Use common, simple words. Use one term for one concept.
 - Prefer active voice. Give one instruction per step.
 - Limit procedural sentences to 20 words and descriptive sentences
   to 25 words.
 - Copy commands, file paths, identifiers, and quotations exactly.
-
-### Compliance
-
-Claim ASD-STE100 compliance only after checking the reply against
-the official writing rules and dictionary.
