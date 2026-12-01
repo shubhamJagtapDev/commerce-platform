@@ -3,9 +3,10 @@ package com.commerce.catalog.catalogsecurity;
 import com.commerce.catalog.catalogsecurity.exceptions.CatalogAuthorizationException;
 import com.commerce.catalog.catalogsecurity.models.GrantStatus;
 import com.commerce.catalog.catalogsecurity.repositories.CatalogMaintainerGrantRepository;
+import java.util.UUID;
 import org.springframework.stereotype.Component;
 
-/** Checks the active maintainer grant for read operations. Commands lock the grant instead. */
+/** Checks the active maintainer grant. A read only checks it, and a command also locks it. */
 @Component
 public class ActiveMaintainerCheck {
     private final CatalogMaintainerGrantRepository grants;
@@ -18,5 +19,12 @@ public class ActiveMaintainerCheck {
         if (!grants.existsByIssuerAndSubjectAndStatus(issuer, subject, GrantStatus.ACTIVE)) {
             throw new CatalogAuthorizationException();
         }
+    }
+
+    /** Locks the active grant until the current transaction ends, and returns its ID. */
+    public UUID lockActive(String issuer, String subject) {
+        return grants.lockActive(issuer, subject)
+                .orElseThrow(CatalogAuthorizationException::new)
+                .getId();
     }
 }

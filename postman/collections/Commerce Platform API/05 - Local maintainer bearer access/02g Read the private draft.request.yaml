@@ -1,0 +1,23 @@
+$kind: http-request
+order: 2700
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{copiedAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Only the private draft has content', function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store');
+        const product = pm.response.json();
+        pm.expect(product.state).to.eql('DRAFT');
+        pm.expect(product.version).to.eql(0);
+        pm.expect(product.public).to.eql(null);
+        pm.expect(product.draft.name).to.eql('Cloud Runner');
+        pm.expect(product.draft.variants[0].price).to.eql({ amount: '800.00', currency: 'INR' });
+      });

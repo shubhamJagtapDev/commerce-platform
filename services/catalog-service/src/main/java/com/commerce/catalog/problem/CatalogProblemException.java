@@ -1,5 +1,6 @@
 package com.commerce.catalog.problem;
 
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -9,18 +10,30 @@ import org.jspecify.annotations.Nullable;
  */
 public abstract class CatalogProblemException extends RuntimeException {
     private final ProblemCode code;
+    private final List<Violation> violations;
 
     protected CatalogProblemException(ProblemCode code, String message) {
+        this(code, message, List.of());
+    }
+
+    protected CatalogProblemException(ProblemCode code, String message, List<Violation> violations) {
         super(message);
         this.code = code;
+        this.violations = List.copyOf(violations);
     }
 
     protected CatalogProblemException(ProblemCode code, String message, @Nullable Throwable cause) {
         super(message, cause);
         this.code = code;
+        this.violations = List.of();
     }
 
     public ProblemCode code() {
         return code;
+    }
+
+    /** The rejected fields. Empty when the problem is not about field values. */
+    public List<Violation> violations() {
+        return violations;
     }
 }

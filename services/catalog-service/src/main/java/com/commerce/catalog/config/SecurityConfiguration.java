@@ -1,5 +1,6 @@
 package com.commerce.catalog.config;
 
+import jakarta.servlet.DispatcherType;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -15,6 +16,9 @@ public class SecurityConfiguration {
         return http.csrf(csrf -> csrf.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(authorize -> authorize
+                        // The original request was already authorized. Without this rule a 500 becomes a 403.
+                        .dispatcherTypeMatchers(DispatcherType.ERROR)
+                        .permitAll()
                         .requestMatchers("/actuator/health/**", "/actuator/info")
                         .permitAll()
                         .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
@@ -26,7 +30,11 @@ public class SecurityConfiguration {
                         .requestMatchers(
                                 HttpMethod.GET,
                                 "/api/v1/catalog/maintenance/categories",
-                                "/api/v1/catalog/maintenance/brands")
+                                "/api/v1/catalog/maintenance/brands",
+                                "/api/v1/catalog/maintenance/products",
+                                "/api/v1/catalog/maintenance/products/{productId}")
+                        .authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/catalog/maintenance/products")
                         .authenticated()
                         .anyRequest()
                         .denyAll())

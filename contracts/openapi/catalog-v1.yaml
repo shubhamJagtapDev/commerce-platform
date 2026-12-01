@@ -2,7 +2,9 @@ openapi: 3.1.0
 info:
   title: Commerce Catalog API
   version: 1.0.0
-  description: Catalog service contract: the COM-46 maintainer authorization probe and the maintainer category and brand lists.
+  description: >-
+    Catalog service contract: the COM-46 maintainer authorization probe, the maintainer category and brand
+    lists, and private product drafts.
 servers:
   - url: http://localhost:8081
 paths:
@@ -85,6 +87,8 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/DependencyUnavailable"
   /api/v1/catalog/maintenance/brands:
     get:
       operationId: listCatalogBrands
@@ -113,6 +117,129 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/DependencyUnavailable"
+  /api/v1/catalog/maintenance/products:
+    post:
+      operationId: createCatalogProduct
+      summary: Create a product with a private draft.
+      description: >-
+        Creates the product in state DRAFT at version 0. The draft can be incomplete, but
+        every supplied value must be valid. Catalog locks the active maintainer grant, and
+        checks it again before it returns a stored receipt.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/CommandIdempotencyKey"
+      requestBody:
+        required: true
+        description: At most 256 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateProductRequest"
+      responses:
+        "201":
+          description: >-
+            The draft exists. A retry with the same key and the same bytes returns the same
+            receipt with Idempotency-Replayed and creates nothing.
+          headers:
+            Location:
+              description: The path of the product.
+              schema:
+                type: string
+            Idempotency-Replayed:
+              description: Present only on a retry.
+              schema:
+                type: string
+                const: "true"
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandReceipt"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/CommandConflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/DraftInvalid"
+        "503":
+          $ref: "#/components/responses/DependencyUnavailable"
+    get:
+      operationId: listCatalogProducts
+      summary: List products of one state in ID order.
+      description: Catalog checks the token and the active maintainer grant on every call.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ProductStateFilter"
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/ProductLimit"
+      responses:
+        "200":
+          description: One page of products.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProductPage"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/DependencyUnavailable"
+  /api/v1/catalog/maintenance/products/{productId}:
+    get:
+      operationId: readCatalogProduct
+      summary: Read the private draft and the public content of one product.
+      description: >-
+        Both parts come from one snapshot. Catalog checks the token and the active
+        maintainer grant on every call.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ProductId"
+      responses:
+        "200":
+          description: The product.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Product"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ProductNotFound"
+        "503":
+          $ref: "#/components/responses/DependencyUnavailable"
   /actuator/health/liveness:
     get:
       operationId: catalogLiveness
@@ -152,6 +279,39 @@ components:
         minimum: 1
         maximum: 50
         default: 50
+    CommandIdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        A new random key for each new command. A retry sends the same key with the same
+        method, path, and body bytes. A key belongs to one maintainer grant.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{16,128}$"
+    ProductId:
+      name: productId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    ProductStateFilter:
+      name: state
+      in: query
+      required: true
+      schema:
+        $ref: "#/components/schemas/ProductState"
+    ProductLimit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
   schemas:
     AuthorizationProbeRequest:
       type: object
@@ -227,6 +387,214 @@ components:
           format: uuid
         name:
           type: string
+    ProductState:
+      type: string
+      enum: [DRAFT, PUBLISHED, WITHDRAWN]
+    CreateProductRequest:
+      type: object
+      additionalProperties: false
+      required: [draft]
+      properties:
+        draft:
+          $ref: "#/components/schemas/Draft"
+    Draft:
+      type: object
+      description: >-
+        Private content. It can be incomplete. Text is trimmed and Unicode NFC. Lengths count
+        characters after trimming.
+      additionalProperties: false
+      required: [categoryId, variants]
+      properties:
+        name:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 200
+        shortDescription:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 2000
+        brandId:
+          type: [string, "null"]
+          format: uuid
+        categoryId:
+          description: A main category or a subcategory.
+          type: string
+          format: uuid
+        imageUrls:
+          type: [array, "null"]
+          description: HTTPS URLs without credentials or fragment. Catalog does not download them.
+          maxItems: 10
+          uniqueItems: true
+          items:
+            type: string
+            format: uri
+            maxLength: 2048
+        longDescription:
+          type: [object, "null"]
+          description: Any JSON object of at most 32 KiB as stored.
+          additionalProperties: true
+        optionNames:
+          type: [array, "null"]
+          maxItems: 2
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/OptionText"
+        variants:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/DraftVariant"
+    DraftVariant:
+      type: object
+      additionalProperties: false
+      required: [variantId, sellable]
+      properties:
+        variantId:
+          description: Supplied by the client. Unique in the product.
+          type: string
+          format: uuid
+        optionValues:
+          type: [array, "null"]
+          description: One value for each option name. The combination is unique in the draft.
+          maxItems: 2
+          items:
+            $ref: "#/components/schemas/OptionText"
+        sellable:
+          description: The intended offer state, not stock.
+          type: boolean
+        price:
+          oneOf:
+            - $ref: "#/components/schemas/Price"
+            - type: "null"
+    OptionText:
+      type: string
+      minLength: 1
+      maxLength: 50
+    Price:
+      type: object
+      additionalProperties: false
+      required: [amount, currency]
+      properties:
+        amount:
+          description: From 0.01 to 999999999.99. Never rounded.
+          type: string
+          pattern: "^(0|[1-9][0-9]{0,8})(\\.[0-9]{1,2})?$"
+          examples: ["800.00"]
+        currency:
+          type: string
+          const: INR
+    CommandReceipt:
+      type: object
+      additionalProperties: false
+      required: [commandId, operation, productId, variantId, state, version, appliedAt]
+      properties:
+        commandId:
+          type: string
+          format: uuid
+        operation:
+          type: string
+          enum: [CREATE_DRAFT]
+        productId:
+          type: string
+          format: uuid
+        variantId:
+          type: [string, "null"]
+          format: uuid
+        state:
+          $ref: "#/components/schemas/ProductState"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        appliedAt:
+          type: string
+          format: date-time
+    ProductPage:
+      type: object
+      additionalProperties: false
+      required: [items, hasMore, nextAfter]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProductSummary"
+        hasMore:
+          type: boolean
+        nextAfter:
+          type: [string, "null"]
+          format: uuid
+    ProductSummary:
+      type: object
+      additionalProperties: false
+      required: [productId, version, state, name]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        state:
+          $ref: "#/components/schemas/ProductState"
+        name:
+          description: The private draft name.
+          type: [string, "null"]
+    Product:
+      type: object
+      additionalProperties: false
+      required: [productId, state, version, firstPublishedAt, draft, public]
+      properties:
+        productId:
+          type: string
+          format: uuid
+        state:
+          $ref: "#/components/schemas/ProductState"
+        version:
+          type: integer
+          format: int64
+          minimum: 0
+        firstPublishedAt:
+          type: [string, "null"]
+          format: date-time
+        draft:
+          description: Every draft field is present. An empty value is null or an empty list.
+          $ref: "#/components/schemas/Draft"
+        public:
+          description: Null before the first publish. Publish is not available yet.
+          type: "null"
+    DraftProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [code, violations]
+          properties:
+            code:
+              const: DRAFT_INVALID
+            violations:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [field, code]
+                properties:
+                  field:
+                    description: A path inside the draft. It never contains the rejected value.
+                    type: string
+                    examples: ["variants[0].price.amount"]
+                  code:
+                    type: string
+                    enum:
+                      - REQUIRED
+                      - BLANK
+                      - TOO_LONG
+                      - TOO_MANY
+                      - DUPLICATE
+                      - INVALID
+                      - UNKNOWN
+                      - COUNT_MISMATCH
     Problem:
       type: object
       additionalProperties: true
@@ -262,6 +630,42 @@ components:
             $ref: "#/components/schemas/Problem"
     Conflict:
       description: The unexpired idempotency key is already associated with another request.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    CommandConflict:
+      description: "IDEMPOTENCY_CONFLICT: the key was used for another request."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ProductNotFound:
+      description: "PRODUCT_NOT_FOUND: no product has this ID."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    RequestTooLarge:
+      description: "REQUEST_TOO_LARGE: the body is over 256 KiB."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    UnsupportedMediaType:
+      description: "UNSUPPORTED_MEDIA_TYPE: the body is not application/json."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    DraftInvalid:
+      description: "DRAFT_INVALID: a supplied value breaks a rule. Nothing is saved."
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/DraftProblem"
+    DependencyUnavailable:
+      description: "DEPENDENCY_UNAVAILABLE: the database is unavailable or too slow. After a change, retry with the same key."
       content:
         application/problem+json:
           schema:

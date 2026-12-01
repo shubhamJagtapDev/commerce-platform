@@ -1,6 +1,6 @@
 # Product Catalog
 
-> **Status:** Design agreed by the product owner, 2026-11-29. Not implemented.
+> **Status:** Design agreed by the product owner, 2026-11-29. Implemented: category and brand lists (COM-31), private draft create and read (COM-33).
 > **Scope:** Product catalog setup and maintenance. Product search and public product detail have a separate session.
 
 A catalog maintainer prepares a private draft and publishes it. Customers later see only the published content.

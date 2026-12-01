@@ -19,11 +19,18 @@ public class GlobalProblemHandler {
     @ExceptionHandler(CatalogProblemException.class)
     ProblemDetail catalogProblem(CatalogProblemException exception) {
         ProblemCode code = exception.code();
-        LOGGER.info("Catalog request rejected with code={}", code);
+        if (code.status().is5xxServerError()) {
+            LOGGER.warn("Catalog request failed with code={}", code, exception);
+        } else {
+            LOGGER.info("Catalog request rejected with code={}", code);
+        }
         ProblemDetail problem = ProblemDetail.forStatus(code.status());
         problem.setType(code.type());
         problem.setTitle(code.title());
         problem.setProperty("code", code.name());
+        if (!exception.violations().isEmpty()) {
+            problem.setProperty("violations", exception.violations());
+        }
         return problem;
     }
 }

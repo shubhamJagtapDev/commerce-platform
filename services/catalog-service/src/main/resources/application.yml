@@ -11,8 +11,9 @@ spring:
     username: ${CATALOG_DB_USER}
     password: ${CATALOG_DB_PASSWORD}
     hikari:
-      connection-timeout: 2000
-      validation-timeout: 1000
+      # The gateway stops waiting after 1,000 ms, so a connection must come quickly or not at all.
+      connection-timeout: 250
+      validation-timeout: 250
   jpa:
     open-in-view: false
     hibernate:

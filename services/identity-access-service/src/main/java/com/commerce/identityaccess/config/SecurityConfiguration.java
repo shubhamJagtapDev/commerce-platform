@@ -27,6 +27,8 @@ import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.savedrequest.NullRequestCache;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.OrRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 @Configuration(proxyBeanMethods = false)
 public class SecurityConfiguration {
@@ -48,12 +50,15 @@ public class SecurityConfiguration {
         BffSessionAuthenticationFilter sessionFilter =
                 new BffSessionAuthenticationFilter(sessionService, cookieService, endLogin);
         UnsafeRequestOriginFilter originFilter = new UnsafeRequestOriginFilter(authProperties);
-        var catalogProbe = PathPatternRequestMatcher.withDefaults()
-                .matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes");
-        var catalogReferenceReads = PathPatternRequestMatcher.withDefaults()
-                .matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/categories");
-        var catalogBrandReads =
-                PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/brands");
+        var paths = PathPatternRequestMatcher.withDefaults();
+        RequestMatcher catalogReads = new OrRequestMatcher(
+                paths.matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/categories"),
+                paths.matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/brands"),
+                paths.matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/products"),
+                paths.matcher(HttpMethod.GET, "/api/v1/catalog/maintenance/products/{productId}"));
+        RequestMatcher catalogWrites = new OrRequestMatcher(
+                paths.matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes"),
+                paths.matcher(HttpMethod.POST, "/api/v1/catalog/maintenance/products"));
         var customerReads = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
         var customerWrites = PathPatternRequestMatcher.withDefaults()
@@ -69,7 +74,7 @@ public class SecurityConfiguration {
                                         && request.getAttribute(
                                                         BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
                                                 == null,
-                                request -> catalogProbe.matches(request) && localMaintainerBearer.selects(request),
+                                request -> catalogWrites.matches(request) && localMaintainerBearer.selects(request),
                                 request -> localCustomer.enabled()
                                         && customerWrites.matches(request)
                                         && localMaintainerBearer.selects(request)))
@@ -96,7 +101,7 @@ public class SecurityConfiguration {
                                                 .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
                                         != null
                                 || localMaintainerBearer.selects(context.getRequest())))
-                        .requestMatchers(catalogProbe, catalogReferenceReads, catalogBrandReads)
+                        .requestMatchers(catalogReads, catalogWrites)
                         .access((authentication, context) -> new AuthorizationDecision(context.getRequest()
                                                 .getAttribute(BffSessionAuthenticationFilter.RESOLVED_SESSION_ATTRIBUTE)
                                         != null

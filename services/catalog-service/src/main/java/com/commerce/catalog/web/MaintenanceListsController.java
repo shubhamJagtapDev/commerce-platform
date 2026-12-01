@@ -10,7 +10,6 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import java.util.Objects;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
@@ -26,9 +25,11 @@ import org.springframework.web.bind.annotation.RestController;
 @ApiResponse(responseCode = "400", description = "The after or limit parameter is not valid.", content = @Content)
 @ApiResponse(responseCode = "401", description = "A valid Catalog access token is required.", content = @Content)
 @ApiResponse(responseCode = "403", description = "No active maintainer grant.", content = @Content)
+@ApiResponse(responseCode = "503", description = "The database is unavailable or too slow.", content = @Content)
 public class MaintenanceListsController {
     private static final String AFTER_DESCRIPTION = "The nextAfter value of the previous page.";
     private static final String LIMIT_DESCRIPTION = "Page size.";
+    private static final int DEFAULT_LIMIT = 50;
 
     private final CatalogListQueries queries;
 
@@ -51,9 +52,12 @@ public class MaintenanceListsController {
                     @RequestParam(required = false)
                     @Nullable
                     String limit) {
-        PageParameters page = PageParameters.parse(after, limit);
-        ListPage<CategoryView> result =
-                queries.categories(issuer(authentication), subject(authentication), page.after(), page.limit());
+        PageParameters page = PageParameters.parse(after, limit, DEFAULT_LIMIT);
+        ListPage<CategoryView> result = queries.categories(
+                TokenIdentity.issuer(authentication),
+                TokenIdentity.subject(authentication),
+                page.after(),
+                page.limit());
         return noStore(new ListPageResponse<>(
                 result.items().stream()
                         .map(item -> new CategoryResponse(item.categoryId(), item.parentId(), item.name()))
@@ -77,9 +81,12 @@ public class MaintenanceListsController {
                     @RequestParam(required = false)
                     @Nullable
                     String limit) {
-        PageParameters page = PageParameters.parse(after, limit);
-        ListPage<BrandView> result =
-                queries.brands(issuer(authentication), subject(authentication), page.after(), page.limit());
+        PageParameters page = PageParameters.parse(after, limit, DEFAULT_LIMIT);
+        ListPage<BrandView> result = queries.brands(
+                TokenIdentity.issuer(authentication),
+                TokenIdentity.subject(authentication),
+                page.after(),
+                page.limit());
         return noStore(new ListPageResponse<>(
                 result.items().stream()
                         .map(item -> new BrandResponse(item.brandId(), item.name()))
@@ -90,13 +97,5 @@ public class MaintenanceListsController {
 
     private static <T> ResponseEntity<T> noStore(T body) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
-    }
-
-    private static String issuer(JwtAuthenticationToken authentication) {
-        return Objects.requireNonNull(authentication.getToken().getIssuer()).toString();
-    }
-
-    private static String subject(JwtAuthenticationToken authentication) {
-        return Objects.requireNonNull(authentication.getToken().getSubject());
     }
 }

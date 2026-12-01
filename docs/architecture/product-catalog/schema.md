@@ -142,7 +142,9 @@ flowchart LR
 | Same grant + key twice | Rejected |
 | Discard a draft | Accepted; command row kept |
 
-Not verified yet: JPA mapping, version increments, concurrent commands, and query plans.
+Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Not verified yet: version increments, edits of one version at once, and query plans.
+
+JPA note: the driver returns each element of an `option_text[]` column as `PGobject`. The entities read these columns as `varchar[]`.
 
 The rules apply to INSERT, UPDATE, and DELETE. A database owner can still use `TRUNCATE` or disable a trigger.
 
@@ -177,8 +179,10 @@ Brands: Stridewell, On, Northtrail, Urban Loom, Zentriq, Novacell, Lumora, Echov
 ## Migration order
 
 1. Do not edit V001 or V002.
-2. V003: drop the unused `catalog_foundation_marker`, and create the tables and rules below.
+2. V003: drop the unused `catalog_foundation_marker`, and create `category` and `brand`.
 3. V004: insert the seed data.
+4. V005: create the two value types, `product`, `product_draft`, `product_draft_variant`, and `product_command`.
+5. The publish slice adds `product_variant` and the publish rules in a new migration.
 
 A local database that ran the V003–V005 of the closed PR #6 needs `./dev reset`. This command deletes local data.
 

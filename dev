@@ -79,12 +79,15 @@ case "${1:-help}" in
     gateway_routes="$(curl --fail --silent http://localhost:8080/actuator/gatewayRoutes)"
     jq -e 'any(.routes[]; .id == "catalog-authorization-probe")
       and any(.routes[]; .id == "list-catalog-categories" and .method == "GET")
-      and any(.routes[]; .id == "list-catalog-brands" and .method == "GET")' <<<"$gateway_routes" >/dev/null
+      and any(.routes[]; .id == "list-catalog-brands" and .method == "GET")
+      and any(.routes[]; .id == "create-catalog-product" and .method == "POST")
+      and any(.routes[]; .id == "list-catalog-products" and .method == "GET")
+      and any(.routes[]; .id == "read-catalog-product" and .method == "GET")' <<<"$gateway_routes" >/dev/null
     if [[ -n "$("${compose[@]}" ps --services | awk '$0 == "local-customer-mock"')" ]]; then
-      jq -e '.routeCount == 5 and ([.routes[] | select(.access == "CUSTOMER") | .method] | sort == ["GET", "PUT"])' \
+      jq -e '.routeCount == 8 and ([.routes[] | select(.access == "CUSTOMER") | .method] | sort == ["GET", "PUT"])' \
         <<<"$gateway_routes" >/dev/null
     else
-      jq -e '.routeCount == 3' <<<"$gateway_routes" >/dev/null
+      jq -e '.routeCount == 6' <<<"$gateway_routes" >/dev/null
     fi
     [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' \
       --request POST \

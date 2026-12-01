@@ -168,6 +168,8 @@ flowchart LR
     G["Gateway: 1,000 ms total"] --> P["Wait for a connection: 250 ms"] --> T["Transaction: 500 ms"]
 ```
 
+`CatalogTransactions` runs each use case. It sets PostgreSQL `transaction_timeout` for the one transaction, because `@Transactional` accepts whole seconds only. At the limit PostgreSQL closes the connection, and the pool opens a new one. A wait or a transaction over its limit returns `503 DEPENDENCY_UNAVAILABLE`.
+
 These are starting values. Measure and change them later. The connection limit also affects the COM-46 probe, so its tests must run again. The service does not retry a change automatically. After a timeout, the result is unknown: retry with the same key.
 
 ## Code layout
@@ -185,7 +187,7 @@ flowchart LR
 | Folder | Contains | Annotations |
 |---|---|---|
 | `web` | DTOs and controllers. Only `web` uses the DTOs | Bean Validation |
-| `application` | Command steps, transaction, `CommandReceipt`, `ProductView` | `@Service`, `@Transactional` |
+| `application` | Command steps, transaction, `CommandReceipt`, `ProductView` | `@Service`. `CatalogTransactions` sets the transaction |
 | `domain` | Plain Java values and rules. It does not copy every table | None |
 | `persistence` | One entity for each table, and conversion to domain | `@Entity` |
 
@@ -257,7 +259,7 @@ flowchart LR
 |---|---|---|
 | A failure the client sees | Add one `ProblemCode` constant. It sets status, title, and the `urn:commerce:problem:` type. Throw a `CatalogProblemException` subclass. Do not add an `@ExceptionHandler` | `ArchitectureRulesTest` |
 | A problem with extra data, such as `violations` | Add the field to `CatalogProblemException` and map it once in `GlobalProblemHandler`. `PUBLICATION_INCOMPLETE` and `DRAFT_INVALID` are the first users | Review |
-| A gateway route | Add the route in `application.yml`. Add the same method and path to the maintainer rules in the gateway `SecurityConfiguration`. For a change, also add it to the CSRF rule for local bearer access | `MaintainerRouteSecurityTest` checks the maintainer rule. Review checks the CSRF rule |
+| A gateway route | Add the route in `application.yml`. Add the same method and path to the maintainer rules in the gateway `SecurityConfiguration`. For a change, also add it to the CSRF rule for local bearer access | `MaintainerRouteSecurityTest` checks the maintainer rule. `MaintainerWriteCsrfTest` checks the CSRF rule |
 | A state or status value | Use an enum, not a string literal | Review |
 | A new `*Exception` class | It extends `CatalogProblemException` | `ArchitectureRulesTest` |
 
