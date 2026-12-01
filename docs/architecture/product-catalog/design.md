@@ -257,7 +257,7 @@ flowchart LR
 |---|---|---|
 | A failure the client sees | Add one `ProblemCode` constant. It sets status, title, and the `urn:commerce:problem:` type. Throw a `CatalogProblemException` subclass. Do not add an `@ExceptionHandler` | `ArchitectureRulesTest` |
 | A problem with extra data, such as `violations` | Add the field to `CatalogProblemException` and map it once in `GlobalProblemHandler`. `PUBLICATION_INCOMPLETE` and `DRAFT_INVALID` are the first users | Review |
-| A gateway route | Add the route in `application.yml`. Add the same method and path to the maintainer rules in the gateway `SecurityConfiguration` and, for a change, to the CSRF rule. Until the rules read the route list, both edits are needed | Gateway route tests |
+| A gateway route | Add the route in `application.yml`. Add the same method and path to the maintainer rules in the gateway `SecurityConfiguration`. For a change, also add it to the CSRF rule for local bearer access | `MaintainerRouteSecurityTest` checks the maintainer rule. Review checks the CSRF rule |
 | A state or status value | Use an enum, not a string literal | Review |
 | A new `*Exception` class | It extends `CatalogProblemException` | `ArchitectureRulesTest` |
 
