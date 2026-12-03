@@ -25,7 +25,6 @@ import org.springframework.web.bind.annotation.RestController;
 @ApiResponse(responseCode = "400", description = "The after or limit parameter is not valid.", content = @Content)
 @ApiResponse(responseCode = "401", description = "A valid Catalog access token is required.", content = @Content)
 @ApiResponse(responseCode = "403", description = "No active maintainer grant.", content = @Content)
-@ApiResponse(responseCode = "503", description = "The database is unavailable or too slow.", content = @Content)
 public class MaintenanceListsController {
     private static final String AFTER_DESCRIPTION = "The nextAfter value of the previous page.";
     private static final String LIMIT_DESCRIPTION = "Page size.";

@@ -38,10 +38,6 @@ import org.springframework.web.bind.annotation.RestController;
 @ApiResponse(responseCode = "400", description = "The request is not readable.", content = @Content)
 @ApiResponse(responseCode = "401", description = "A valid Catalog access token is required.", content = @Content)
 @ApiResponse(responseCode = "403", description = "No active maintainer grant.", content = @Content)
-@ApiResponse(
-        responseCode = "503",
-        description = "The database is unavailable or too slow. After a change, retry with the same key.",
-        content = @Content)
 public class ProductsController {
     static final String PATH = "/api/v1/catalog/maintenance/products";
     private static final String REPLAYED_HEADER = "Idempotency-Replayed";

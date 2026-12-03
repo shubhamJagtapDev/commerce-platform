@@ -87,8 +87,6 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/DependencyUnavailable"
   /api/v1/catalog/maintenance/brands:
     get:
       operationId: listCatalogBrands
@@ -117,8 +115,6 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/DependencyUnavailable"
   /api/v1/catalog/maintenance/products:
     post:
       operationId: createCatalogProduct
@@ -175,8 +171,6 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
           $ref: "#/components/responses/DraftInvalid"
-        "503":
-          $ref: "#/components/responses/DependencyUnavailable"
     get:
       operationId: listCatalogProducts
       summary: List products of one state in ID order.
@@ -205,8 +199,6 @@ paths:
           $ref: "#/components/responses/AuthenticationRequired"
         "403":
           $ref: "#/components/responses/Forbidden"
-        "503":
-          $ref: "#/components/responses/DependencyUnavailable"
   /api/v1/catalog/maintenance/products/{productId}:
     get:
       operationId: readCatalogProduct
@@ -238,8 +230,6 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/ProductNotFound"
-        "503":
-          $ref: "#/components/responses/DependencyUnavailable"
   /actuator/health/liveness:
     get:
       operationId: catalogLiveness
@@ -724,9 +714,3 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/DraftProblem"
-    DependencyUnavailable:
-      description: "DEPENDENCY_UNAVAILABLE: the database is unavailable or too slow. After a change, retry with the same key."
-      content:
-        application/problem+json:
-          schema:
-            $ref: "#/components/schemas/Problem"

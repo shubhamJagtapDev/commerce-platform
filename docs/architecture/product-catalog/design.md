@@ -165,10 +165,13 @@ Lock order is always grant, then product. Commands of one maintainer run one at 
 
 ```mermaid
 flowchart LR
-    G["Gateway: 1,000 ms total"] --> P["Wait for a connection: 250 ms"] --> T["Transaction: 500 ms"]
+    G["Gateway: 1,000 ms total"] --> P["Wait for a connection: 250 ms"] --> T["Transaction: no Catalog limit"]
 ```
 
-`CatalogTransactions` runs each use case. It sets PostgreSQL `transaction_timeout` for the one transaction, because `@Transactional` accepts whole seconds only. At the limit PostgreSQL closes the connection, and the pool opens a new one. A wait or a transaction over its limit returns `503 DEPENDENCY_UNAVAILABLE`.
+Each use case uses Spring `@Transactional`. The product owner removed the 500 ms transaction limit on 2026-12-03: it is too much for the current stage. Consequences:
+
+- A transaction that waits for a lock has no Catalog limit. The gateway returns `504` after 1,000 ms, but Catalog can still commit later. Retry with the same key.
+- A wait for a connection over 250 ms is an unexpected failure: `500`, not `503`.
 
 These are starting values. Measure and change them later. The connection limit also affects the COM-46 probe, so its tests must run again. The service does not retry a change automatically. After a timeout, the result is unknown: retry with the same key.
 
@@ -187,7 +190,7 @@ flowchart LR
 | Folder | Contains | Annotations |
 |---|---|---|
 | `web` | DTOs and controllers. Only `web` uses the DTOs | Draft values have no Bean Validation: the domain reports them by field |
-| `application` | Command steps, transaction, `CommandReceipt`, `ProductView` | `@Service`. `CatalogTransactions` sets the transaction |
+| `application` | Command steps, transaction, `CommandReceipt`, `ProductView` | `@Service`, `@Transactional` |
 | `domain` | Plain Java values and rules. It does not copy every table | None |
 | `persistence` | One entity for each table, and conversion to domain | `@Entity` |
 
@@ -245,6 +248,16 @@ Most tests use the Catalog HTTP API with a real database. A few gateway tests ch
 | Local bearer CSRF exception | Probe path only | Maintenance writes in local development |
 | Catalog `SecurityConfiguration` | Denies the new paths | Authenticated maintenance paths |
 | Hikari connection timeout | 2,000 ms | 250 ms |
+
+## Later cleanup
+
+Old code that works now, but must change before a non-local deployment. Each item needs its own ticket.
+
+| Item | Now | Needed |
+|---|---|---|
+| COM-46 authorization probe | A wait for a connection over 250 ms returns `500` | Remove the probe, or give it the product command error mapping |
+| `500` responses | Spring's default error body, without `code` | A problem response with `INTERNAL_ERROR` that hides details |
+| Database waits | No transaction limit, and no `503` mapping | Decide a limit and map it to `503 DEPENDENCY_UNAVAILABLE` |
 
 ## Rules for every catalog ticket
 

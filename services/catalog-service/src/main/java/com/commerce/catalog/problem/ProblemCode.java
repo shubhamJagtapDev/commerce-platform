@@ -15,8 +15,7 @@ public enum ProblemCode {
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "Idempotency conflict"),
     REQUEST_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "Request too large"),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported media type"),
-    DRAFT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The draft has invalid values"),
-    DEPENDENCY_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "Dependency unavailable");
+    DRAFT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The draft has invalid values");
 
     private final HttpStatus status;
     private final String title;
