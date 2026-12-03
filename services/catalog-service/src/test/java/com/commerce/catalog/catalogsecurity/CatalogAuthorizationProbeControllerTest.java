@@ -32,6 +32,10 @@ class CatalogAuthorizationProbeControllerTest {
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
+    /** The web slice also loads the maintenance grant interceptor. The probe path does not use it. */
+    @MockitoBean
+    private ActiveMaintainerCheck maintainerCheck;
+
     @Test
     void anonymousRequestIsRejectedBeforeTheUseCase() throws Exception {
         mvc.perform(post("/api/v1/catalog/authorization-probes")

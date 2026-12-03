@@ -11,9 +11,11 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
@@ -37,6 +39,9 @@ class UnexpectedFailureTest {
     @LocalServerPort
     private int port;
 
+    @Autowired
+    private JdbcTemplate jdbc;
+
     @MockitoBean
     private JwtDecoder jwtDecoder;
 
@@ -51,9 +56,12 @@ class UnexpectedFailureTest {
                         .issuer("http://issuer.example")
                         .subject("maintainer")
                         .build());
+        jdbc.update(
+                "insert into catalog_maintainer_grant (id, issuer, subject, created_at, updated_at)"
+                        + " values (?, 'http://issuer.example', 'maintainer', now(), now())",
+                UUID.randomUUID());
         UUID productId = UUID.randomUUID();
-        when(queries.product("http://issuer.example", "maintainer", productId))
-                .thenThrow(new IllegalStateException("internal detail"));
+        when(queries.product(productId)).thenThrow(new IllegalStateException("internal detail"));
 
         HttpResponse<String> response;
         try (HttpClient client = HttpClient.newHttpClient()) {

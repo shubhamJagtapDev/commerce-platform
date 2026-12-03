@@ -428,6 +428,37 @@ class ProductDraftApiTest {
     }
 
     @Test
+    void maintainerWithoutAnActiveGrantGetsForbiddenBeforeAnyRequestCheck() throws Exception {
+        String revoked = "revoked-" + UUID.randomUUID();
+        insertGrant(revoked, GrantStatus.REVOKED);
+        Counts before = counts();
+
+        for (String subject : List.of("no-grant-" + UUID.randomUUID(), revoked)) {
+            assertProblem(create(subject, "short", COMPLETE), 403, "FORBIDDEN");
+            assertProblem(create(subject, newKey(), "{"), 403, "FORBIDDEN");
+            assertProblem(create(subject, newKey(), "{\"draft\": {\"owner\": 1}}"), 403, "FORBIDDEN");
+            assertProblem(create(subject, newKey(), draft("\"name\": \" \", \"variants\": []")), 403, "FORBIDDEN");
+            assertProblem(create(subject, newKey(), COMPLETE + " ".repeat(262_144)), 403, "FORBIDDEN");
+            assertProblem(
+                    mvc.perform(post(PRODUCTS)
+                                    .with(token(subject))
+                                    .header("Idempotency-Key", newKey())
+                                    .contentType(MediaType.APPLICATION_XML)
+                                    .content("<draft/>"))
+                            .andReturn()
+                            .getResponse(),
+                    403,
+                    "FORBIDDEN");
+            assertProblem(read(subject, "/not-an-id"), 403, "FORBIDDEN");
+            assertProblem(read(subject, "?state=draft&limit=0&after=x"), 403, "FORBIDDEN");
+            assertProblem(read(subject, ""), 403, "FORBIDDEN");
+            assertProblem(fetch("/api/v1/catalog/maintenance/categories?limit=51", subject), 403, "FORBIDDEN");
+            assertProblem(fetch("/api/v1/catalog/maintenance/brands?after=x", subject), 403, "FORBIDDEN");
+        }
+        assertThat(counts()).isEqualTo(before);
+    }
+
+    @Test
     void revokedGrantGetsForbiddenOnRetry() throws Exception {
         String subject = activeMaintainer();
         String key = newKey();

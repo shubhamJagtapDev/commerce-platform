@@ -105,7 +105,6 @@ public class ProductsController {
     @Operation(summary = "List products of one state in ID order")
     @ApiResponse(responseCode = "200", description = "One page.", useReturnTypeSchema = true)
     ResponseEntity<ListPageResponse<ProductSummaryResponse>> list(
-            JwtAuthenticationToken authentication,
             @Parameter(
                             required = true,
                             description = "The product state.",
@@ -126,12 +125,7 @@ public class ProductsController {
                     @Nullable
                     String limit) {
         PageParameters page = PageParameters.parse(after, limit, DEFAULT_LIMIT);
-        ListPage<ProductSummaryView> result = queries.products(
-                TokenIdentity.issuer(authentication),
-                TokenIdentity.subject(authentication),
-                parseState(state),
-                page.after(),
-                page.limit());
+        ListPage<ProductSummaryView> result = queries.products(parseState(state), page.after(), page.limit());
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(new ListPageResponse<>(
@@ -148,12 +142,10 @@ public class ProductsController {
     @ApiResponse(responseCode = "200", description = "The product.", useReturnTypeSchema = true)
     @ApiResponse(responseCode = "404", description = "No product has this ID.", content = @Content)
     ResponseEntity<ProductResponse> read(
-            JwtAuthenticationToken authentication,
             @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId) {
         UUID id =
                 UuidText.parse(productId).orElseThrow(() -> new InvalidRequestException("The product ID is malformed"));
-        ProductView product =
-                queries.product(TokenIdentity.issuer(authentication), TokenIdentity.subject(authentication), id);
+        ProductView product = queries.product(id);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ProductResponse.of(product));
     }
 

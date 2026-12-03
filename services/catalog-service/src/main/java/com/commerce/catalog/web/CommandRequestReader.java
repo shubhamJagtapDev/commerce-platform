@@ -48,11 +48,11 @@ class CommandRequestReader {
 
     <T> Command<T> read(HttpServletRequest request, JwtAuthenticationToken authentication, Class<T> bodyType) {
         requireJson(request.getContentType());
+        byte[] bytes = readBody(request);
         String key = request.getHeader(KEY_HEADER);
         if (key == null || !KEY.matcher(key).matches()) {
             throw new InvalidRequestException("The idempotency key is missing or malformed");
         }
-        byte[] bytes = readBody(request);
         CommandRequest command = new CommandRequest(
                 TokenIdentity.issuer(authentication),
                 TokenIdentity.subject(authentication),

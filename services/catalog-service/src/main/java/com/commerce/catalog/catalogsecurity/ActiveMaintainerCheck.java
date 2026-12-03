@@ -6,7 +6,10 @@ import com.commerce.catalog.catalogsecurity.repositories.CatalogMaintainerGrantR
 import java.util.UUID;
 import org.springframework.stereotype.Component;
 
-/** Checks the active maintainer grant. A read only checks it, and a command also locks it. */
+/**
+ * Checks the active maintainer grant. Every maintenance request is checked first, and a command also locks the grant
+ * in its transaction.
+ */
 @Component
 public class ActiveMaintainerCheck {
     private final CatalogMaintainerGrantRepository grants;

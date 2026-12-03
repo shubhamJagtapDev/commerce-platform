@@ -237,7 +237,21 @@ flowchart TD
     F -- yes --> OK[200 OK or 201 Created]
 ```
 
-The diagram helps you choose a code. It does not define the order of checks. Authentication usually runs first.
+The diagram helps you choose a code. It does not define the order of checks.
+
+Catalog checks a maintenance request in this order. The first failed check decides the response.
+
+| Order | Check | Failure |
+|---|---|---|
+| 1 | Valid Catalog token | `401` |
+| 2 | Active maintainer grant | `403`, also when the request is broken |
+| 3 | Body is JSON and at most 256 KiB | `415`, `413` |
+| 4 | Key, parameters, and JSON are readable | `400` |
+| 5 | Product exists | `404` |
+| 6 | Key and version fit | `409` |
+| 7 | Draft values obey the rules | `422` |
+
+A caller without a grant therefore learns nothing about the request rules. The gateway checks its own size limit before Catalog, so it can return `413` first.
 
 | Code and name | General meaning | Use it when you build an API | Catalog example and `code` |
 |---|---|---|---|

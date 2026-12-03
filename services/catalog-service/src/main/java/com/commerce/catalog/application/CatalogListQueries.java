@@ -1,6 +1,5 @@
 package com.commerce.catalog.application;
 
-import com.commerce.catalog.catalogsecurity.ActiveMaintainerCheck;
 import com.commerce.catalog.persistence.BrandEntity;
 import com.commerce.catalog.persistence.BrandRepository;
 import com.commerce.catalog.persistence.CategoryEntity;
@@ -15,19 +14,16 @@ import org.springframework.transaction.annotation.Transactional;
 /** Read-only lists that a maintainer uses to choose a category or brand. */
 @Service
 public class CatalogListQueries {
-    private final ActiveMaintainerCheck maintainerCheck;
     private final CategoryRepository categories;
     private final BrandRepository brands;
 
-    CatalogListQueries(ActiveMaintainerCheck maintainerCheck, CategoryRepository categories, BrandRepository brands) {
-        this.maintainerCheck = maintainerCheck;
+    CatalogListQueries(CategoryRepository categories, BrandRepository brands) {
         this.categories = categories;
         this.brands = brands;
     }
 
     @Transactional(readOnly = true)
-    public ListPage<CategoryView> categories(String issuer, String subject, @Nullable UUID after, int limit) {
-        maintainerCheck.requireActive(issuer, subject);
+    public ListPage<CategoryView> categories(@Nullable UUID after, int limit) {
         Limit fetch = Limit.of(limit + 1);
         List<CategoryEntity> rows = after == null
                 ? categories.findAllByOrderByIdAsc(fetch)
@@ -40,8 +36,7 @@ public class CatalogListQueries {
     }
 
     @Transactional(readOnly = true)
-    public ListPage<BrandView> brands(String issuer, String subject, @Nullable UUID after, int limit) {
-        maintainerCheck.requireActive(issuer, subject);
+    public ListPage<BrandView> brands(@Nullable UUID after, int limit) {
         Limit fetch = Limit.of(limit + 1);
         List<BrandEntity> rows = after == null
                 ? brands.findAllByOrderByIdAsc(fetch)

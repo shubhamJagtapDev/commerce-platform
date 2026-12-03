@@ -13,7 +13,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -40,7 +39,6 @@ public class MaintenanceListsController {
     @Operation(summary = "List the approved categories in ID order")
     @ApiResponse(responseCode = "200", description = "One page.", useReturnTypeSchema = true)
     ResponseEntity<ListPageResponse<CategoryResponse>> categories(
-            JwtAuthenticationToken authentication,
             @Parameter(description = AFTER_DESCRIPTION, schema = @Schema(type = "string", format = "uuid"))
                     @RequestParam(required = false)
                     @Nullable
@@ -52,11 +50,7 @@ public class MaintenanceListsController {
                     @Nullable
                     String limit) {
         PageParameters page = PageParameters.parse(after, limit, DEFAULT_LIMIT);
-        ListPage<CategoryView> result = queries.categories(
-                TokenIdentity.issuer(authentication),
-                TokenIdentity.subject(authentication),
-                page.after(),
-                page.limit());
+        ListPage<CategoryView> result = queries.categories(page.after(), page.limit());
         return noStore(new ListPageResponse<>(
                 result.items().stream()
                         .map(item -> new CategoryResponse(item.categoryId(), item.parentId(), item.name()))
@@ -69,7 +63,6 @@ public class MaintenanceListsController {
     @Operation(summary = "List the approved brands in ID order")
     @ApiResponse(responseCode = "200", description = "One page.", useReturnTypeSchema = true)
     ResponseEntity<ListPageResponse<BrandResponse>> brands(
-            JwtAuthenticationToken authentication,
             @Parameter(description = AFTER_DESCRIPTION, schema = @Schema(type = "string", format = "uuid"))
                     @RequestParam(required = false)
                     @Nullable
@@ -81,11 +74,7 @@ public class MaintenanceListsController {
                     @Nullable
                     String limit) {
         PageParameters page = PageParameters.parse(after, limit, DEFAULT_LIMIT);
-        ListPage<BrandView> result = queries.brands(
-                TokenIdentity.issuer(authentication),
-                TokenIdentity.subject(authentication),
-                page.after(),
-                page.limit());
+        ListPage<BrandView> result = queries.brands(page.after(), page.limit());
         return noStore(new ListPageResponse<>(
                 result.items().stream()
                         .map(item -> new BrandResponse(item.brandId(), item.name()))
