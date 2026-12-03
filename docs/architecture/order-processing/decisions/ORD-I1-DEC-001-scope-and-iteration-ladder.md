@@ -1,7 +1,7 @@
 # ORD-I1-DEC-001 — Scope and iteration ladder
 
 > **Status:** Accepted by the product owner, 2026-12-03
-> **Context:** Order processing wayfinder charting session. The [reference pipeline](../reference%20order%20pipeline.md) and the [raw thoughts](../raw%20thoughts%20rant.md) are inputs, not requirements.
+> **Context:** Order processing wayfinder charting session. The [reference pipeline](../reference%20order%20pipeline.md) and the product owner's raw notes on iterations (not kept in the repository) are inputs, not requirements.
 
 Order processing is built in iterations. Each iteration adds one kind of force. Each move to the next iteration is justified by a **trigger scenario** and an **honesty line**.
 
