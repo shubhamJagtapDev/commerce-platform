@@ -1,0 +1,36 @@
+# ORD-I1-DEC-006 — Testing, observability, IDs, errors and the prototype UI
+
+> **Status:** Accepted by the product owner, 2026-12-03
+
+## Testing
+
+| Layer | Proves |
+| --- | --- |
+| JUnit + Testcontainers (PostgreSQL) + fake-stripe in-process | **Correctness. The merge gate.** Concurrency, races, crashes and rollback, using an injected clock and latches. |
+| Postman collection in `postman/` | Contract and flows over real HTTP against the running stack, including fault flows. Runs in `./dev verify`. |
+| Prototype UI | Manual exploration and demo. |
+| Fault scorecard | Comparison between iterations. Each scenario F01, F02, … is re-run every iteration. |
+
+- **Provider faults** are set through fake-stripe `POST /_control/faults`, with rules scoped by `metadata.scenario`.
+- **Crash faults** use named fault points in the monolith, active only under the `fault-injection` profile.
+- A **fault-testing guide** (`fault-testing.md`) documents each scenario: what it tests, setup, steps, expected result, layer and scorecard column.
+
+## Observability
+
+- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age, oldest unresolved `UNKNOWN` attempt age); Hikari pool metrics.
+- The first slice of I2 builds the platform (`grafana/otel-lgtm`: collector, Prometheus, Loki, Tempo, Grafana), dashboards and alert rules, and captures the I1 baseline before the split. There is no separate observability iteration.
+
+## IDs and errors
+
+- Internal IDs are **UUIDv7**, generated in the application with `java-uuid-generator`, wrapped in strong ID records (`OrderId`, `PaymentAttemptId`, …).
+- Customer-facing order number: `ORD-YYMM-XXXXXX` (6 Crockford Base32 characters), unique constraint, one retry on collision.
+- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Initial types: `insufficient-stock`, `price-changed`, `payment-declined`, `reservation-expired`, `idempotency-key-in-progress`, `idempotency-key-reused-with-different-request`, `order-not-cancellable`.
+
+## Prototype UI
+
+- Pages: products (with advisory availability), cart (`localStorage`), place order (10-minute countdown), payment page (test PaymentMethod choice), order status (polls), my orders, notification bell, dev panel (fault rules, short TTL for demos).
+- Plain HTML and vanilla JavaScript with no build tool, served by the monolith under a `dev-ui` profile. A prototype click-through comes first.
+
+## Build slices (Jira tickets after the spec is complete)
+
+S0 Stripe spike · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 fake-stripe v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after decline · E2 OTP / 3-D Secure.
