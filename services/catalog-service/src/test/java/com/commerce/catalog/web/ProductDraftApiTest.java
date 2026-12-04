@@ -547,6 +547,23 @@ class ProductDraftApiTest {
     }
 
     @Test
+    void categoryAndBrandAreReplacedTogether() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        String casual = "99ec387e-4122-4cb6-8275-41dba9214760";
+        String on = "c3325565-f7c9-4d3c-afcf-f115dca9d554";
+
+        replacedVersion(
+                subject,
+                productId,
+                replacement(0, COMPLETE.replace(RUNNING, casual).replace(STRIDEWELL, on)));
+
+        JsonNode draft = body(read(subject, "/" + productId)).get("draft");
+        assertThat(draft.get("categoryId").asString()).isEqualTo(casual);
+        assertThat(draft.get("brandId").asString()).isEqualTo(on);
+    }
+
+    @Test
     void oldVersionIsAConflictWithTheCurrentVersionAndChangesNothing() throws Exception {
         String subject = activeMaintainer();
         String productId = createdProductId(subject, COMPLETE);

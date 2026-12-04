@@ -65,7 +65,7 @@ public class ProductCommands {
         Draft draft = validDraft(proposal);
         Instant now = now();
         ProductEntity product = store.insert(UUID.randomUUID(), draft, now);
-        return record(grantId, request, CommandOperation.CREATE_DRAFT, product, now);
+        return recordCommand(grantId, request, CommandOperation.CREATE_DRAFT, product, now);
     }
 
     /** Replaces the complete draft of one version of a product. The version increases by exactly one. */
@@ -91,7 +91,7 @@ public class ProductCommands {
         Draft draft = validDraft(proposal);
         Instant now = now();
         store.replaceDraft(product, draft, now);
-        return record(grantId, request, CommandOperation.REPLACE_DRAFT, product, now);
+        return recordCommand(grantId, request, CommandOperation.REPLACE_DRAFT, product, now);
     }
 
     private Draft validDraft(DraftProposal proposal) {
@@ -106,7 +106,7 @@ public class ProductCommands {
         return clock.instant().truncatedTo(ChronoUnit.MICROS);
     }
 
-    private CommandReceipt record(
+    private CommandReceipt recordCommand(
             UUID grantId, CommandRequest request, CommandOperation operation, ProductEntity product, Instant now) {
         ProductCommandEntity command = new ProductCommandEntity(
                 UUID.randomUUID(), grantId, request.idempotencyKey(), request.requestHash(), operation, product, now);

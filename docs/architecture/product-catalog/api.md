@@ -172,7 +172,7 @@ A missing or negative `expectedVersion` returns `400`. A `409 VERSION_CONFLICT` 
 ```json
 {
   "type": "urn:commerce:problem:version-conflict",
-  "title": "The product has a newer version",
+  "title": "Version conflict",
   "status": 409,
   "code": "VERSION_CONFLICT",
   "currentVersion": 1
