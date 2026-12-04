@@ -1,6 +1,8 @@
 # ORD-I1-DEC-004 — Two-step checkout, stock reservation and states
 
 > **Status:** Accepted by the product owner, 2026-12-03
+> **Amended:** 2026-12-04, rule 6: `FAILED` refunds are final and alert a person; they are not retried (PR #11 review).
+> **Amended:** 2026-12-04, rules 5, 6 and 15, after the COM-98 Stripe spike. The product owner accepted the changes on 2026-12-04.
 > **Supersedes:** the single-call checkout first proposed in this session
 
 ```mermaid
@@ -23,8 +25,8 @@ stateDiagram-v2
 | 2 | If any line lacks stock, the checkout transaction rolls back and **no order exists**. Only the idempotency result is stored. |
 | 3 | Order states: `AWAITING_PAYMENT`, `PAYMENT_UNKNOWN`, `CONFIRMED`, `CANCELLED` with a reason (`PAYMENT_DECLINED`, `RESERVATION_EXPIRED`, `CUSTOMER_CANCELLED`). |
 | 4 | Payment attempt states: `CREATED` (saved before the provider call), `SUCCEEDED`, `DECLINED`, `UNKNOWN`. `UNKNOWN` resolves only through the resolver. |
-| 5 | A decline cancels the order and releases stock (I1 core). Retry on the same order is extension E1: the order stays open until `expiresAt`, with a partial unique index allowing at most one non-final attempt per order. |
-| 6 | Refunds are a separate **Refund** record (`PENDING`, `SUCCEEDED`, `FAILED` and retried) with its own idempotency key and an amount, so I3 can add partial refunds. A database check keeps refunds at or below the captured amount. A refund has no `next_check_at` of its own: its order stays due until every refund is settled, and `recover(order)` retries it (see ORD-I1-DEC-005 rules 1 and 10). |
+| 5 | A decline cancels the PaymentIntent, then cancels the order and releases stock (I1 core). A declined PaymentIntent stays usable and can still succeed later (seen in the spike), so it is cancelled before the stock is released (rule 13). If the cancel call fails, rule 13 applies: the stock stays reserved and the order stays due. Retry on the same order is extension E1: the order stays open until `expiresAt`, with a partial unique index allowing at most one non-final attempt per order. In E1 the PaymentIntent is not cancelled after a decline, because the retry uses it again. |
+| 6 | Refunds are a separate **Refund** record (`PENDING`, `SUCCEEDED`, `FAILED`) with its own idempotency key and an amount, so I3 can add partial refunds. Allowed changes: `PENDING` → `SUCCEEDED`, `PENDING` → `FAILED`, and `SUCCEEDED` → `FAILED` (Stripe reported a refund as failed about 2 minutes after `succeeded` in the spike). Every change to `FAILED` has the same alert and gauge (ORD-I1-DEC-005 rule 10). A database check keeps refunds at or below the captured amount. A refund has no `next_check_at` of its own: its order stays due until every refund is settled, and `recover(order)` retries it (see ORD-I1-DEC-005 rules 1 and 10). `FAILED` means only that the payment provider reports the refund itself as failed (for example, the card is closed). It is final for that refund record and is **not** retried: a same-key replay returns the saved first reply (which can be the earlier `succeeded` body), and a new key is refused with `400` (seen in the spike). A timeout, `5xx` or `429` is not `FAILED`: the refund stays `PENDING` and is retried with the same key. |
 | 7 | **Stock model:** `stock_item(sku, on_hand, reserved)` with `CHECK (reserved >= 0)` and `CHECK (on_hand >= reserved)`, plus `stock_reservation` rows (`ACTIVE`, `RELEASED`, `ALLOCATED`) with `expires_at`. |
 | 8 | **Reserve** is one atomic conditional update per line, in SKU order: `UPDATE … SET reserved = reserved + :q WHERE sku = :s AND on_hand - reserved >= :q`. Zero rows changed means not enough stock. |
 | 9 | Allocate on confirm: `on_hand -= q`, `reserved -= q`. Release on cancel or expiry: `reserved -= q`, guarded on `status = 'ACTIVE'`. |
@@ -33,7 +35,7 @@ stateDiagram-v2
 | 12 | Reservation TTL is **10 minutes**, configurable, computed from an injected `Clock`. |
 | 13 | **Stock release rule:** stock is released only when the order has no non-final payment attempt. The money is settled first (retrieve, then cancel the PaymentIntent), then the stock. If the provider cannot be reached, the stock stays reserved and an alert fires. |
 | 14 | The payment request and the expiry sweep both start with `SELECT … FOR UPDATE` on the order row and read the clock **after** taking the lock. The payment attempt commits as `CREATED` **before** the provider call. |
-| 15 | A payment request after `expiresAt` gets `409` and never calls the provider. The sweep ignores attempts younger than a grace period of about twice the provider timeout. |
+| 15 | A payment request after `expiresAt` gets `409` and never calls the provider. The sweep ignores attempts younger than a grace period of about twice the total provider call time. The total includes every SDK retry, so the grace period must cover all tries; the values belong to the low-level design. |
 | 16 | Customer cancel (`POST /orders/{id}/cancellation`): cancel at once when no attempt is live; otherwise record `cancel_requested_at`, return `202` and settle the money first. A payment that already succeeded is refunded. A cancel after `CONFIRMED` returns `409` in I1. |
 | 17 | Hot-SKU scaling (unit rows with `SKIP LOCKED`, split counters, admission queue) waits for I5 load-test evidence. I1 measures stage latency and connection hold time from day one. |
 

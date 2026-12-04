@@ -2,6 +2,8 @@
 
 > **Status:** Accepted by the product owner, 2026-12-03
 > **Amended:** 2026-12-03, rules 1, 7 and 10, after the design log found that a late success on a cancelled order was never refunded and that pending refunds were never retried.
+> **Amended:** 2026-12-04, rules 1 and 10, after the PR #11 review found that `FAILED` refunds were defined as retried but left the queue. `FAILED` is now final and alerts a person.
+> **Amended:** 2026-12-04, rules 1, 4, 9 and 10, after the COM-98 Stripe spike. The product owner accepted the changes on 2026-12-04. Open points from the spike are listed at the end.
 
 Every non-final state needs an exit that does not depend on a request arriving. One `recover(orderId)` code path settles orders. Three triggers wake it.
 
@@ -17,13 +19,24 @@ flowchart LR
 
 | # | Decision |
 | --- | --- |
-| 1 | Each order has `next_check_at`: the time someone must look at it again. It becomes `null` only when the order is **settled**: final (`CONFIRMED` or `CANCELLED`) **and** without a `PENDING` refund. |
+| 1 | Each order has `next_check_at`: the time someone must look at it again. It becomes `null` only when the order is **settled**: final (`CONFIRMED` or `CANCELLED`) **and** without a `PENDING` refund. A `FAILED` refund does not keep the order due: the job cannot fix it (rule 10). A refund webhook makes a settled order due again (rule 4), because a `SUCCEEDED` refund can still become `FAILED`. |
 | 2 | A Spring `@Scheduled(fixedDelay = 30 s)` job claims up to 50 due rows with `UPDATE … WHERE id IN (SELECT … FOR UPDATE SKIP LOCKED LIMIT 50) RETURNING id`, moving `next_check_at` forward as a **lease**. No scheduler library. |
 | 3 | A crashed worker's lease simply expires and the order is due again. Correctness comes from guarded state changes, not from the lease. |
-| 4 | The webhook is a **doorbell**: verify `Stripe-Signature`, insert the event with a unique `event_id`, find the order through PaymentIntent `metadata`, set `next_check_at = now`, return `200`. It never acts on the event's content. |
+| 4 | The webhook is a **doorbell**: verify `Stripe-Signature`, insert the event with a unique `event_id`, find the order, set `next_check_at = now`, and return `200` only after the commit, so that Stripe redelivers if we fail. Payment events find the order through PaymentIntent `metadata`. Refund events carry no `order_id` (seen in the spike), so they find the order through the saved PaymentIntent ID, which has a unique index. The webhook never acts on the event's content. |
 | 5 | `recover` always **retrieves** the current PaymentIntent state from the provider and applies a guarded change. Duplicate, late and out-of-order webhooks are therefore harmless. |
 | 6 | After the webhook commits, `recover` runs at once on a named, bounded executor (`payment-resolver`, 2 threads, queue 100). A full queue drops the task; the job is the fallback. The immediate path claims the order through the same lease. |
 | 7 | If the order is `CONFIRMED` when the webhook arrives, the event is stored and `recover` is not woken. For every other state, including `CANCELLED`, the webhook sets `next_check_at = now`, so a late success on a cancelled order is found and refunded. |
 | 8 | Reconciliation backoff for `UNKNOWN`: 30 s, 1 m, 2 m, 5 m, 15 m, then hourly. An attempt still unresolved after 6 h raises an alert with a named owner. |
-| 9 | If the create reply was lost and no PaymentIntent ID is known, `recover` replays the create with the same idempotency key. Stripe keeps keys for at least 24 h, so resolution must finish well inside that window. |
-| 10 | Refunds have no `next_check_at` of their own. `recover(order)` retries the order's `PENDING` refunds with each refund's own idempotency key, using the same backoff. A refund still `PENDING` after 6 h raises an alert with a named owner. One queue (orders) and one code path cover payments and refunds. |
+| 9 | A payment is two provider calls: create the PaymentIntent without confirm, save its ID, then confirm it with the payment token. Only confirm moves money. If the create reply was lost and no PaymentIntent ID is known, `recover` replays the create with the same idempotency key; the replay moves no money. If the confirm reply was lost, `recover` retrieves the PaymentIntent and never replays the confirm. One call with `confirm=true` works too, but there a late first execution of a lost create would charge at a time we did not choose. Stripe keeps keys for at least 24 h, so resolution must finish well inside that window. |
+| 10 | Refunds have no `next_check_at` of their own. `recover(order)` retrieves the order's refunds, including `SUCCEEDED` ones, and applies `SUCCEEDED` → `FAILED` when the provider reports it. It retries the order's `PENDING` refunds with each refund's own idempotency key, using the same backoff. A refund still `PENDING` after 6 h raises an alert with a named owner. One queue (orders) and one code path cover payments and refunds. A transport failure (timeout, `5xx`, `429`) keeps the refund `PENDING`. Only a provider-reported refund failure makes it `FAILED`: final for that record, never retried, an immediate alert with a named owner, and counted by a failed-refunds gauge. The manual remedy (for example, a new refund by another method) is not specified yet. |
+
+## Open points from the Stripe spike
+
+These points are not decided. They come from the COM-98 spike.
+
+| # | Point | Affects |
+| --- | --- | --- |
+| 1 | If the `refund.failed` webhook is lost after a refund is `SUCCEEDED`, nothing notices it, because the order is no longer due. The spike suggests recording this as a known I1 risk. | Rules 1 and 10 |
+| 2 | Stripe replays a saved `500` for the same idempotency key (documentation; it cannot be forced). A same-key retry of a create can then never succeed. An unconfirmed PaymentIntent moves no money, so a new key may be safe; this is not tested, and Stripe advises to reconcile first. | Rule 9 |
+| 3 | The same applies to a saved `500` on a refund create. The spike suggests listing the refunds by `payment_intent` before a create with a new key. | Rule 10 |
+
