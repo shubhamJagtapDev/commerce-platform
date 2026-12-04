@@ -10,6 +10,7 @@
 | Postman collection in `postman/` | Contract and flows over real HTTP against the running stack, including fault flows. Runs in `./dev verify`. |
 | Prototype UI | Manual exploration and demo. |
 | Fault scorecard | Comparison between iterations. Each scenario F01, F02, … is re-run every iteration. |
+| Stripe contract smoke (S13) | The same adapter tests pass against Stripe test mode. It also checks that a `refund.failed` event reaches our webhook receiver, which the spike saw only in the Events API. |
 
 - **Provider faults** are set through fake-stripe `POST /_control/faults`, with rules scoped by `metadata.scenario`.
 - **Crash faults** use named fault points in the monolith, active only under the `fault-injection` profile.
@@ -17,7 +18,7 @@
 
 ## Observability
 
-- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age, oldest unresolved `UNKNOWN` attempt age); Hikari pool metrics.
+- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age, oldest unresolved `UNKNOWN` attempt age); a failed-refunds gauge (count of `FAILED` refunds not yet handled by a person); Hikari pool metrics.
 - The first slice of I2 builds the platform (`grafana/otel-lgtm`: collector, Prometheus, Loki, Tempo, Grafana), dashboards and alert rules, and captures the I1 baseline before the split. There is no separate observability iteration.
 
 ## IDs and errors
@@ -33,4 +34,4 @@
 
 ## Build slices (Jira tickets after the spec is complete)
 
-S0 Stripe spike · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 fake-stripe v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after decline · E2 OTP / 3-D Secure.
+S0 Stripe spike (done 2026-12-04) · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 fake-stripe v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after decline · E2 OTP / 3-D Secure.
