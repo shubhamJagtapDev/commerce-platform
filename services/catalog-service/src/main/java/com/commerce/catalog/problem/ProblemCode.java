@@ -11,7 +11,11 @@ import org.springframework.http.HttpStatus;
 public enum ProblemCode {
     INVALID_REQUEST(HttpStatus.BAD_REQUEST, "Invalid request"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "Forbidden"),
-    IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "Idempotency conflict");
+    PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "Product not found"),
+    IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "Idempotency conflict"),
+    REQUEST_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "Request too large"),
+    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported media type"),
+    DRAFT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The draft has invalid values");
 
     private final HttpStatus status;
     private final String title;

@@ -261,6 +261,176 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+  /api/v1/catalog/maintenance/products:
+    post:
+      operationId: gatewayCreateCatalogProduct
+      summary: Forward the creation of a private draft to Catalog.
+      description: >-
+        Same credentials as the authorization probe. A session also needs the same-origin and
+        X-CSRF-Token checks. The gateway never retries a change.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/components/parameters/CommandIdempotencyKey"
+      requestBody:
+        $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1products/post/requestBody"
+      responses:
+        "201":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1products/post/responses/201"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor, origin, CSRF, or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "409":
+          $ref: "./catalog-v1.yaml#/components/responses/CommandConflict"
+        "413":
+          description: The body is over 256 KiB or has no declared length, or the headers are too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          $ref: "./catalog-v1.yaml#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "./catalog-v1.yaml#/components/responses/DraftInvalid"
+        "429":
+          description: The route has reached its concurrent request capacity.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable. Retry with the same key.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline. Retry with the same key.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+    get:
+      operationId: gatewayListCatalogProducts
+      summary: Forward the maintainer product list to Catalog.
+      description: >-
+        Same credentials as the authorization probe. A GET needs no CSRF token and must
+        have no body. Catalog checks its own grant before it returns data.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/components/parameters/ProductStateFilter"
+        - $ref: "./catalog-v1.yaml#/components/parameters/After"
+        - $ref: "./catalog-v1.yaml#/components/parameters/ProductLimit"
+      responses:
+        "200":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1products/get/responses/200"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "413":
+          description: The GET has a body, or the headers are too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The route has reached its concurrent request capacity.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+  /api/v1/catalog/maintenance/products/{productId}:
+    get:
+      operationId: gatewayReadCatalogProduct
+      summary: Forward the read of one product to Catalog.
+      description: >-
+        Same credentials as the authorization probe. A GET needs no CSRF token and must
+        have no body. Catalog checks its own grant before it returns data.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/components/parameters/ProductId"
+      responses:
+        "200":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1products~1{productId}/get/responses/200"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "./catalog-v1.yaml#/components/responses/ProductNotFound"
+        "413":
+          description: The GET has a body, or the headers are too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "429":
+          description: The route has reached its concurrent request capacity.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /actuator/health/liveness:
     get:
       operationId: identityLiveness

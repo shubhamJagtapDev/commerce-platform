@@ -62,7 +62,7 @@ The [BFF runbook](../docs/development/gate2-bff-local-runbook.md#customer-owners
 3. Set the local maintainer and customer fixture password values from `.env`.
 4. Run `05 - Local maintainer bearer access` in collection order with the local environment.
 
-The folder gets two separate Keycloak logins. It commits a Catalog probe through the gateway, logs out the first login, and tries its copied access token before it expires. It also verifies that the first login cannot refresh and that the second login can still commit a probe. The runner keeps tokens in run-local variables.
+The folder gets two separate Keycloak logins. It commits a Catalog probe through the gateway. Requests `02c` to `02h` are the COM-33 demonstration: create a private draft, retry with the same key, reject another request with that key, reject an invalid draft, read the draft, and list it. The folder then logs out the first login, and tries its copied access token before it expires. It also verifies that the first login cannot refresh and that the second login can still commit a probe. The runner keeps tokens in run-local variables.
 
 Run the same assertions from the repository root with:
 

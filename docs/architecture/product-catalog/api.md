@@ -72,7 +72,9 @@ A draft can be incomplete. Supplied values must still be valid. `PUT` replaces t
 | `sellable` | Intended offer state, not stock |
 | `price` | Required if `sellable` at publish. `{ "amount": "800.00", "currency": "INR" }` |
 
-Text is trimmed and Unicode NFC. `amount` is a decimal string from `0.01` to `999999999.99` with at most two decimals. It is never rounded. Unknown fields are rejected, except in `longDescription`.
+`sellable` is required. An ID has the canonical 36-character form. Missing `imageUrls`, `optionNames`, or `optionValues` means an empty list. Variants are returned in ID order.
+
+Text is trimmed and Unicode NFC. A supplied text is not blank. Lengths count characters after trimming. `amount` is a decimal string from `0.01` to `999999999.99` with at most two decimals. It has no leading zeros and is never rounded. Unknown fields are rejected, except in `longDescription`.
 
 ## Examples
 
@@ -118,7 +120,7 @@ Content-Type: application/json
 }
 ```
 
-`operation` is `CREATE_DRAFT`, `REPLACE_DRAFT`, `PUBLISH`, `WITHDRAW_PRODUCT`, `WITHDRAW_VARIANT`, `REACTIVATE`, or `DISCARD`. After discard, `state` is `DISCARDED`. A retry returns the same receipt with `Idempotency-Replayed: true`, even if the product changed later. Use GET for the current state.
+`operation` is `CREATE_DRAFT`, `REPLACE_DRAFT`, `PUBLISH`, `WITHDRAW_PRODUCT`, `WITHDRAW_VARIANT`, `REACTIVATE`, or `DISCARD`. After discard, `state` is `DISCARDED`. A retry returns the same status and receipt with `Idempotency-Replayed: true`, even if the product changed later. Use GET for the current state.
 
 **Publish**
 
@@ -141,6 +143,19 @@ Content-Type: application/json
   "violations": [{ "field": "brandId", "code": "REQUIRED" }]
 }
 ```
+
+`violations` is present for `DRAFT_INVALID` and `PUBLICATION_INCOMPLETE`. `field` is a path inside the draft, for example `variants[0].price.amount`.
+
+| Violation `code` | Meaning |
+|---|---|
+| `REQUIRED` | The value is missing |
+| `BLANK` | The text is empty after trimming |
+| `TOO_LONG` | Too many characters, or too many stored bytes |
+| `TOO_MANY` | Too many list elements |
+| `DUPLICATE` | An earlier element has this value |
+| `INVALID` | Wrong format, or outside the range |
+| `UNKNOWN` | No such category or brand |
+| `COUNT_MISMATCH` | Not one option value for each option name |
 
 **Read one product**: `GET /products/{id}` returns the private draft and the public content from one snapshot.
 
@@ -179,6 +194,8 @@ The example shows one field of each object.
 | `GET /products?state=` | Default 20, maximum 50 | `productId`, `version`, `state`, draft `name` |
 | `GET /categories` | Default 50, maximum 50 | `categoryId`, `parentId`, `name` |
 | `GET /brands` | Default 50, maximum 50 | `brandId`, `name` |
+
+`state` is required and is `DRAFT`, `PUBLISHED`, or `WITHDRAWN`.
 
 Each list returns `items`, `hasMore`, and `nextAfter`. Every response has `Cache-Control: no-store`.
 
@@ -220,7 +237,21 @@ flowchart TD
     F -- yes --> OK[200 OK or 201 Created]
 ```
 
-The diagram helps you choose a code. It does not define the order of checks. Authentication usually runs first.
+The diagram helps you choose a code. It does not define the order of checks.
+
+Catalog checks a maintenance request in this order. The first failed check decides the response.
+
+| Order | Check | Failure |
+|---|---|---|
+| 1 | Valid Catalog token | `401` |
+| 2 | Active maintainer grant | `403`, also when the request is broken |
+| 3 | Body is JSON and at most 256 KiB | `415`, `413` |
+| 4 | Key, parameters, and JSON are readable | `400` |
+| 5 | Product exists | `404` |
+| 6 | Key and version fit | `409` |
+| 7 | Draft values obey the rules | `422` |
+
+A caller without a grant therefore learns nothing about the request rules. The gateway checks its own size limit before Catalog, so it can return `413` first.
 
 | Code and name | General meaning | Use it when you build an API | Catalog example and `code` |
 |---|---|---|---|
@@ -241,7 +272,7 @@ The diagram helps you choose a code. It does not define the order of checks. Aut
 
 **First digit:** `2xx` success, `4xx` the client must change something, `5xx` the server has a problem.
 
-**`400` or `422`?** Some APIs use `400` for both. This API separates a broken request from an invalid draft.
+**`400` or `422`?** Some APIs use `400` for both. This API separates a broken request from an invalid draft. A wrong JSON type, such as a number for `name`, and a repeated field are broken requests. A malformed ID or amount inside the draft is an invalid draft.
 
 **After `503` or `504`,** the change may already be saved. Retry with the same key.
 

@@ -1,0 +1,23 @@
+$kind: http-request
+order: 2400
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{draftIdempotencyKey}}"
+  Authorization: "Bearer {{copiedAccessToken}}"
+body:
+  type: json
+  content: '{"draft":{"name":"Cloud Runner","categoryId":"c06d9ed6-c9bb-4167-8b88-bc671d7d6885","optionNames":["Size"],"variants":[{"variantId":"d0087074-1f29-4ca4-ac87-3582d1770765","optionValues":["M"],"sellable":true,"price":{"amount":"800.00","currency":"INR"}}]}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The retry returns the same receipt and creates nothing', function () {
+        pm.response.to.have.status(201);
+        pm.expect(pm.response.headers.get('Idempotency-Replayed')).to.eql('true');
+        pm.expect(pm.response.json()).to.eql(JSON.parse(pm.variables.get('draftReceipt')));
+      });

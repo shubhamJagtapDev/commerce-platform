@@ -1,0 +1,23 @@
+$kind: http-request
+order: 2800
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products?state=DRAFT&limit=50"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{copiedAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The draft list is in stable ID order', function () {
+        pm.response.to.have.status(200);
+        const page = pm.response.json();
+        const ids = page.items.map((item) => item.productId);
+        pm.expect(ids).to.eql([...ids].sort());
+        pm.expect(page.items.every((item) => item.state === 'DRAFT')).to.eql(true);
+        if (!page.hasMore) {
+          pm.expect(ids.filter((id) => id === pm.variables.get('draftProductId'))).to.have.lengthOf(1);
+        }
+      });

@@ -24,6 +24,9 @@ public class GlobalProblemHandler {
         problem.setType(code.type());
         problem.setTitle(code.title());
         problem.setProperty("code", code.name());
+        if (!exception.violations().isEmpty()) {
+            problem.setProperty("violations", exception.violations());
+        }
         return problem;
     }
 }
