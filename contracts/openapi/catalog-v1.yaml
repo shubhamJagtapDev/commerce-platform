@@ -230,6 +230,62 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/ProductNotFound"
+  /api/v1/catalog/maintenance/products/{productId}/draft:
+    put:
+      operationId: replaceCatalogDraft
+      summary: Replace the complete private draft of one version.
+      description: >-
+        Allowed in every product state. The version increases by exactly 1, also when the
+        content does not change. The public content does not change. Catalog locks the
+        active maintainer grant, then the product. It checks in this order: the product
+        exists, the key and version fit, the draft values obey the rules.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ProductId"
+        - $ref: "#/components/parameters/CommandIdempotencyKey"
+      requestBody:
+        required: true
+        description: At most 256 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceDraftRequest"
+      responses:
+        "200":
+          description: >-
+            The draft is replaced. A retry with the same key and the same bytes returns the
+            same receipt with Idempotency-Replayed, also when the product changed later.
+          headers:
+            Idempotency-Replayed:
+              description: Present only on a retry.
+              schema:
+                type: string
+                const: "true"
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandReceipt"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ProductNotFound"
+        "409":
+          $ref: "#/components/responses/VersionedCommandConflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "#/components/responses/DraftInvalid"
   /actuator/health/liveness:
     get:
       operationId: catalogLiveness
@@ -385,6 +441,18 @@ components:
       additionalProperties: false
       required: [draft]
       properties:
+        draft:
+          $ref: "#/components/schemas/Draft"
+    ReplaceDraftRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, draft]
+      properties:
+        expectedVersion:
+          description: The version that the maintainer read.
+          type: integer
+          format: int64
+          minimum: 0
         draft:
           $ref: "#/components/schemas/Draft"
     Draft:
@@ -544,7 +612,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [CREATE_DRAFT]
+          enum: [CREATE_DRAFT, REPLACE_DRAFT]
         productId:
           type: string
           format: uuid
@@ -690,6 +758,26 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    VersionedCommandConflict:
+      description: >-
+        VERSION_CONFLICT: the expected version is not current, and currentVersion names the
+        current one. IDEMPOTENCY_CONFLICT: the key was used for another request.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Problem"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [VERSION_CONFLICT, IDEMPOTENCY_CONFLICT]
+                  currentVersion:
+                    description: Present only with VERSION_CONFLICT.
+                    type: integer
+                    format: int64
+                    minimum: 0
     ProductNotFound:
       description: "PRODUCT_NOT_FOUND: no product has this ID."
       content:

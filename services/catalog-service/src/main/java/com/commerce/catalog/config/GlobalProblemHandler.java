@@ -27,6 +27,9 @@ public class GlobalProblemHandler {
         if (!exception.violations().isEmpty()) {
             problem.setProperty("violations", exception.violations());
         }
+        if (exception.currentVersion() != null) {
+            problem.setProperty("currentVersion", exception.currentVersion());
+        }
         return problem;
     }
 }

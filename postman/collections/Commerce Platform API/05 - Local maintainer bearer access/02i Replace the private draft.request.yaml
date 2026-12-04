@@ -1,0 +1,30 @@
+$kind: http-request
+order: 2900
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}/draft"
+method: PUT
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{replaceIdempotencyKey}}"
+  Authorization: "Bearer {{copiedAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":0,"draft":{"name":"Cloud Runner 2","categoryId":"c06d9ed6-c9bb-4167-8b88-bc671d7d6885","optionNames":["Size"],"variants":[{"variantId":"d0087074-1f29-4ca4-ac87-3582d1770765","optionValues":["M"],"sellable":true,"price":{"amount":"950.00","currency":"INR"}}]}}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('replaceIdempotencyKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The draft has a new version', function () {
+        pm.response.to.have.status(200);
+        const receipt = pm.response.json();
+        pm.expect(receipt.operation).to.eql('REPLACE_DRAFT');
+        pm.expect(receipt.version).to.eql(1);
+        pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false);
+        pm.variables.set('replaceReceipt', JSON.stringify(receipt));
+      });

@@ -431,6 +431,70 @@ paths:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
+  /api/v1/catalog/maintenance/products/{productId}/draft:
+    put:
+      operationId: gatewayReplaceCatalogDraft
+      summary: Forward the replacement of a private draft to Catalog.
+      description: >-
+        Same credentials as the authorization probe. A session also needs the same-origin and
+        X-CSRF-Token checks. The gateway never retries a change.
+      security:
+        - bffSession: []
+        - localMaintainerBearer: []
+      parameters:
+        - $ref: "./catalog-v1.yaml#/components/parameters/ProductId"
+        - $ref: "./catalog-v1.yaml#/components/parameters/CommandIdempotencyKey"
+      requestBody:
+        $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1products~1{productId}~1draft/put/requestBody"
+      responses:
+        "200":
+          $ref: "./catalog-v1.yaml#/paths/~1api~1v1~1catalog~1maintenance~1products~1{productId}~1draft/put/responses/200"
+        "400":
+          $ref: "./catalog-v1.yaml#/components/responses/InvalidRequest"
+        "401":
+          description: Missing, invalid, expired, or terminated credentials.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "403":
+          description: Actor, origin, CSRF, or Catalog grant denied.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "404":
+          $ref: "./catalog-v1.yaml#/components/responses/ProductNotFound"
+        "409":
+          $ref: "./catalog-v1.yaml#/components/responses/VersionedCommandConflict"
+        "413":
+          description: The body is over 256 KiB or has no declared length, or the headers are too large.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "415":
+          $ref: "./catalog-v1.yaml#/components/responses/UnsupportedMediaType"
+        "422":
+          $ref: "./catalog-v1.yaml#/components/responses/DraftInvalid"
+        "429":
+          description: The route has reached its concurrent request capacity.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "503":
+          description: An authentication or Catalog dependency is unavailable. Retry with the same key.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "504":
+          description: Catalog did not respond before the gateway deadline. Retry with the same key.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /actuator/health/liveness:
     get:
       operationId: identityLiveness

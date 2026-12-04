@@ -157,6 +157,28 @@ Content-Type: application/json
 | `UNKNOWN` | No such category or brand |
 | `COUNT_MISMATCH` | Not one option value for each option name |
 
+**Replace a draft**
+
+```http
+PUT /api/v1/catalog/maintenance/products/b375f54a-4e57-4d78-91e8-70c4ad604477/draft
+Idempotency-Key: 5b1f7c20-9a4e-4d83-9f0a-1c2d3e4f5a6b
+Content-Type: application/json
+
+{ "expectedVersion": 0, "draft": { "categoryId": "197f6853-810b-49a5-ad42-bd2379e7297e", "variants": [ { "variantId": "d0087074-1f29-4ca4-ac87-3582d1770765", "sellable": false } ] } }
+```
+
+A missing or negative `expectedVersion` returns `400`. A `409 VERSION_CONFLICT` problem has `currentVersion`:
+
+```json
+{
+  "type": "urn:commerce:problem:version-conflict",
+  "title": "The product has a newer version",
+  "status": 409,
+  "code": "VERSION_CONFLICT",
+  "currentVersion": 1
+}
+```
+
 **Read one product**: `GET /products/{id}` returns the private draft and the public content from one snapshot.
 
 ```mermaid

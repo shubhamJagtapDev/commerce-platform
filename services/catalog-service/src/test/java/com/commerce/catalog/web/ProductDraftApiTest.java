@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import com.commerce.catalog.catalogsecurity.models.GrantStatus;
 import java.nio.charset.StandardCharsets;
@@ -42,7 +43,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** Create, read, list, and safe retry of a private draft, through the Catalog HTTP API with PostgreSQL. */
+/** Create, replace, read, list, and safe retry of a private draft, through the Catalog HTTP API with PostgreSQL. */
 @SpringBootTest(
         properties = {
             // ./dev exports the local setting, and it must not change this test.
@@ -483,7 +484,7 @@ class ProductDraftApiTest {
                     "update catalog_maintainer_grant set status = 'REVOKED', revoked_at = now() where subject = ?",
                     subject);
             Future<MockHttpServletResponse> command = caller.submit(() -> create(subject, newKey(), COMPLETE));
-            awaitBlockedCommand();
+            awaitBlockedCommands(1);
             revocation.commit();
 
             assertProblem(command.get(10, TimeUnit.SECONDS), 403, "FORBIDDEN");
@@ -496,20 +497,277 @@ class ProductDraftApiTest {
         String subject = activeMaintainer();
         String key = newKey();
         Counts before = counts();
-        // The command row is the last write, so every earlier write has happened when this trigger fails.
-        jdbc.execute("create function fail_command() returns trigger language plpgsql as"
-                + " $$ begin raise exception 'injected failure'; end $$");
-        jdbc.execute("create trigger fail_command before insert on product_command"
-                + " for each row execute function fail_command()");
-        try {
-            assertThatThrownBy(() -> create(subject, key, COMPLETE)).hasStackTraceContaining("injected failure");
-        } finally {
-            jdbc.execute("drop trigger fail_command on product_command");
-            jdbc.execute("drop function fail_command()");
-        }
+        failBeforeCommit(() -> create(subject, key, COMPLETE));
         assertThat(counts()).isEqualTo(before);
 
         assertThat(create(subject, key, COMPLETE).getStatus()).isEqualTo(201);
+    }
+
+    @Test
+    void replaceReturnsAReceiptWithTheNextVersionAndSavesTheNewDraft() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+
+        MockHttpServletResponse response =
+                replace(subject, productId, newKey(), replacement(0, COMPLETE.replace("Cloud Runner", "Cloud 2")));
+
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(200);
+        assertThat(response.getHeader("Cache-Control")).isEqualTo("no-store");
+        assertThat(response.getHeader("Idempotency-Replayed")).isNull();
+        JsonNode receipt = body(response);
+        assertThat(receipt.get("operation").asString()).isEqualTo("REPLACE_DRAFT");
+        assertThat(receipt.get("productId").asString()).isEqualTo(productId);
+        assertThat(receipt.get("variantId").isNull()).isTrue();
+        assertThat(receipt.get("state").asString()).isEqualTo("DRAFT");
+        assertThat(receipt.get("version").asLong()).isEqualTo(1);
+        JsonNode product = body(read(subject, "/" + productId));
+        assertThat(product.get("version").asLong()).isEqualTo(1);
+        assertThat(product.get("draft").get("name").asString()).isEqualTo("Cloud 2");
+    }
+
+    @Test
+    void identicalContentAndAChangeOfOneVariantEachIncreaseTheVersionByOne() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+
+        assertThat(replacedVersion(subject, productId, replacement(0, COMPLETE)))
+                .isEqualTo(1);
+        assertThat(replacedVersion(subject, productId, replacement(1, COMPLETE.replace("800.5", "950"))))
+                .isEqualTo(2);
+
+        JsonNode product = body(read(subject, "/" + productId));
+        assertThat(product.get("version").asLong()).isEqualTo(2);
+        assertThat(product.get("draft")
+                        .get("variants")
+                        .get(0)
+                        .get("price")
+                        .get("amount")
+                        .asString())
+                .isEqualTo("950.00");
+    }
+
+    @Test
+    void oldVersionIsAConflictWithTheCurrentVersionAndChangesNothing() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        replacedVersion(subject, productId, replacement(0, COMPLETE.replace("Cloud Runner", "Newer")));
+        JsonNode before = body(read(subject, "/" + productId));
+        Counts countsBefore = counts();
+
+        for (long staleOrFutureVersion : new long[] {0, 2}) {
+            MockHttpServletResponse response =
+                    replace(subject, productId, newKey(), replacement(staleOrFutureVersion, COMPLETE));
+
+            assertProblem(response, 409, "VERSION_CONFLICT");
+            assertThat(body(response).get("type").asString()).isEqualTo("urn:commerce:problem:version-conflict");
+            assertThat(body(response).get("currentVersion").asLong()).isEqualTo(1);
+        }
+        assertThat(body(read(subject, "/" + productId))).isEqualTo(before);
+        assertThat(counts()).isEqualTo(countsBefore);
+    }
+
+    @Test
+    void oneOfTwoEditsOfOneVersionAtOnceSucceeds() throws Exception {
+        // Two maintainers, because the grant lock already orders the commands of one maintainer.
+        String first = activeMaintainer();
+        String second = activeMaintainer();
+        String productId = createdProductId(first, COMPLETE);
+        List<MockHttpServletResponse> responses = new ArrayList<>();
+
+        try (ExecutorService callers = Executors.newFixedThreadPool(2);
+                Connection holder = dataSource.getConnection()) {
+            holder.setAutoCommit(false);
+            lockProduct(holder, productId);
+            List<Future<MockHttpServletResponse>> edits = new ArrayList<>();
+            for (String subject : List.of(first, second)) {
+                edits.add(callers.submit(() -> replace(subject, productId, newKey(), replacement(0, COMPLETE))));
+            }
+            awaitBlockedCommands(2);
+            holder.commit();
+            for (Future<MockHttpServletResponse> edit : edits) {
+                responses.add(edit.get(10, TimeUnit.SECONDS));
+            }
+        }
+
+        assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsExactlyInAnyOrder(200, 409);
+        assertThat(body(read(first, "/" + productId)).get("version").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void optionNamesAndVariantsAreReplacedTogether() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        String other = UUID.randomUUID().toString();
+        String oneOption = """
+                "optionNames": ["Size"], "variants": [
+                  {"variantId": "%s", "optionValues": ["L"], "sellable": false},
+                  {"variantId": "%s", "optionValues": ["M"], "sellable": false}]""".formatted(VARIANT, other);
+
+        replacedVersion(subject, productId, replacement(0, draft(oneOption)));
+        // The two variants exchange their option values.
+        replacedVersion(
+                subject,
+                productId,
+                replacement(
+                        1,
+                        draft(oneOption
+                                .replace("\"L\"", "\"X\"")
+                                .replace("\"M\"", "\"L\"")
+                                .replace("\"X\"", "\"M\""))));
+
+        JsonNode draft = body(read(subject, "/" + productId)).get("draft");
+        assertThat(draft.get("optionNames")).extracting(JsonNode::asString).containsExactly("Size");
+        assertThat(draft.get("variants"))
+                .extracting(variant -> variant.get("variantId").asString() + " "
+                        + variant.get("optionValues").get(0).asString())
+                .containsExactlyInAnyOrder(VARIANT + " M", other + " L");
+        assertThat(draft.get("name").isNull()).isTrue();
+        assertThat(draft.get("imageUrls")).isEmpty();
+
+        replacedVersion(subject, productId, replacement(2, COMPLETE));
+
+        assertThat(body(read(subject, "/" + productId)).get("draft").get("variants"))
+                .hasSize(1);
+    }
+
+    @Test
+    void retryReturnsTheOriginalReceiptAlsoAfterANewerReplacement() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        String key = newKey();
+        String request = replacement(0, COMPLETE.replace("Cloud Runner", "First"));
+        MockHttpServletResponse original = replace(subject, productId, key, request);
+        replacedVersion(subject, productId, replacement(1, COMPLETE.replace("Cloud Runner", "Newer")));
+        Counts before = counts();
+
+        MockHttpServletResponse retry = replace(subject, productId, key, request);
+
+        assertThat(retry.getStatus()).isEqualTo(200);
+        assertThat(retry.getHeader("Idempotency-Replayed")).isEqualTo("true");
+        assertThat(body(retry)).isEqualTo(body(original));
+        assertThat(counts()).isEqualTo(before);
+        JsonNode product = body(read(subject, "/" + productId));
+        assertThat(product.get("version").asLong()).isEqualTo(2);
+        assertThat(product.get("draft").get("name").asString()).isEqualTo("Newer");
+    }
+
+    @Test
+    void retryOfAFailedReplacementIsANewCommand() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        String key = newKey();
+        String request = replacement(0, COMPLETE);
+        failBeforeCommit(() -> replace(subject, productId, key, request));
+        replacedVersion(subject, productId, replacement(0, COMPLETE));
+
+        MockHttpServletResponse retry = replace(subject, productId, key, request);
+
+        assertProblem(retry, 409, "VERSION_CONFLICT");
+        assertThat(body(retry).get("currentVersion").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void sameReplacementTwiceAtOnceIsAppliedOnceWithOneReceipt() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        String key = newKey();
+        List<MockHttpServletResponse> responses = new ArrayList<>();
+
+        try (ExecutorService callers = Executors.newFixedThreadPool(2)) {
+            Callable<MockHttpServletResponse> command =
+                    () -> replace(subject, productId, key, replacement(0, COMPLETE));
+            for (Future<MockHttpServletResponse> result : callers.invokeAll(List.of(command, command))) {
+                responses.add(result.get(10, TimeUnit.SECONDS));
+            }
+        }
+
+        assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsExactly(200, 200);
+        assertThat(body(responses.get(0))).isEqualTo(body(responses.get(1)));
+        assertThat(body(read(subject, "/" + productId)).get("version").asLong()).isEqualTo(1);
+    }
+
+    @Test
+    void keyOfAnotherRequestIsAConflict() throws Exception {
+        String subject = activeMaintainer();
+        String createKey = newKey();
+        String productId =
+                body(create(subject, createKey, COMPLETE)).get("productId").asString();
+        String otherProductId = createdProductId(subject, COMPLETE);
+        String key = newKey();
+        replace(subject, productId, key, replacement(0, COMPLETE));
+
+        assertProblem(replace(subject, productId, key, replacement(1, COMPLETE)), 409, "IDEMPOTENCY_CONFLICT");
+        assertProblem(replace(subject, otherProductId, key, replacement(0, COMPLETE)), 409, "IDEMPOTENCY_CONFLICT");
+        assertProblem(
+                replace(subject, otherProductId, createKey, replacement(0, COMPLETE)), 409, "IDEMPOTENCY_CONFLICT");
+        assertThat(body(read(subject, "/" + otherProductId)).get("version").asLong())
+                .isZero();
+    }
+
+    @Test
+    void replaceChecksTheProductThenTheKeyAndVersionThenTheDraft() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        String usedKey = newKey();
+        replace(subject, productId, usedKey, replacement(0, COMPLETE));
+        String invalid = draft("\"variants\": []");
+        String unknown = UUID.randomUUID().toString();
+        Counts before = counts();
+
+        assertProblem(replace(subject, unknown, newKey(), replacement(0, invalid)), 404, "PRODUCT_NOT_FOUND");
+        assertProblem(replace(subject, unknown, usedKey, replacement(0, COMPLETE)), 404, "PRODUCT_NOT_FOUND");
+        assertProblem(replace(subject, productId, usedKey, replacement(0, invalid)), 409, "IDEMPOTENCY_CONFLICT");
+        assertProblem(replace(subject, productId, newKey(), replacement(0, invalid)), 409, "VERSION_CONFLICT");
+        assertProblem(replace(subject, productId, newKey(), replacement(1, invalid)), 422, "DRAFT_INVALID");
+        assertThat(counts()).isEqualTo(before);
+        assertThat(body(read(subject, "/" + productId)).get("version").asLong()).isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{}",
+                "{\"expectedVersion\": 0}",
+                "{\"draft\": {}}",
+                "{\"expectedVersion\": null, \"draft\": {}}",
+                "{\"expectedVersion\": -1, \"draft\": {}}",
+                "{\"expectedVersion\": \"0\", \"draft\": {}}",
+                "{\"expectedVersion\": 0.5, \"draft\": {}}",
+                "{\"expectedVersion\": true, \"draft\": {}}",
+                "{\"expectedVersion\": 99999999999999999999, \"draft\": {}}",
+                "{\"expectedVersion\": 0, \"draft\": {}, \"state\": \"PUBLISHED\"}"
+            })
+    void unreadableReplacementGetsBadRequest(String request) throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+
+        assertProblem(replace(subject, productId, newKey(), request), 400, "INVALID_REQUEST");
+    }
+
+    @Test
+    void replaceNeedsAnActiveGrantAndAReadableProductId() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+
+        assertProblem(replace(subject, "not-an-id", newKey(), replacement(0, COMPLETE)), 400, "INVALID_REQUEST");
+        assertProblem(replace("stranger", productId, newKey(), replacement(0, COMPLETE)), 403, "FORBIDDEN");
+        assertThat(body(read(subject, "/" + productId)).get("version").asLong()).isZero();
+    }
+
+    @Test
+    void failureDuringReplaceKeepsTheOldDraft() throws Exception {
+        String subject = activeMaintainer();
+        String productId = createdProductId(subject, COMPLETE);
+        JsonNode before = body(read(subject, "/" + productId));
+        Counts countsBefore = counts();
+        String key = newKey();
+        String request = replacement(0, draft("\"variants\": [" + defaultVariant() + "]"));
+
+        failBeforeCommit(() -> replace(subject, productId, key, request));
+
+        assertThat(body(read(subject, "/" + productId))).isEqualTo(before);
+        assertThat(counts()).isEqualTo(countsBefore);
+        assertThat(replace(subject, productId, key, request).getStatus()).isEqualTo(200);
     }
 
     @Test
@@ -609,6 +867,42 @@ class ProductDraftApiTest {
                 .getResponse();
     }
 
+    private MockHttpServletResponse replace(String subject, String productId, String key, String request)
+            throws Exception {
+        return mvc.perform(put(PRODUCTS + "/" + productId + "/draft")
+                        .with(token(subject))
+                        .header("Idempotency-Key", key)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
+                .andReturn()
+                .getResponse();
+    }
+
+    /** A create request turned into a replace request of one version. */
+    private static String replacement(long expectedVersion, String createRequest) {
+        return createRequest.replaceFirst("\\{", "{\"expectedVersion\": " + expectedVersion + ", ");
+    }
+
+    private long replacedVersion(String subject, String productId, String request) throws Exception {
+        MockHttpServletResponse response = replace(subject, productId, newKey(), request);
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(200);
+        return body(response).get("version").asLong();
+    }
+
+    /** The command row is the last write, so every earlier write has happened when this trigger fails. */
+    private void failBeforeCommit(Callable<MockHttpServletResponse> command) {
+        jdbc.execute("create function fail_command() returns trigger language plpgsql as"
+                + " $$ begin raise exception 'injected failure'; end $$");
+        jdbc.execute("create trigger fail_command before insert on product_command"
+                + " for each row execute function fail_command()");
+        try {
+            assertThatThrownBy(command::call).hasStackTraceContaining("injected failure");
+        } finally {
+            jdbc.execute("drop trigger fail_command on product_command");
+            jdbc.execute("drop function fail_command()");
+        }
+    }
+
     private String createdProductId(String subject, String request) throws Exception {
         MockHttpServletResponse response = create(subject, newKey(), request);
         assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(201);
@@ -647,25 +941,33 @@ class ProductDraftApiTest {
         assertThat(body(response).get("code").asString()).isEqualTo(code);
     }
 
-    /** Waits until PostgreSQL reports a session that is blocked by another one. */
-    private void awaitBlockedCommand() {
+    /** Waits until PostgreSQL reports this many sessions that another session blocks. */
+    private void awaitBlockedCommands(int expected) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
         while (System.nanoTime() < deadline) {
             Integer blocked = jdbc.queryForObject(
                     "select count(*) from pg_stat_activity where cardinality(pg_blocking_pids(pid)) > 0",
                     Integer.class);
-            if (blocked != null && blocked > 0) {
+            if (blocked != null && blocked >= expected) {
                 return;
             }
             Thread.onSpinWait();
         }
-        throw new AssertionError("The command did not wait for the grant lock");
+        throw new AssertionError("The commands did not wait for a lock");
     }
 
-    private static void update(Connection connection, String sql, String subject) throws SQLException {
+    private static void update(Connection connection, String sql, String parameter) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, subject);
+            statement.setString(1, parameter);
             assertThat(statement.executeUpdate()).isEqualTo(1);
+        }
+    }
+
+    private static void lockProduct(Connection connection, String productId) throws SQLException {
+        try (PreparedStatement statement =
+                connection.prepareStatement("select id from product where id = ?::uuid for update")) {
+            statement.setString(1, productId);
+            assertThat(statement.executeQuery().next()).isTrue();
         }
     }
 
