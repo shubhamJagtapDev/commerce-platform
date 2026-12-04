@@ -1,6 +1,6 @@
 # Proposed amendments to the I1 decision records
 
-Status: the choices were accepted by the product owner on 2026-12-04. The decision records are **not edited yet**.
+Status: the choices were accepted by the product owner on 2026-12-04. The decision records are now updated (refer PR #14). 
 Reasons and alternatives: [README.md](README.md).
 
 | Record | Change |
