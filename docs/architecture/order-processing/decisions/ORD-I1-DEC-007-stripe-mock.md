@@ -289,8 +289,13 @@ The test does not call `/v1` itself. `StripeAdapter` does. How the label travels
 
 ## Rejected alternatives
 
+Full reasoning, with sources and an explanation guide: [Why we build our own stripe-mock](../stripe-mock-why.md).
+
 | Alternative | Why rejected |
 | --- | --- |
+| Stripe's official `stripe/stripe-mock` | Stateless ("Data you send on a `POST` request … will be completely ignored"), returns success instead of errors, and is locked to the latest API version while we pin `2025-12-15.clover`. |
+| Stripe test mode as the merge gate | Cannot force `500` or `429`; a lost reply is a timing race; refund failure takes minutes; needs the network; parallel runs share one account. Kept as the judge in the contract smoke slice. |
+| WireMock stubs in each test | Good fault and delay tools, but Stripe's states, idempotency rules, webhook signatures and retries would be scripted again in every test, and no single copy could be checked against Stripe. Added 2026-12-05; not in the original charting table. |
 | Run stripe-mock inside the order-service JVM | Needs a Gradle dependency between modules (forbidden) and is not how `StripeAdapter` meets Stripe. |
 | Tests expect a stripe-mock that is already running | Tests are no longer self-contained; the merge gate becomes fragile. |
 | `services/stripe-mock` | `services/` holds deployed bounded contexts. Both folders need the same build-script lines. |
