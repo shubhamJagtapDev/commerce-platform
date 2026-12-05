@@ -228,15 +228,21 @@ DELETE /_control/faults?scenario=…
 
 ```mermaid
 sequenceDiagram
-    participant T as Test (order service)
+    participant T as Test
+    participant O as Order service
+    participant A as StripeAdapter (production code)
     participant M as stripe-mock
     T->>M: POST /_control/faults {scenario: F03…:01JF…, operation: payment_intent.confirm, …}
-    T->>M: POST /v1/payment_intents  metadata[scenario]=F03…:01JF…
+    T->>O: checkout, then payment attempt (label passed: OPEN, see below)
+    O->>A: create payment attempt
+    A->>M: POST /v1/payment_intents  metadata[scenario]=F03…:01JF…
     M->>M: store pi_123 with its scenario label
-    T->>M: POST /v1/payment_intents/pi_123/confirm  (no metadata)
+    A->>M: POST /v1/payment_intents/pi_123/confirm  (no metadata)
     M->>M: load pi_123 → label → a rule matches → apply the fault action
-    M-)T: webhook payment_intent.succeeded (data.object = pi_123 → same label)
+    M-)O: webhook payment_intent.succeeded (data.object = pi_123 → same label)
 ```
+
+The test does not call `/v1` itself. `StripeAdapter` does. How the label travels from the test, through the order service, to `StripeAdapter` is not decided yet: see [Open point: scenario label propagation](#open-point-scenario-label-propagation). stripe-mock's own tests call `/v1` directly, so this open point does not block building stripe-mock.
 
 | Call or event | The label comes from |
 | --- | --- |
@@ -263,6 +269,23 @@ sequenceDiagram
 | # | Decision |
 | --- | --- |
 | 23 | `/_control` has no authentication. The application refuses to start unless the active profile is `local` or `test`. Under `local` it binds `127.0.0.1`. Inside a Testcontainers container it binds all interfaces of the container only; the host port is the random one that Testcontainers maps. See `security-seams.md`. |
+
+## Open point: scenario label propagation
+
+> **Status:** Open. It is decided in the order-service low-level design (COM-91 map, "Not yet specified": "Scenario propagation in the order service").
+> **Blocks:** order-service fault tests: S4 adapter tests with faults, S10 Postman fault flows, S11 UI fault panel, S12 fault scorecard.
+> **Does not block:** S3 stripe-mock v1.
+
+**The gap.** stripe-mock reads the scenario label only from `metadata[scenario]` on "create PaymentIntent". The production `StripeAdapter` sends that call, not the test. Nothing passes the label from the test, through the order service, to `StripeAdapter` today. If nothing passes it, no fault rule matches. Every fault test then runs as a happy path and can pass for the wrong reason.
+
+**Questions the low-level design must settle**, with suggestions. These suggestions are not decisions.
+
+| # | Question | Why it matters | Suggestion |
+| --- | --- | --- | --- |
+| 1 | **Entry:** how does the label get into the order service? | The test starts a checkout and a payment attempt over HTTP. The label must come in with them. | A test-only request header (name to decide) on the checkout request, read only when a test profile is active. |
+| 2 | **Storage:** where does the order service keep the label? | A payment attempt can be created later than the request that started the order: E1 (retry after decline) creates a new payment attempt and a new PaymentIntent. If the label is kept only for one request, later payment attempts lose it. | Store the label on the **order**. Each new payment attempt for that order copies it. |
+| 3 | **Hand-off:** how does `StripeAdapter` add `metadata[scenario]`? | `StripeAdapter` is production code, and `PaymentGateway` is shaped by our domain (DEC-003 item 1). Test concerns must not leak into either. | Choose one: (a) a neutral "provider metadata" map on the `PaymentGateway` create call, which `StripeAdapter` copies into `metadata`; or (b) a test-profile decorator around `StripeAdapter` that adds the label. (b) keeps the port clean; (a) is simpler and visible in one place. |
+| 4 | **Safety:** what happens in production? | A label that reaches real Stripe is harmless metadata, but a production endpoint that accepts test input is a new trust seam. | Outside a test profile, the order service ignores the header and stores no label. Add a row to `security-seams.md`. |
 
 ## Rejected alternatives
 

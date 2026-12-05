@@ -13,7 +13,7 @@
 | Fault scorecard | Comparison between iterations. Each scenario F01, F02, … is re-run every iteration. |
 | Stripe contract smoke (S13) | The same adapter tests pass against Stripe test mode. It also checks that a `refund.failed` event reaches our webhook receiver, which the spike saw only in the Events API. |
 
-- **Provider faults** are set through stripe-mock `POST /_control/faults`. Each rule is scoped by a scenario label `<catalog id>:<run id>`, which the test sends as `metadata[scenario]` on create. Tests check what the provider saw through the scenario journal. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
+- **Provider faults** are set through stripe-mock `POST /_control/faults`. Each rule is scoped by a scenario label `<catalog id>:<run id>`, which `StripeAdapter` sends as `metadata[scenario]` on "create PaymentIntent". How the label travels from the test, through the order service, to `StripeAdapter` is open: see [DEC-007, open point](ORD-I1-DEC-007-stripe-mock.md#open-point-scenario-label-propagation). Tests check what the provider saw through the scenario journal. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
 - **Crash faults** use named fault points in the monolith, active only under the `fault-injection` profile.
 - A **fault-testing guide** (`fault-testing.md`) documents each scenario: what it tests, setup, steps, expected result, layer and scorecard column.
 
