@@ -25,4 +25,4 @@ flowchart LR
 | 5 | There is no cart service. The cart lives in the prototype UI. Checkout takes lines (`sku`, `quantity`) and the expected total the shopper saw. |
 | 6 | Checkout re-prices every line from `ProductPricing`. A different total is rejected; the customer is never charged a price they did not see. |
 | 7 | The availability shown in the UI is advisory only. It reserves nothing. Only the reservation at checkout decides. |
-| 8 | The **payment module** is our code (payment attempts, reconciliation, refunds). The **payment provider** is the outside system (Stripe or fake-stripe). |
+| 8 | The **payment module** is our code (payment attempts, reconciliation, refunds). The **payment provider** is the outside system (Stripe, or stripe-mock in local runs and tests). stripe-mock is our stateful stand-in, not Stripe's official `stripe/stripe-mock`; see [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md). |
