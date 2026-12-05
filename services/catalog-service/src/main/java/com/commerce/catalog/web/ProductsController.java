@@ -28,6 +28,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -88,17 +89,58 @@ public class ProductsController {
             JwtAuthenticationToken authentication, @Parameter(hidden = true) HttpServletRequest httpRequest) {
         CommandRequestReader.Command<CreateProductRequest> command =
                 requestReader.read(httpRequest, authentication, CreateProductRequest.class);
-        DraftRequest draft = command.body().draft();
-        if (draft == null) {
-            throw new InvalidRequestException("The draft is missing");
-        }
+        DraftRequest draft = requireDraft(command.body().draft());
         CommandReceipt receipt = commands.createDraft(command.request(), draft.toProposal());
-        ResponseEntity.BodyBuilder response = ResponseEntity.created(URI.create(PATH + "/" + receipt.productId()))
-                .cacheControl(CacheControl.noStore());
-        if (receipt.replayed()) {
-            response.header(REPLAYED_HEADER, "true");
+        return receiptResponse(ResponseEntity.created(URI.create(PATH + "/" + receipt.productId())), receipt);
+    }
+
+    @PutMapping("/{productId}/draft")
+    @Operation(
+            summary = "Replace the complete private draft of one version",
+            description = "Safe to retry: the same key with the same bytes returns the same receipt.")
+    @Parameter(
+            name = "Idempotency-Key",
+            in = ParameterIn.HEADER,
+            required = true,
+            description = "A new random key for each new command.",
+            schema = @Schema(type = "string", pattern = "^[A-Za-z0-9_-]{16,128}$"))
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            required = true,
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = ReplaceDraftRequest.class)))
+    @ApiResponse(
+            responseCode = "200",
+            description = "The draft is replaced and the version increased by one.",
+            useReturnTypeSchema = true,
+            headers = @Header(name = REPLAYED_HEADER, description = "true on a retry. Otherwise absent."))
+    @ApiResponse(responseCode = "404", description = "No product has this ID.", content = @Content)
+    @ApiResponse(
+            responseCode = "409",
+            description =
+                    "The version is old (the problem has currentVersion), or the key was used for another request.",
+            content = @Content)
+    @ApiResponse(responseCode = "413", description = "The body is over 256 KiB.", content = @Content)
+    @ApiResponse(responseCode = "415", description = "The body is not JSON.", content = @Content)
+    @ApiResponse(
+            responseCode = "422",
+            description = "A supplied value is invalid. The violations list names each field.",
+            content = @Content)
+    ResponseEntity<ReceiptResponse> replaceDraft(
+            @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId,
+            JwtAuthenticationToken authentication,
+            @Parameter(hidden = true) HttpServletRequest httpRequest) {
+        CommandRequestReader.Command<ReplaceDraftRequest> command =
+                requestReader.read(httpRequest, authentication, ReplaceDraftRequest.class);
+        UUID id = parseProductId(productId);
+        Long expectedVersion = command.body().expectedVersion();
+        if (expectedVersion == null || expectedVersion < 0) {
+            throw new InvalidRequestException("The expected version is missing or negative");
         }
-        return response.body(ReceiptResponse.of(receipt));
+        DraftRequest draft = requireDraft(command.body().draft());
+        CommandReceipt receipt = commands.replaceDraft(command.request(), id, expectedVersion, draft.toProposal());
+        return receiptResponse(ResponseEntity.ok(), receipt);
     }
 
     @GetMapping
@@ -143,10 +185,28 @@ public class ProductsController {
     @ApiResponse(responseCode = "404", description = "No product has this ID.", content = @Content)
     ResponseEntity<ProductResponse> read(
             @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId) {
-        UUID id =
-                UuidText.parse(productId).orElseThrow(() -> new InvalidRequestException("The product ID is malformed"));
-        ProductView product = queries.product(id);
+        ProductView product = queries.product(parseProductId(productId));
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ProductResponse.of(product));
+    }
+
+    private static UUID parseProductId(String productId) {
+        return UuidText.parse(productId).orElseThrow(() -> new InvalidRequestException("The product ID is malformed"));
+    }
+
+    private static DraftRequest requireDraft(@Nullable DraftRequest draft) {
+        if (draft == null) {
+            throw new InvalidRequestException("The draft is missing");
+        }
+        return draft;
+    }
+
+    private static ResponseEntity<ReceiptResponse> receiptResponse(
+            ResponseEntity.BodyBuilder response, CommandReceipt receipt) {
+        response.cacheControl(CacheControl.noStore());
+        if (receipt.replayed()) {
+            response.header(REPLAYED_HEADER, "true");
+        }
+        return response.body(ReceiptResponse.of(receipt));
     }
 
     private static ProductState parseState(@Nullable String state) {

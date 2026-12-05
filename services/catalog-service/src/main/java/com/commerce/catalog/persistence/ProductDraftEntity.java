@@ -53,6 +53,11 @@ public class ProductDraftEntity {
 
     ProductDraftEntity(UUID productId, Draft draft) {
         this.productId = productId;
+        replaceWith(draft);
+    }
+
+    /** Replaces the complete content. The variants are separate rows. */
+    final void replaceWith(Draft draft) {
         this.name = draft.name();
         this.shortDescription = draft.shortDescription();
         this.brandId = draft.brandId();

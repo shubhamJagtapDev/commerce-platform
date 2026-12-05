@@ -142,7 +142,7 @@ flowchart LR
 | Same grant + key twice | Rejected |
 | Discard a draft | Accepted; command row kept |
 
-Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Not verified yet: version increments, edits of one version at once, and query plans.
+Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Verified by COM-35 tests: version increments, and edits of one version at once. Not verified yet: query plans.
 
 JPA note: the driver returns each element of an `option_text[]` column as `PGobject`. The entities read these columns as `varchar[]`.
 

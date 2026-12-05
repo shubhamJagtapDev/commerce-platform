@@ -12,6 +12,7 @@ import org.jspecify.annotations.Nullable;
 public abstract class CatalogProblemException extends RuntimeException {
     private final ProblemCode code;
     private final List<Violation> violations;
+    private final @Nullable Long currentVersion;
 
     protected CatalogProblemException(ProblemCode code, String message) {
         this(code, message, List.of());
@@ -21,12 +22,21 @@ public abstract class CatalogProblemException extends RuntimeException {
         super(message);
         this.code = code;
         this.violations = List.copyOf(violations);
+        this.currentVersion = null;
     }
 
     protected CatalogProblemException(ProblemCode code, String message, @Nullable Throwable cause) {
         super(message, cause);
         this.code = code;
         this.violations = List.of();
+        this.currentVersion = null;
+    }
+
+    protected CatalogProblemException(ProblemCode code, String message, long currentVersion) {
+        super(message);
+        this.code = code;
+        this.violations = List.of();
+        this.currentVersion = currentVersion;
     }
 
     public ProblemCode code() {
@@ -36,5 +46,10 @@ public abstract class CatalogProblemException extends RuntimeException {
     /** The rejected fields. Empty when the problem is not about field values. */
     public List<Violation> violations() {
         return violations;
+    }
+
+    /** The version the product has now. Null when the problem is not about a version. */
+    public @Nullable Long currentVersion() {
+        return currentVersion;
     }
 }
