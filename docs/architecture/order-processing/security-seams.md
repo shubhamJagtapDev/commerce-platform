@@ -29,7 +29,7 @@ These must never be reachable in a production deployment.
 
 | Surface | Risk if exposed | I6 must add | Status |
 | --- | --- | --- | --- |
-| fake-stripe `POST /_control/faults` | Anyone can force declines, lost replies or missing webhooks | Not deployed outside local and CI; a build or startup check proves it | Open |
+| stripe-mock `/_control/**` (faults, journal, refund settle, idempotency-key delete) | Anyone can force lost replies, errors or missing webhooks, and read test traffic | Today: startup refuses any profile other than `local` or `test`; `local` binds `127.0.0.1`; in a Testcontainers container it is reachable only through the mapped test port ([DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md) decision 23). I6: prove it is never deployed | Open |
 | Monolith fault points (`fault-injection` profile) | A request could crash or halt the service | Profile cannot be activated in production; a startup check rejects it | Open |
 | `devcustomer` module | Fake customer directory accepts any seeded ID | Replaced by the identity-access adapter | Open |
 | `devcatalog` module | Seeded prices are trusted at checkout | Replaced by the catalog adapter | Open |

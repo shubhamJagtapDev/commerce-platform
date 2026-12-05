@@ -1,18 +1,19 @@
 # ORD-I1-DEC-006 — Testing, observability, IDs, errors and the prototype UI
 
 > **Status:** Accepted by the product owner, 2026-12-03
+> **Amended:** 2026-12-05 after COM-99: stripe-mock runs as a separate process (Testcontainers image in JUnit), not in-process; provider-fault rules use per-run scenario labels. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
 
 ## Testing
 
 | Layer | Proves |
 | --- | --- |
-| JUnit + Testcontainers (PostgreSQL) + fake-stripe in-process | **Correctness. The merge gate.** Concurrency, races, crashes and rollback, using an injected clock and latches. |
+| JUnit + Testcontainers (PostgreSQL and a stripe-mock image) | **Correctness. The merge gate.** Concurrency, races, crashes and rollback, using an injected clock and latches. |
 | Postman collection in `postman/` | Contract and flows over real HTTP against the running stack, including fault flows. Runs in `./dev verify`. |
 | Prototype UI | Manual exploration and demo. |
 | Fault scorecard | Comparison between iterations. Each scenario F01, F02, … is re-run every iteration. |
 | Stripe contract smoke (S13) | The same adapter tests pass against Stripe test mode. It also checks that a `refund.failed` event reaches our webhook receiver, which the spike saw only in the Events API. |
 
-- **Provider faults** are set through fake-stripe `POST /_control/faults`, with rules scoped by `metadata.scenario`.
+- **Provider faults** are set through stripe-mock `POST /_control/faults`. Each rule is scoped by a scenario label `<catalog id>:<run id>`, which `StripeAdapter` sends as `metadata[scenario]` on "create PaymentIntent". How the label travels from the test, through the order service, to `StripeAdapter` is open: see [DEC-007, open point](ORD-I1-DEC-007-stripe-mock.md#open-point-scenario-label-propagation). Tests check what the provider saw through the scenario journal. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
 - **Crash faults** use named fault points in the monolith, active only under the `fault-injection` profile.
 - A **fault-testing guide** (`fault-testing.md`) documents each scenario: what it tests, setup, steps, expected result, layer and scorecard column.
 
@@ -34,4 +35,4 @@
 
 ## Build slices (Jira tickets after the spec is complete)
 
-S0 Stripe spike (done 2026-12-04) · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 fake-stripe v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after decline · E2 OTP / 3-D Secure.
+S0 Stripe spike (done 2026-12-04) · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 stripe-mock v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after decline · E2 OTP / 3-D Secure.

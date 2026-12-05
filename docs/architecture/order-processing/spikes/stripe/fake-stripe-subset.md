@@ -1,6 +1,6 @@
 # fake-stripe: proposed API subset (input for COM-99)
 
-This is a proposal. COM-99 decides it.
+This is a proposal. COM-99 decides it. Decided on 2026-12-05: see [ORD-I1-DEC-007](../../decisions/ORD-I1-DEC-007-stripe-mock.md).
 
 Version `2025-12-15.clover`. Requests are form-encoded, replies are JSON. Behaviour: see [observed-behaviour.md](observed-behaviour.md).
 
