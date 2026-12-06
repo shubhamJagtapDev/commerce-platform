@@ -24,8 +24,27 @@ public class ProductStore {
         ProductEntity product = new ProductEntity(productId, now);
         entities.persist(product);
         entities.persist(new ProductDraftEntity(productId, draft));
-        draft.variants().forEach(variant -> entities.persist(new ProductDraftVariantEntity(productId, variant)));
+        insertVariants(productId, draft);
         return product;
+    }
+
+    /** Replaces the complete draft of a product that the caller has locked, and increases its version by one. */
+    public void replaceDraft(ProductEntity product, Draft draft, Instant now) {
+        UUID productId = product.getId();
+        product.advanceVersion(now);
+        // All old variants go first: a variant row must match the option count of its draft, and two variants can
+        // exchange their option values.
+        entities.createQuery("delete from ProductDraftVariantEntity variant where variant.id.productId = :productId")
+                .setParameter("productId", productId)
+                .executeUpdate();
+        draftOf(productId).replaceWith(draft);
+        // Hibernate runs inserts before updates, so the new option count must be written now.
+        entities.flush();
+        insertVariants(productId, draft);
+    }
+
+    private void insertVariants(UUID productId, Draft draft) {
+        draft.variants().forEach(variant -> entities.persist(new ProductDraftVariantEntity(productId, variant)));
     }
 
     public void insert(ProductCommandEntity command) {
@@ -40,10 +59,14 @@ public class ProductStore {
                         ProductDraftVariantEntity.class)
                 .setParameter("productId", productId)
                 .getResultList();
+        return draftOf(productId).toDraft(variants);
+    }
+
+    private ProductDraftEntity draftOf(UUID productId) {
         ProductDraftEntity draft = entities.find(ProductDraftEntity.class, productId);
         if (draft == null) {
             throw new IllegalStateException("A product has no draft");
         }
-        return draft.toDraft(variants);
+        return draft;
     }
 }

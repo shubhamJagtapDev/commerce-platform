@@ -84,10 +84,12 @@ class MaintainerWriteCsrfTest {
     }
 
     @Test
-    void draftCreationIsAWriteRoute() {
+    void draftCreationAndReplacementAreWriteRoutes() {
         assertThat(writeRoutes)
-                .anySatisfy(route -> assertThat(route.method() + " " + route.path())
-                        .isEqualTo("POST /api/v1/catalog/maintenance/products"));
+                .extracting(route -> route.method() + " " + route.path())
+                .contains(
+                        "POST /api/v1/catalog/maintenance/products",
+                        "PUT /api/v1/catalog/maintenance/products/{productId}/draft");
     }
 
     @Test

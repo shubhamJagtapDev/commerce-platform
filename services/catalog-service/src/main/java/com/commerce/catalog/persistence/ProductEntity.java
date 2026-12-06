@@ -50,4 +50,10 @@ public class ProductEntity {
         this.createdAt = now;
         this.updatedAt = now;
     }
+
+    /** Records one more applied command. */
+    void advanceVersion(Instant now) {
+        this.version++;
+        this.updatedAt = now;
+    }
 }
