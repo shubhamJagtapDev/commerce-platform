@@ -1,10 +1,13 @@
 package com.commerce.catalog.persistence;
 
 import com.commerce.catalog.domain.Draft;
+import com.commerce.catalog.domain.ProductState;
+import com.commerce.catalog.domain.PublicContent;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Repository;
 
 /**
@@ -43,6 +46,17 @@ public class ProductStore {
         insertVariants(productId, draft);
     }
 
+    /**
+     * Copies the draft of a product that the caller has locked into its public content, in one transaction. The
+     * variants of the draft become the public variants.
+     */
+    public void publish(ProductEntity product, Draft draft, String brandName, Instant now) {
+        product.publish(draft, brandName, now);
+        draft.variants()
+                .forEach(variant ->
+                        entities.persist(new ProductVariantEntity(product.getId(), draft.optionNames(), variant)));
+    }
+
     private void insertVariants(UUID productId, Draft draft) {
         draft.variants().forEach(variant -> entities.persist(new ProductDraftVariantEntity(productId, variant)));
     }
@@ -60,6 +74,21 @@ public class ProductStore {
                 .setParameter("productId", productId)
                 .getResultList();
         return draftOf(productId).toDraft(variants);
+    }
+
+    /** The public content of a product, or null before its first publish. Listed variants are in ID order. */
+    public @Nullable PublicContent readPublic(ProductEntity product) {
+        if (product.getState() == ProductState.DRAFT) {
+            return null;
+        }
+        List<ProductVariantEntity> variants = entities.createQuery(
+                        "select variant from ProductVariantEntity variant"
+                                + " where variant.id.productId = :productId and variant.listed = true"
+                                + " order by variant.id.variantId",
+                        ProductVariantEntity.class)
+                .setParameter("productId", product.getId())
+                .getResultList();
+        return product.toPublicContent(variants);
     }
 
     private ProductDraftEntity draftOf(UUID productId) {

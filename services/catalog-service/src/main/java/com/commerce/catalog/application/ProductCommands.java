@@ -7,6 +7,9 @@ import com.commerce.catalog.domain.Draft;
 import com.commerce.catalog.domain.DraftProposal;
 import com.commerce.catalog.domain.DraftResult;
 import com.commerce.catalog.domain.DraftRules;
+import com.commerce.catalog.domain.ProductState;
+import com.commerce.catalog.domain.PublishPolicy;
+import com.commerce.catalog.domain.Violation;
 import com.commerce.catalog.persistence.BrandRepository;
 import com.commerce.catalog.persistence.CategoryRepository;
 import com.commerce.catalog.persistence.ProductCommandEntity;
@@ -15,11 +18,15 @@ import com.commerce.catalog.persistence.ProductEntity;
 import com.commerce.catalog.persistence.ProductRepository;
 import com.commerce.catalog.persistence.ProductStore;
 import com.commerce.catalog.problem.DraftInvalidException;
+import com.commerce.catalog.problem.LifecycleConflictException;
 import com.commerce.catalog.problem.ProductNotFoundException;
+import com.commerce.catalog.problem.PublicationIncompleteException;
 import com.commerce.catalog.problem.VersionConflictException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -32,6 +39,7 @@ public class ProductCommands {
     private final ProductCommandRepository commands;
     private final ProductRepository products;
     private final ProductStore store;
+    private final BrandRepository brands;
     private final DraftRules draftRules;
     private final Clock clock;
 
@@ -47,6 +55,7 @@ public class ProductCommands {
         this.commands = commands;
         this.products = products;
         this.store = store;
+        this.brands = brands;
         this.draftRules = new DraftRules(brands::existsById, categories::existsById);
         this.clock = clock;
     }
@@ -92,6 +101,50 @@ public class ProductCommands {
         Instant now = now();
         store.replaceDraft(product, draft, now);
         return recordCommand(grantId, request, CommandOperation.REPLACE_DRAFT, product, now);
+    }
+
+    /**
+     * Publishes the draft of one version: all content and variants become public in this transaction, or nothing
+     * changes. Only a product that was never published can be published here.
+     */
+    @Transactional
+    public CommandReceipt publish(CommandRequest request, UUID productId, long expectedVersion) {
+        // The lock order is always grant, then product.
+        UUID grantId = maintainerCheck.lockActive(request.issuer(), request.subject());
+        Optional<ProductCommandEntity> applied =
+                commands.findByGrantIdAndIdempotencyKey(grantId, request.idempotencyKey());
+        // A retry gets its receipt without a look at the product, which can have changed since.
+        if (applied.isPresent() && applied.get().hasRequestHash(request.requestHash())) {
+            return receipt(applied.get(), true);
+        }
+        ProductEntity product = products.lockById(productId).orElseThrow(ProductNotFoundException::new);
+        if (applied.isPresent()) {
+            throw new IdempotencyConflictException();
+        }
+        if (product.getVersion() != expectedVersion) {
+            throw new VersionConflictException(product.getVersion());
+        }
+        // Publishing a product that is already published is a change of a published product: a later slice (COM-40).
+        // A withdrawn product can only be reactivated.
+        if (product.getState() != ProductState.DRAFT) {
+            throw new LifecycleConflictException();
+        }
+        Draft draft = store.readDraft(productId);
+        List<Violation> missing = PublishPolicy.missingParts(draft);
+        if (!missing.isEmpty()) {
+            throw new PublicationIncompleteException(missing);
+        }
+        Instant now = now();
+        store.publish(product, draft, brandNameOf(draft), now);
+        return recordCommand(grantId, request, CommandOperation.PUBLISH, product, now);
+    }
+
+    /** A complete draft has a brand, and the foreign key of the draft keeps it. */
+    private String brandNameOf(Draft draft) {
+        UUID brandId = Objects.requireNonNull(draft.brandId());
+        return brands.findById(brandId)
+                .orElseThrow(() -> new IllegalStateException("A complete draft has an unknown brand"))
+                .getName();
     }
 
     private Draft validDraft(DraftProposal proposal) {

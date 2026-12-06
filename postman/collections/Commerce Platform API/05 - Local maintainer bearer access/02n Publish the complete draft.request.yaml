@@ -1,0 +1,31 @@
+$kind: http-request
+order: 2960
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}/publish"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{publishKey}}"
+  Authorization: "Bearer {{copiedAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":2}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('publishKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The product is published', function () {
+        pm.response.to.have.status(200);
+        const receipt = pm.response.json();
+        pm.expect(receipt.operation).to.eql('PUBLISH');
+        pm.expect(receipt.state).to.eql('PUBLISHED');
+        pm.expect(receipt.version).to.eql(3);
+        pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false);
+        pm.variables.set('publishReceipt', JSON.stringify(receipt));
+      });

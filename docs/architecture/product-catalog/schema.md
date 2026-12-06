@@ -142,7 +142,7 @@ flowchart LR
 | Same grant + key twice | Rejected |
 | Discard a draft | Accepted; command row kept |
 
-Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Verified by COM-35 tests: version increments, and edits of one version at once. Not verified yet: query plans.
+Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Verified by COM-35 tests: version increments, and edits of one version at once. Verified by COM-32 tests: the first publish, a failure at each write, a read during publish, and the database rules of public content with direct SQL (migration V006). Not verified yet: query plans.
 
 JPA note: the driver returns each element of an `option_text[]` column as `PGobject`. The entities read these columns as `varchar[]`.
 
@@ -182,7 +182,7 @@ Brands: Stridewell, On, Northtrail, Urban Loom, Zentriq, Novacell, Lumora, Echov
 2. V003: drop the unused `catalog_foundation_marker`, and create `category` and `brand`.
 3. V004: insert the seed data.
 4. V005: create the two value types, `product`, `product_draft`, `product_draft_variant`, and `product_command`.
-5. The publish slice adds `product_variant` and the publish rules in a new migration.
+5. V006 (COM-32): `product_variant` and the publish rules, as in the reference DDL below.
 
 A local database that ran the V003–V005 of the closed PR #6 needs `./dev reset`. This command deletes local data.
 

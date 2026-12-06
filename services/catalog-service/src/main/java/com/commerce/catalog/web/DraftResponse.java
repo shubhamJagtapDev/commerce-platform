@@ -37,7 +37,7 @@ record DraftResponse(
             List<String> optionValues,
             boolean sellable,
             @Nullable PriceResponse price) {
-        private static VariantResponse of(Draft.Variant variant) {
+        static VariantResponse of(Draft.Variant variant) {
             Money price = variant.price();
             return new VariantResponse(
                     variant.variantId(),

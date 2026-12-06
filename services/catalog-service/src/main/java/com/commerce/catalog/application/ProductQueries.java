@@ -34,7 +34,8 @@ public class ProductQueries {
                 product.getState(),
                 product.getVersion(),
                 product.getFirstPublishedAt(),
-                store.readDraft(productId));
+                store.readDraft(productId),
+                store.readPublic(product));
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
