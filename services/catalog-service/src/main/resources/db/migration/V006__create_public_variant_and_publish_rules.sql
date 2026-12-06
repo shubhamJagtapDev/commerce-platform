@@ -35,6 +35,12 @@ CREATE TRIGGER product_variant_no_delete
 BEFORE DELETE ON product_variant FOR EACH ROW
 EXECUTE FUNCTION reject_change('a public variant cannot be deleted');
 
+-- A published or withdrawn product is never deleted. Only a draft can be discarded.
+CREATE TRIGGER product_no_delete
+BEFORE DELETE ON product FOR EACH ROW
+WHEN (OLD.state <> 'DRAFT')
+EXECUTE FUNCTION reject_change('a published product cannot be deleted');
+
 -- A DRAFT row requires an empty first_published_at, so this also blocks a return to DRAFT.
 CREATE TRIGGER product_first_published
 BEFORE UPDATE ON product FOR EACH ROW

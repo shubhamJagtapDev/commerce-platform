@@ -436,7 +436,8 @@ class ProductPublishApiTest {
         String productId = publishedProduct();
 
         assertRejected("delete from product_variant where product_id = ?::uuid", productId);
-        assertRejected("delete from product where id = ?::uuid", productId);
+        assertThatThrownBy(() -> jdbc.update("delete from product where id = ?::uuid", productId))
+                .hasMessageContaining("a published product cannot be deleted");
         assertRejected("delete from product_variant where product_id = ?::uuid and sellable", productId);
     }
 

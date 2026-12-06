@@ -133,7 +133,7 @@ flowchart LR
 | Change the options of a public variant | Rejected |
 | Last sellable variant off while `PUBLISHED` | Rejected |
 | Same change together with `WITHDRAWN` | Accepted |
-| Delete a published product, also with its variants first | Rejected |
+| Delete a published or withdrawn product (explicit trigger `product_no_delete`, before the foreign keys are checked) | Rejected |
 | Delete a public variant, or change its ID | Rejected |
 | Return a published product to `DRAFT` | Rejected |
 | Blank or NULL option name or value | Rejected |
@@ -317,6 +317,12 @@ EXECUTE FUNCTION reject_change('identity and options of a public variant cannot 
 CREATE TRIGGER product_variant_no_delete
 BEFORE DELETE ON product_variant FOR EACH ROW
 EXECUTE FUNCTION reject_change('a public variant cannot be deleted');
+
+-- A published or withdrawn product is never deleted. Only a draft can be discarded.
+CREATE TRIGGER product_no_delete
+BEFORE DELETE ON product FOR EACH ROW
+WHEN (OLD.state <> 'DRAFT')
+EXECUTE FUNCTION reject_change('a published product cannot be deleted');
 
 -- DRAFT requires an empty first_published_at, so this also blocks a return to DRAFT.
 CREATE TRIGGER product_first_published
