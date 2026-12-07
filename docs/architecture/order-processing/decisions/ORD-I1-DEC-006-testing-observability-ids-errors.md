@@ -2,6 +2,7 @@
 
 > **Status:** Accepted by the product owner, 2026-12-03
 > **Amended:** 2026-12-05 after COM-99: stripe-mock runs as a separate process (Testcontainers image in JUnit), not in-process; provider-fault rules use per-run scenario labels. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
+> **Amended:** 2026-12-07, fault-testing guide link and crash mechanics, after COM-101.
 > **Amended:** 2026-12-07, prototype UI, after COM-100. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md).
 
 ## Testing
@@ -16,7 +17,7 @@
 
 - **Provider faults** are set through stripe-mock `POST /_control/faults`. Each rule is scoped by a scenario label `<catalog id>:<run id>`, which `StripeAdapter` sends as `metadata[scenario]` on "create PaymentIntent". How the label travels from the test, through the order service, to `StripeAdapter` is open: see [DEC-007, open point](ORD-I1-DEC-007-stripe-mock.md#open-point-scenario-label-propagation). Tests check what the provider saw through the scenario journal. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
 - **Crash faults** use named fault points in the monolith, active only under the `fault-injection` profile.
-- A **fault-testing guide** (`fault-testing.md`) documents each scenario: what it tests, setup, steps, expected result, layer and scorecard column.
+- A **fault-testing guide** ([`fault-testing.md`](../fault-testing.md), COM-101) documents each scenario: what it tests, setup, steps, expected result, layer and scorecard column. Crash faults use `InjectedCrash` (an `Error`) in JUnit and `Runtime.halt` in demos; see the guide, section 5.
 
 ## Observability
 

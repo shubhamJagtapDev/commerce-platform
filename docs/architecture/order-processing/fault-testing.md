@@ -1,0 +1,687 @@
+# Order processing: fault-scenario catalog and testing guide
+
+> **Status:** Accepted by the product owner, 2026-12-07 (COM-101)
+> **Inputs:** [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) rule 5, [ORD-I1-DEC-004](decisions/ORD-I1-DEC-004-checkout-reservation-and-states.md), [ORD-I1-DEC-005](decisions/ORD-I1-DEC-005-recovery-job-and-webhook.md), [ORD-I1-DEC-006](decisions/ORD-I1-DEC-006-testing-observability-ids-errors.md), [ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md)
+> **Discussion:** [COM-101 discussion record](discussion-records/2026-12-07-com-101-fault-testing.md)
+
+This guide lists every **fault scenario** that I1 must prove. For each scenario it gives what it tests and why, the setup, the steps, the expected result, and the test layers that run it. It also defines the **scorecard** that compares the iterations I1 to I6.
+
+## Contents
+
+1. [How to use this guide](#1-how-to-use-this-guide)
+2. [Terms](#2-terms)
+3. [Global invariants](#3-global-invariants)
+4. [Test layers](#4-test-layers)
+5. [How a crash is tested: fault points](#5-how-a-crash-is-tested-fault-points)
+6. [How a run's scenario label reaches stripe-mock](#6-how-a-runs-scenario-label-reaches-stripe-mock)
+7. [Catalog summary](#7-catalog-summary)
+8. [Scenarios in detail](#8-scenarios-in-detail)
+9. [Build order](#9-build-order)
+10. [Catalog check: every row has a test](#10-catalog-check-every-row-has-a-test)
+11. [Scorecard](#11-scorecard)
+12. [Adding scenarios in a later iteration](#12-adding-scenarios-in-a-later-iteration)
+13. [How to run the tests](#13-how-to-run-the-tests)
+
+## 1. How to use this guide
+
+Build the happy path (F00) first and make it pass. Then take **one** scenario at a time:
+
+1. Write its test from section 8. Run it. It must fail, or it must show that the code does not handle the fault yet.
+2. Write the code that handles the fault.
+3. Run the test again. It passes. Run all earlier scenarios again. They still pass.
+4. Go to the next scenario in the [build order](#9-build-order).
+
+The [catalog check](#10-catalog-check-every-row-has-a-test) tells you which scenarios have no test yet. You do not have to guess what is done.
+
+If you find a new failure during the build, add a row with the next free ID. Do not change the meaning of an existing row.
+
+## 2. Terms
+
+These are testing terms. They are not Ordering domain language, so they are not in the Ordering glossary. stripe-mock terms (fault rule, fault action, scenario label, journal) are defined in [ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md#terms-in-this-record).
+
+| Term | Meaning |
+| --- | --- |
+| **Fault scenario** | One named test case in this catalog, for example `F06-lost-confirm-reply`. |
+| **Scenario ID** | `Fnn-kebab-slug`. Stable: it never changes and is never used again. A retired row stays, with the status `retired`. |
+| **Core scenario** | A scenario that protects money or stock. A failure here can take money wrongly, or sell stock twice. |
+| **Extended scenario** | Every other scenario. Core and extended scenarios are **both** in the merge gate. |
+| **Fault point** | A named place in our own code where a test can make our server stop, one time. See [section 5](#5-how-a-crash-is-tested-fault-points). |
+| **Known gap** | A scenario whose expected result is a behaviour we know is wrong or incomplete today. The test proves today's behaviour and links the open point. When a later decision fixes it, the scorecard shows "better". |
+| **Scorecard** | The table that records, per iteration, the result of each scenario and whether it became better, the same or worse. |
+
+**Stripe words used in the descriptions.**
+
+| Word | Meaning |
+| --- | --- |
+| **PaymentIntent** | Stripe's record of one payment. We create it first (no money moves), then **confirm** it with the card (money moves). |
+| **Create** | Our call that makes a PaymentIntent. It never charges. |
+| **Confirm** | Our call that sends the card and charges it. |
+| **Retrieve** | Our call that asks Stripe for the current state of a PaymentIntent or a refund. |
+| **Idempotency key** | A key we send with a call. If we send the same call again with the same key, Stripe returns the first reply and does not act twice. |
+| **Webhook** | A message that Stripe sends to us about a change, such as "payment succeeded". For us it is only a doorbell: it makes us retrieve sooner. |
+
+## 3. Global invariants
+
+Every scenario checks these facts at its end, in addition to its own expected result. A shared assertion helper checks them.
+
+1. **No oversell.** For every SKU: `reserved >= 0` and `on_hand >= reserved`.
+2. **At most one charge per order.** The stripe-mock journal shows at most one successful confirm for the order's PaymentIntents.
+3. **Refunds are not more than the captured amount.**
+4. **A settled order has `next_check_at = null`.** Settled means `CONFIRMED` or `CANCELLED`, and no `PENDING` refund.
+5. **Stock is never released while a payment attempt is not final.**
+6. **A `CONFIRMED` order has exactly one "order confirmed" notification.**
+7. **The fault really happened.** If the scenario sets a fault rule, the journal shows that the rule was applied. If it arms a fault point, the point was reached. Without this check, a fault test can pass as a happy path.
+
+### Expected result format
+
+Each scenario states its expected result as these five facts. Metrics and alerts are added where they apply.
+
+| # | Fact |
+| --- | --- |
+| 1 | Order state and reason |
+| 2 | Payment attempt state |
+| 3 | Stock counters (`on_hand`, `reserved`) and the reservation status |
+| 4 | Refund records |
+| 5 | Provider journal: number of creates, confirms, cancels and charges, and the fault rule applied |
+
+Fault tests use fixed test values for the provider timeout, the SDK retries and the grace period. [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) sets them. A test must not depend on the production values.
+
+## 4. Test layers
+
+| Layer | Runs | Does not run |
+| --- | --- | --- |
+| **JUnit + Testcontainers** (PostgreSQL and the stripe-mock image) | **Every** scenario. This is the merge gate. It uses an injected `Clock`, latches and fault points. | — |
+| **Postman** fault flows (S10) | Scenarios that a fault rule, a webhook request or a `/dev` action can cause over real HTTP: provider faults, webhook faults, expiry and cancel. | Races, crashes, scenarios that need hours on the clock, scenarios that need a direct database edit, internal pool settings, known gaps. |
+| **Prototype UI** demo (S11) | A demo set: F05, F06, F07, F10, F12, F20 and F25. F25 uses a real stop (`Runtime.halt`) and a restart. F12 shows the stock staying reserved after the 10 minutes; it does not wait 6 hours for the alert. | Everything else. |
+
+Postman and the UI cannot force an exact order of events between two threads. Only JUnit can, with latches. This is why JUnit is the gate.
+
+The **Layers** column in [section 7](#7-catalog-summary) uses `J` (JUnit), `P` (Postman) and `U` (UI).
+
+## 5. How a crash is tested: fault points
+
+### The problem
+
+stripe-mock can fake Stripe's failures. It cannot make **our** server stop. Some scenarios need our server to stop at one exact moment, for example F25:
+
+```text
+1. Our server asks Stripe to confirm (charge) the payment.
+2. Stripe charges the card and replies "succeeded".
+3. >>> Our server stops HERE, before it saves the reply. <<<
+4. (never runs) Save "attempt SUCCEEDED, order CONFIRMED".
+```
+
+After the stop, the money is taken, but our database still says the payment attempt is `CREATED`. The design says that the recovery job finds this order, asks Stripe, and confirms the order. The test must prove that.
+
+### What a fault point is
+
+A fault point is a named place in our code where a test can say "stop here, one time".
+
+```java
+PaymentResult result = gateway.confirm(attempt, token);       // Stripe charged
+faultPoints.reach("after-confirm-reply-before-save");         // the fault point
+attempts.markSucceeded(attempt.id(), result);
+```
+
+- In normal runs and in production, `faultPoints` does nothing.
+- Under the `fault-injection` profile, a test can **arm** a point for one use. When the code reaches an armed point, the point stops the work.
+
+### A test, short
+
+```java
+@FaultScenario("F25-crash-after-confirm-reply")
+@Test
+void serverStopsAfterStripeChargedBeforeWeSaved() {
+    faultPoints.arm("after-confirm-reply-before-save");
+    Order order = checkout("SKU-1", 1);
+
+    assertThrows(InjectedCrash.class, () -> payments.pay(order.id(), "pm_card_visa"));
+    // Now: Stripe says "charged", our database says CREATED. The "server is dead".
+
+    clock.advance(gracePeriod);
+    recoveryJob.runOnce();                 // acts as the restarted server
+
+    assertOrder(order.id()).isConfirmed();
+    assertJournal(order).hasExactlyOneCharge();
+}
+```
+
+### Why `InjectedCrash` extends `Error`, not `Exception`
+
+Our code can contain `catch (Exception e) { markUnknown(); }`. A real crash never runs that `catch`. If the fake crash were an `Exception`, the `catch` would run and save `UNKNOWN`. The test would then prove an easier case, not the crash. Normal handlers do not catch an `Error`, so it passes through like a real stop. The open database transaction rolls back. A real crash does the same, because PostgreSQL aborts the transaction of a lost connection.
+
+After the throw, the test must not use any in-memory state of the "dead" request. It acts only as a new server would: it runs the job, or it sends a new request.
+
+### In a demo
+
+In the prototype UI, an armed point calls `Runtime.halt`. The process really stops, like `kill -9`. You start it again and watch the recovery job fix the order. Arming uses a `/dev` endpoint under the `dev-ui` and `fault-injection` profiles (see [`security-seams.md`](security-seams.md)).
+
+### Why a crash loses nothing
+
+The recovery job runs inside the monolith. If the monolith stops, the job stops too. Nothing is lost, because the work that the job must do is kept in the **database** as `next_check_at`, not in memory. The worked example and the comparison with a separate worker process are in [ORD-I1-DEC-005, "Why the job runs inside the monolith"](decisions/ORD-I1-DEC-005-recovery-job-and-webhook.md#why-the-job-runs-inside-the-monolith).
+
+### Fault point names
+
+The names are fixed here. [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) fixes the code shape and the exact place in each use case.
+
+| Fault point | Where | Used by |
+| --- | --- | --- |
+| `after-attempt-created-commit` | The payment attempt `CREATED` is committed. The create call has not been sent. | F24 |
+| `after-confirm-reply-before-save` | The confirm reply has arrived. Nothing about it is saved. | F25, F17 |
+| `confirm-transaction-before-commit` | Inside the confirm transaction: attempt, order, stock allocation and notification are written, but not committed. | F26 |
+| `recover-after-claim` | The job has claimed the order (lease written). `recover` has not started. | F27 |
+
+## 6. How a run's scenario label reaches stripe-mock
+
+> **Status:** Open. [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) decides it. See [ORD-I1-DEC-007, open point](decisions/ORD-I1-DEC-007-stripe-mock.md#open-point-scenario-label-propagation).
+
+Take F06. We want stripe-mock to lose the confirm reply **only for this test's payment**, so that parallel tests are not affected:
+
+```text
+1. The test tells stripe-mock: "for label F06-lost-confirm-reply:<run id>, lose the confirm reply one time".
+2. The test starts checkout and payment on our order service.
+3. Our StripeAdapter calls stripe-mock to create the PaymentIntent.
+   stripe-mock looks for the label in metadata[scenario] on this call.
+```
+
+Step 3 is the gap. It is not decided yet how the label travels from the test, through the order service, into StripeAdapter's call.
+
+So every setup in section 8 says "fault rule for this run's label". It does not name a header or a mechanism. When COM-106 decides, only this section changes. The scenarios do not.
+
+Until then, the S3 stripe-mock tests can call `/v1` directly. Order-service fault tests (S4 onwards), Postman fault flows and the UI fault panel need this decision.
+
+## 7. Catalog summary
+
+Status values: `planned` (no test yet), `active` (test exists), `known gap`, `retired`. Type: `core` or `extended`. Layers: `J` JUnit, `P` Postman, `U` UI demo.
+
+| ID | What it tests, in plain words | Type | Layers | Slice | Status |
+| --- | --- | --- | --- | --- | --- |
+| F00-happy-path | A shopper checks out and pays with a good card. The order is confirmed. This is the control row and the timing baseline. | core | J P U | S4, S8 | planned |
+| F01-oversell-race | 200 shoppers try to buy the last 10 units at the same moment. Exactly 10 succeed. | core | J | S2 | planned |
+| F02-concurrent-duplicate-checkout | The browser sends the same checkout (same idempotency key) 20 times at once. One order exists. | core | J | S2 | planned |
+| F03-checkout-key-reused-different-body | The same checkout key arrives with different lines. We refuse it. | extended | J P | S2 | planned |
+| F04-abandoned-checkout-expires | A shopper reserves stock and never pays. After 10 minutes the stock returns to sale. | extended | J P | S5 | planned |
+| F05-lost-create-reply | Stripe creates the PaymentIntent, but its reply never reaches us, so we do not know its ID. We ask again with the same key and get the same PaymentIntent. No money moves. | core | J P U | S5 | planned |
+| F06-lost-confirm-reply | Stripe charges the card, but the reply never reaches us. We ask Stripe and confirm the order. Exactly one charge. | core | J P U | S5 | planned |
+| F07-confirm-500-never-charged | Stripe answers the charge with an internal error and did not charge. We find "not charged", cancel the PaymentIntent and release the stock. | core | J P U | S5 | planned |
+| F08-confirm-429 | Stripe answers "too many requests". The SDK retries, or we find "not charged" later. | extended | J P | S5 | planned |
+| F09-slow-provider | Stripe is slow. Our call times out, but Stripe still acts later. Whatever Stripe did wins. | extended | J P | S5 | planned |
+| F10-decline | The card is declined. We cancel the PaymentIntent, cancel the order and release the stock. | extended | J P U | S4 | planned |
+| F11-decline-cancel-call-fails | The card is declined, but our call to cancel the PaymentIntent fails. The stock stays reserved until the cancel works. | extended | J P | S5 | planned |
+| F12-provider-down-for-hours | Stripe cannot be reached for hours while a payment is unknown. The stock stays reserved after the 10 minutes. An alert fires at 6 hours. | core | J U | S5 | planned |
+| F13-duplicate-webhook | Stripe sends the same event more than once. We act once. | core | J P | S6 | planned |
+| F14-missing-webhook | Stripe's event never arrives. The recovery job still settles the order. | extended | J P | S6 | planned |
+| F15-late-webhook | An old event arrives after a newer one. The order does not move backwards. | extended | J P | S6 | planned |
+| F16-bad-webhook-signature | Someone posts a fake event with a wrong signature. We refuse it and change nothing. | extended | J P | S6 | planned |
+| F17-late-success-on-cancelled-order | A payment success appears for an order that is already cancelled. We refund it. | core | J | S7 | planned |
+| F18-payment-vs-sweep-race | The payment request and the expiry sweep reach the same order at the same moment, in both orders. Stock is never released under a live payment. | core | J | S5 | planned |
+| F19-payment-after-expiry | The shopper clicks Pay after the 10 minutes. We refuse and never call Stripe. | extended | J P | S4 | planned |
+| F20-cancel-during-live-payment | The shopper cancels while the payment is in flight. If the payment succeeds, we refund it. | extended | J P U | S7 | planned |
+| F21-refund-transport-fault | The refund call times out or gets "too many requests". The refund stays pending and is retried with the same key. | extended | J P | S7 | planned |
+| F22-refund-succeeded-then-failed | Stripe reports a refund as succeeded, and minutes later as failed. We mark it failed and alert a person. | core | J P | S7 | planned |
+| F23-pending-refund-settles | A refund stays pending at Stripe for a while, then succeeds. The order stays due until then. | extended | J P | S7 | planned |
+| F24-crash-before-create | Our server saved the payment attempt in our database, then stopped before it asked Stripe to create the PaymentIntent. After restart, no money moves and the order ends. | core | J | S5 | planned |
+| F25-crash-after-confirm-reply | Stripe charged the card, and our server stopped before it saved the reply. After restart, we confirm the order with exactly one charge. | core | J U | S5 | planned |
+| F26-crash-in-confirm-transaction | Our server stops inside the transaction that confirms the order and writes its notification. Both are written, or neither. This is the baseline for the I3 email trigger. | core | J | S8 | planned |
+| F27-worker-dies-holding-lease | A job worker claims an order and stops. The order is handled when the lease runs out. | extended | J | S5 | planned |
+| F28-job-and-webhook-recover-together | The job and the webhook path try to settle the same order at the same moment. One effect only. | extended | J | S6 | planned |
+| F29-resolver-queue-full | The webhook's fast path is full. The event is not lost: the job settles the order. | extended | J | S6 | planned |
+| F30-paid-but-no-stock | A payment succeeds, but the order's stock is gone because of a bug or a manual edit. We cancel, refund and notify. | core | J | S7 | planned |
+| F31-saved-500-on-create | Stripe saves an internal error for our create key, so every retry gets the same error. The attempt never resolves. | core | J | S5, S7 | known gap |
+| F32-lost-refund-failed-webhook | A refund fails at Stripe after it succeeded, and that event is lost. Nobody notices. | core | J | S7 | known gap |
+
+## 8. Scenarios in detail
+
+Each setup lists stripe-mock fault rules as `operation → action, times`. All rules use **this run's scenario label** ([section 6](#6-how-a-runs-scenario-label-reaches-stripe-mock)). "Run the job" means: advance the injected clock past `next_check_at`, then run the job once.
+
+### Stock and checkout
+
+#### F00-happy-path
+
+- **Why:** The control row. It proves that the test setup works, and it records the timing baseline for the scorecard (reserve, provider call and confirm stage timers).
+- **Setup:** No fault rules. Stock `SKU-1`: `on_hand 5`, `reserved 0`.
+- **Steps:** Check out 1 × `SKU-1` with the shown total. Pay with `pm_card_visa`.
+- **Expected:**
+  1. Order `CONFIRMED`.
+  2. Attempt `SUCCEEDED`.
+  3. `on_hand 4`, `reserved 0`; reservation `ALLOCATED`.
+  4. No refund.
+  5. Journal: 1 create, 1 confirm, 1 charge.
+  - One "order confirmed" notification (from S8).
+
+#### F01-oversell-race
+
+- **Why:** Checking stock and then taking it is a race. DEC-004 rule 8 uses one conditional update. This proves it under load.
+- **Setup:** `SKU-1`: `on_hand 10`. 200 dev customers.
+- **Steps:** Start 200 checkouts of 1 × `SKU-1` at once, released by one latch.
+- **Expected:**
+  - Exactly 10 orders `AWAITING_PAYMENT`.
+  - 190 replies are `insufficient-stock`, and those checkouts create no order (DEC-004 rule 2).
+  - `on_hand 10`, `reserved 10`.
+  - Record the reserve stage p95 and p99 on the scorecard.
+
+#### F02-concurrent-duplicate-checkout
+
+- **Why:** A browser or a proxy can resend a request. One checkout must create one order.
+- **Setup:** `SKU-1`: `on_hand 5`.
+- **Steps:** Send the same checkout with the same idempotency key 20 times at once.
+- **Expected:**
+  - One order and one reservation. `reserved 1`.
+  - Every other reply is either the same result (replay) or `idempotency-key-in-progress`.
+  - The idempotency record shape and the "in progress" lock are map fog. This scenario does not decide them. It only fixes the outcome.
+
+#### F03-checkout-key-reused-different-body
+
+- **Why:** A client bug that reuses a key for a different cart must not get the old order.
+- **Setup:** None.
+- **Steps:** Check out 1 × `SKU-1` with key K. Check out 2 × `SKU-2` with the same key K.
+- **Expected:** The second reply is `idempotency-key-reused-with-different-request`, with the HTTP status from [COM-105](https://shubhamjagtap.atlassian.net/browse/COM-105). No second order. Stock unchanged by the second call.
+
+#### F04-abandoned-checkout-expires
+
+- **Why:** A shopper who closes the tab sends no request. Only the job can release the stock (DEC-005).
+- **Setup:** `SKU-1`: `on_hand 5`.
+- **Steps:** Check out 2 × `SKU-1`. Do not pay. Advance the clock past `expiresAt`. Run the job.
+- **Expected:**
+  1. Order `CANCELLED (RESERVATION_EXPIRED)`.
+  2. No attempt.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. No refund.
+  5. Journal empty.
+  - Postman uses `POST /dev/orders/{id}/expiry` instead of the clock.
+
+### Payment provider
+
+#### F05-lost-create-reply
+
+- **Why:** DEC-005 rule 9. Without the PaymentIntent ID we cannot retrieve it. The same-key replay must return the same PaymentIntent and must not create a second one.
+- **Setup:** `payment_intent.create → delay after_processing`, longer than the total test call time, 1 time.
+- **Steps:** Check out. Pay with `pm_card_visa`. The call fails with a timeout. Run the job.
+- **Expected:**
+  1. The job replays the create with the same key and gets the same `pi_…` (`Idempotent-Replayed: true`). The PaymentIntent was never confirmed, so DEC-005 rule 11 applies: the job cancels it. Order `CANCELLED (PAYMENT_NOT_COMPLETED)`.
+  2. Attempt `NOT_CHARGED`.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. No refund.
+  5. Journal: 2 create calls (the second replayed), 1 PaymentIntent, 0 confirms, 1 cancel, 0 charges.
+  - The shopper must check out again. This is the cost of rule 11 in I1. E1 (retry after decline) does not change it.
+
+#### F06-lost-confirm-reply
+
+- **Why:** The most important money case. Stripe charged the card; we do not know it. We must never confirm again (DEC-005 rule 9) and must not lose the order.
+- **Setup:** `payment_intent.confirm → delay after_processing`, longer than the total test call time, 1 time.
+- **Steps:** Check out. Pay with `pm_card_visa`. The call times out. The reply to the shopper is `202`, and the order is `PAYMENT_UNKNOWN`. Run the job.
+- **Expected:**
+  1. Order `CONFIRMED`.
+  2. Attempt `SUCCEEDED` (via `UNKNOWN`).
+  3. `on_hand` minus 1, `reserved 0`; reservation `ALLOCATED`.
+  4. No refund.
+  5. Journal: 1 create, 1 confirm, 1 retrieve or more, **1 charge**, no second confirm.
+  - Record the time from Pay to `CONFIRMED` on the scorecard.
+
+#### F07-confirm-500-never-charged
+
+- **Why:** A `500` is "result unknown" (Stripe documentation). Here Stripe did not act. We must find "not charged" at the first clear answer, not after 10 minutes (COM-100 record, section 8).
+- **Setup:** `payment_intent.confirm → error 500`, 1 time. The `500` is saved for the key, so the SDK's same-key retry gets the same `500`.
+- **Steps:** Check out. Pay with `pm_card_visa`. Order `PAYMENT_UNKNOWN`. Run the job.
+- **Expected:**
+  1. The retrieve shows `requires_payment_method` with no `last_payment_error`. The job cancels the PaymentIntent. Order `CANCELLED (PAYMENT_NOT_COMPLETED)`.
+  2. Attempt `NOT_CHARGED`.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. No refund.
+  5. Journal: 1 create, 1 or more confirm calls (all `500`, replayed after the first), 1 retrieve, 1 cancel, 0 charges.
+
+#### F08-confirm-429
+
+- **Why:** A `429` is not saved for the key, so a retry can succeed. We must not treat it as a decline.
+- **Setup and expected, variant (a):** `payment_intent.confirm → error 429`, 1 time. The SDK retry succeeds. Order `CONFIRMED`; journal shows 2 confirm calls with the same key and 1 charge.
+- **Setup and expected, variant (b):** `payment_intent.confirm → error 429`, more times than the SDK retries. Attempt `UNKNOWN`. Run the job: as in F07, order `CANCELLED (PAYMENT_NOT_COMPLETED)`, attempt `NOT_CHARGED`, stock released, 0 charges.
+
+#### F09-slow-provider
+
+- **Why:** A timeout does not mean "nothing happened". Stripe can act after we give up. The provider decides the winner, and both sides write through guarded changes (charting record, E8).
+- **Setup:** `payment_intent.confirm → delay before_processing`, longer than the total test call time, 1 time.
+- **Variant (a), Stripe finishes first:** Pay; the call times out; order `PAYMENT_UNKNOWN`. Wait until the journal shows the confirm processed. Run the job. Expected: order `CONFIRMED`, 1 charge.
+- **Variant (b), we ask first:** Pay; the call times out. Run the job **during** the delay. The retrieve shows `requires_payment_method` with no error, so the job cancels the PaymentIntent. When the delayed confirm runs, stripe-mock refuses it (`payment_intent_unexpected_state`). Expected: order `CANCELLED (PAYMENT_NOT_COMPLETED)`, attempt `NOT_CHARGED`, stock released, 0 charges.
+
+#### F10-decline
+
+- **Why:** A declined PaymentIntent stays usable and could still succeed (COM-98 spike). DEC-004 rule 5 cancels it before releasing stock.
+- **Setup:** No fault rules. Pay with `pm_card_chargeDeclined`.
+- **Expected:**
+  1. Order `CANCELLED (PAYMENT_DECLINED)`.
+  2. Attempt `DECLINED`.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. No refund.
+  5. Journal: 1 create, 1 confirm (`402`), 1 cancel, 0 charges. The cancel comes **before** the release.
+
+#### F11-decline-cancel-call-fails
+
+- **Why:** DEC-004 rule 13: stock is released only after the money is settled. If the cancel fails, the PaymentIntent could still succeed.
+- **Setup:** `payment_intent.cancel → error 429`, 1 time. Pay with `pm_card_chargeDeclined`.
+- **Steps:** Pay. The cancel fails. Check the state. Run the job.
+- **Expected after the failed cancel:** attempt `DECLINED`; order not yet `CANCELLED`; `reserved 1`; the order is due.
+- **Expected after the job:** order `CANCELLED (PAYMENT_DECLINED)`, `reserved 0`. Journal: 2 cancel calls, 0 charges.
+
+#### F12-provider-down-for-hours
+
+- **Why:** The 10-minute limit does not force an answer. Stock stays reserved while a payment is unknown (DEC-004 rule 13; COM-100 record, section 9). The stuck-work gauges and the 6-hour alert must work.
+- **Setup:** `payment_intent.confirm → delay after_processing`, 1 time. `payment_intent.retrieve → error 500`, 20 times.
+- **Steps:** Check out the last unit of `SKU-1`. Pay. Order `PAYMENT_UNKNOWN`. Run the job at each backoff step (30 s, 1 m, 2 m, 5 m, 15 m, then hourly) up to 6 h. A second shopper tries to buy `SKU-1`. Then remove the retrieve rule and run the job.
+- **Expected:**
+  - After `expiresAt`: order still `PAYMENT_UNKNOWN`; `reserved 1`; the second shopper gets `insufficient-stock`.
+  - The "oldest unresolved `UNKNOWN` attempt age" gauge grows. At 6 h the alert fires once.
+  - After the rule is removed: order `CONFIRMED`, 1 charge, no refund.
+  - The UI demo shows only the first part: stock stays reserved after the 10 minutes.
+
+### Webhooks
+
+#### F13-duplicate-webhook
+
+- **Why:** Stripe can send one event more than once (DEC-005 rule 4).
+- **Setup:** `payment_intent.confirm → delay after_processing`, 1 time (so the order is `PAYMENT_UNKNOWN`). `webhook.payment_intent.succeeded → duplicate count 2`, 1 time.
+- **Steps:** Pay. Wait for the three deliveries.
+- **Expected:** One stored event row for the event ID. Order `CONFIRMED` once. One notification. Journal: 3 deliveries of the same event ID, all answered `2xx`.
+
+#### F14-missing-webhook
+
+- **Why:** A webhook is only a doorbell. The job is the guarantee.
+- **Setup:** `payment_intent.confirm → delay after_processing`, 1 time. `webhook.payment_intent.succeeded → drop`, 1 time.
+- **Steps:** Pay. No event arrives. Run the job.
+- **Expected:** Order `CONFIRMED` within one job run after `next_check_at`. 1 charge.
+
+#### F15-late-webhook
+
+- **Why:** Events can arrive late or out of order. The doorbell never acts on the event content, so an old event cannot move the order (DEC-005 rule 5).
+- **Setup:** `webhook.payment_intent.payment_failed → delay 5 s`, 1 time. Pay with `pm_card_chargeDeclined`.
+- **Steps:** Pay. Our cancel of the PaymentIntent produces `payment_intent.canceled`, which now arrives before the older `payment_failed`.
+- **Expected:** Order `CANCELLED (PAYMENT_DECLINED)` and unchanged by both events. Both events are stored. The extra retrieve calls change nothing.
+- **Note:** "A failed event after a success" needs a retry on the same PaymentIntent, which is E1. In I1 core, a declined PaymentIntent is cancelled, so this out-of-order decline is the realistic case.
+
+#### F16-bad-webhook-signature
+
+- **Why:** The webhook URL is public. Only a valid `Stripe-Signature` is trusted.
+- **Steps:** Post a `payment_intent.succeeded` body for a real order with (a) a wrong signature, (b) no signature, and (c) a timestamp outside the tolerance.
+- **Expected:** Each gets a `4xx` (status from COM-105). No event row. `next_check_at` unchanged.
+
+#### F17-late-success-on-cancelled-order
+
+- **Why:** DEC-005 rule 7: a success on a `CANCELLED` order must be refunded. No normal I1 path reaches this state, because a cancelled PaymentIntent cannot succeed. The rule is defence in depth against a bug or a manual edit, so the test makes that edit.
+- **Setup:** Arm `after-confirm-reply-before-save`. Pay with `pm_card_visa` (Stripe charges; our server "stops"). Then, by direct SQL, set the order to `CANCELLED (CUSTOMER_CANCELLED)` and release its stock, as a bug would.
+- **Steps:** Let the `payment_intent.succeeded` webhook arrive.
+- **Expected:**
+  1. Order stays `CANCELLED`.
+  2. Attempt `SUCCEEDED`.
+  3. Stock unchanged by recovery.
+  4. One Refund for the full amount, `SUCCEEDED`.
+  5. Journal: 1 charge, 1 refund.
+
+### Races and expiry
+
+#### F18-payment-vs-sweep-race
+
+- **Why:** Charting record E8. The payment request and the expiry sweep both read the order, the attempts and the clock. The order row lock decides who goes first.
+- **Setup:** Advance the clock to 1 s before `expiresAt`. Use latches to hold each side after it takes the lock.
+- **Variant (a), payment locks first:** Payment commits `CREATED`. Then the sweep runs (after `expiresAt`). Expected: the sweep sees the attempt and does **not** release. The order ends `CONFIRMED`. 1 charge.
+- **Variant (b), sweep locks first:** The sweep cancels and releases. Then payment takes the lock. Expected: payment gets `409 reservation-expired`. Journal empty.
+- **Variant (c), grace period:** The attempt is `CREATED` and younger than the grace period when the sweep runs. Expected: the sweep skips the order.
+
+#### F19-payment-after-expiry
+
+- **Why:** DEC-004 rule 15: after `expiresAt`, a payment request never calls the provider, even if the sweep has not run yet.
+- **Steps:** Check out. Advance the clock past `expiresAt`. Do not run the job. Pay.
+- **Expected:** `409 reservation-expired`. No attempt row. Journal empty. Postman uses `POST /dev/orders/{id}/expiry`.
+
+#### F20-cancel-during-live-payment
+
+- **Why:** DEC-004 rule 16 and DEC-005 rule 12. The shopper asked first, so we honour the cancel even if the payment then succeeds.
+- **Setup, variant (a), payment succeeds:** `payment_intent.confirm → delay after_processing`, 1 time.
+- **Steps:** Pay. While the order is `PAYMENT_UNKNOWN`, cancel. Reply `202`; `cancel_requested_at` set. Run the job.
+- **Expected (a):**
+  1. Order `CANCELLED (CUSTOMER_CANCELLED)`.
+  2. Attempt `SUCCEEDED`.
+  3. Stock released.
+  4. One Refund, `SUCCEEDED`.
+  5. Journal: 1 charge, 1 refund.
+- **Variant (b), never charged:** `payment_intent.confirm → error 500`, 1 time. Cancel during `PAYMENT_UNKNOWN`. Run the job. Expected: PaymentIntent cancelled, attempt `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)` (not `PAYMENT_NOT_COMPLETED`), no refund.
+
+### Refunds
+
+All refund scenarios start from F20 variant (a), because it is the normal I1 path that creates a refund.
+
+#### F21-refund-transport-fault
+
+- **Why:** A transport failure is not a refund failure (DEC-004 rule 6). The refund stays `PENDING` and is retried with its own key.
+- **Variant (a):** `refund.create → error 429`, 1 time. Expected: refund `PENDING`, order due; after the job, refund `SUCCEEDED`, order settled. Journal: 2 refund creates with the same key, 1 refund.
+- **Variant (b):** `refund.create → delay after_processing`, 1 time (lost reply). Expected: refund `PENDING`; the job's same-key retry gets the saved reply; refund `SUCCEEDED`. Journal: 1 refund object.
+- A `500` on a refund create is saved for the key. That case is F31 variant (b).
+
+#### F22-refund-succeeded-then-failed
+
+- **Why:** Stripe reported a refund as `succeeded` and about 2 minutes later as `failed` (COM-98 spike). DEC-005 rule 10.
+- **Setup:** F20 (a), paid with `pm_card_refundFail`. The stripe-mock refund-fail delay is set short in the test.
+- **Steps:** Refund `SUCCEEDED`, order settled. Wait for `refund.failed`.
+- **Expected:**
+  - The webhook makes the order due. The job retrieves the refund and sets it to `FAILED`.
+  - The failed-refund alert fires once. The failed-refunds gauge is 1.
+  - The order is settled again (`next_check_at = null`).
+  - No new refund is created.
+
+#### F23-pending-refund-settles
+
+- **Why:** A refund can stay pending at Stripe. The order must stay due until it settles.
+- **Setup:** F20 (a), paid with `pm_card_pendingRefund`.
+- **Steps:** The refund replies `pending`. Run the job: still pending. Settle it with `POST /_control/refunds/{id}/settle {"status":"succeeded"}`. Run the job.
+- **Expected:** While pending, refund `PENDING` and the order is due. After the settle, refund `SUCCEEDED` and the order is settled.
+
+### Crashes and workers
+
+See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
+
+#### F24-crash-before-create
+
+- **Why:** The attempt row is committed before any provider call (DEC-004 rule 14). If we stop there, the row is the only trace. Recovery must end the order without charging.
+- **Setup:** Arm `after-attempt-created-commit`.
+- **Steps:** Pay. `InjectedCrash`. Advance the clock past the grace period. Run the job.
+- **Expected:**
+  - The job has no PaymentIntent ID, so it sends the create with the attempt's key. This is the first real create.
+  - The PaymentIntent was never confirmed, so the job cancels it (DEC-005 rule 11).
+  - Order `CANCELLED (PAYMENT_NOT_COMPLETED)`, attempt `NOT_CHARGED`, stock released.
+  - Journal: 1 create, 0 confirms, 1 cancel, 0 charges.
+
+#### F25-crash-after-confirm-reply
+
+- **Why:** Stripe charged; the process that knew it is gone (charting record F1, "server crashes right after the Stripe call").
+- **Setup:** Arm `after-confirm-reply-before-save`.
+- **Steps:** Pay with `pm_card_visa`. `InjectedCrash`. Run the job.
+- **Expected:** Order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, 1 charge, one notification.
+- **UI demo:** The point calls `Runtime.halt`. Restart the service. The order confirms at the first job run after the restart.
+
+#### F26-crash-in-confirm-transaction
+
+- **Why:** In I1, the order confirmation and the in-app notification are written in one transaction (DEC-001 rule 9). A crash must leave both or neither. In I2 and I3, they move to different services, and this scenario becomes a trigger scenario.
+- **Setup:** Arm `confirm-transaction-before-commit`.
+- **Steps:** Pay with `pm_card_visa`. `InjectedCrash`. Check the state. Run the job.
+- **Expected after the crash:** order not `CONFIRMED`, attempt not `SUCCEEDED`, no allocation, no notification.
+- **Expected after the job:** order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, exactly one notification. 1 charge.
+
+#### F27-worker-dies-holding-lease
+
+- **Why:** DEC-005 rule 3. A lease is better than an "in progress" flag, because it heals by itself.
+- **Setup:** An order that is due (use F06's setup). Arm `recover-after-claim`.
+- **Steps:** Run the job: it claims the order and stops. Run the job again before the lease ends. Advance the clock past the lease. Run the job.
+- **Expected:** The second run does not pick the order. The third run settles it: order `CONFIRMED`, 1 charge.
+
+#### F28-job-and-webhook-recover-together
+
+- **Why:** The webhook fast path and the job can reach the same order together (DEC-005 rule 6).
+- **Setup:** F06's setup. A latch holds the job inside `recover` while the webhook arrives.
+- **Variant (a):** The fast path tries to claim the order. The lease blocks it. Expected: one `recover` runs; the other skips.
+- **Variant (b):** Both run `recover` (the test bypasses the lease). Expected: the guarded change applies once. One confirm, one allocation, one notification. Journal: no second confirm.
+
+#### F29-resolver-queue-full
+
+- **Why:** DEC-005 rule 6. The `payment-resolver` queue is bounded. A full queue drops the task, and the job is the fallback.
+- **Setup:** Test configuration: `payment-resolver` with 1 thread and queue capacity 1. Block the thread with a latch, and fill the queue.
+- **Steps:** Deliver a webhook for a `PAYMENT_UNKNOWN` order. Release the latch. Run the job.
+- **Expected:** The task is rejected and counted (a log line and a counter). `next_check_at = now` was committed. The job settles the order.
+
+#### F30-paid-but-no-stock
+
+- **Why:** DEC-004 rule 18. Only a bug or a manual edit can cause it, so the test makes the edit.
+- **Setup:** Arm `after-confirm-reply-before-save`. Pay with `pm_card_visa`. Then, by direct SQL, mark the order's reservation `RELEASED` and sell the unit to another order, so the stock is gone.
+- **Steps:** Run the job.
+- **Expected:**
+  1. Order `CANCELLED (STOCK_UNAVAILABLE)`.
+  2. Attempt `SUCCEEDED`.
+  3. Stock counters stay valid (invariant 1).
+  4. One Refund for the full amount, `SUCCEEDED`.
+  5. Journal: 1 charge, 1 refund.
+  - The customer is notified. The notification content is map fog; the test checks only that one notification exists.
+
+### Known gaps
+
+#### F31-saved-500-on-create
+
+- **Status:** Known gap. Open: DEC-005 open points 2 and 3.
+- **Why:** Stripe saves a `500` for the idempotency key. Every retry with that key gets the same `500`. Our recovery retries only with the same key.
+- **Variant (a), create:** `payment_intent.create → error 500`, 1 time. Pay. Run the job through the backoff steps up to 6 h.
+  - **Expected today:** the attempt stays `UNKNOWN` with no PaymentIntent ID; every replay returns the saved `500`; the stock stays reserved; the alert fires at 6 h. No money moves.
+- **Variant (b), refund create:** F20 (a), then `refund.create → error 500`, 1 time.
+  - **Expected today:** the refund stays `PENDING`; every retry gets the saved `500`; the 6-hour refund alert fires. The customer is not refunded until a person acts.
+- **When fixed:** the scorecard row becomes "better".
+
+#### F32-lost-refund-failed-webhook
+
+- **Status:** Known gap. Open: DEC-005 open point 1.
+- **Why:** A refund replies `succeeded` and fails later. If the `refund.failed` and `refund.updated` events are lost, the order is already settled, so nothing looks at it again.
+- **Setup:** F22's setup, plus `webhook.refund.failed → drop` and `webhook.refund.updated → drop`, 1 time each.
+- **Expected today:** our refund stays `SUCCEEDED`. No alert. The gauge is 0. stripe-mock shows the refund `failed`. The test records the gap. It does not hide it.
+
+## 9. Build order
+
+Build F00 first. Then each slice is done when its scenarios pass. A scenario that needs code from a later slice waits for that slice.
+
+| Slice | Scenarios that first pass here |
+| --- | --- |
+| S2 checkout, reserve, idempotency | F01, F02, F03 |
+| S3 stripe-mock v1 | (stripe-mock's own tests; no order-service scenario) |
+| S4 payment attempt, gateway, adapter | F00 (without the notification check), F10, F19 |
+| S5 recovery job | F04, F05, F06, F07, F08, F09, F11, F12, F18, F24, F25, F27, F31 (a) |
+| S6 webhook doorbell | F13, F14, F15, F16, F28, F29 |
+| S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32 |
+| S8 in-app notifications | F26; add the notification check to F00 and F25 |
+| S10 Postman and fault flows | The `P` scenarios as Postman fault flows |
+| S11 prototype UI | The `U` scenarios as demos |
+| S12 fault-testing guide and scorecard v1 | Catalog check green; scorecard column I1 filled |
+
+S4 and later order-service fault tests also need the scenario label decision ([section 6](#6-how-a-runs-scenario-label-reaches-stripe-mock)).
+
+## 10. Catalog check: every row has a test
+
+Each test carries its scenario ID:
+
+```java
+@FaultScenario("F06-lost-confirm-reply")
+@Test
+void lostConfirmReplyIsResolvedWithExactlyOneCharge() { ... }
+```
+
+One extra test, the **catalog check**, runs with the order service's tests. It reads the IDs from the table in [section 7](#7-catalog-summary). Then it finds all `@FaultScenario` labels and compares the two lists:
+
+```text
+FAILED: catalog check
+  In the catalog but no test:  F14-missing-webhook, F27-worker-dies-holding-lease
+  Test with unknown ID:        F33-typo-scenario
+```
+
+- A row with the status `planned` may have no test yet; the check lists it as a warning. From S12 on, the check fails for any `planned` row.
+- `active` and `known gap` rows must have a test.
+- `retired` rows must have no test.
+
+A scenario can have several tests (variants). Each one carries the same ID.
+
+## 11. Scorecard
+
+Fill the scorecard by hand once, at the end of each iteration, because "better" or "worse" is a judgment.
+
+- **Result:** `pass`, `fail` or `n/a`, plus one number where it helps (for example, time to resolve, or p99).
+- **Compared with the last iteration:** `better`, `same` or `worse`, with a short reason.
+- Link each iteration column to the CI run that produced the results.
+- Add a row for every new failure mode that an iteration adds ([section 12](#12-adding-scenarios-in-a-later-iteration)).
+
+An example of how it reads after I2 (illustrative values only):
+
+| Scenario | I1 | I2 | I2 compared with I1 | Note |
+| --- | --- | --- | --- | --- |
+| F06 lost confirm reply | pass, resolved in 31 s | pass, resolved in 2 s | better | webhook reaches its own service |
+| F26 crash in the confirm transaction | pass, both or neither | fail, order confirmed without notification | worse | two databases; this is the I3 trigger |
+
+### Scorecard table
+
+| Scenario | I1 | I2 | I3 | I4 | I5 | I6 | Note |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F00-happy-path | | | | | | | |
+| F01-oversell-race | | | | | | | |
+| F02-concurrent-duplicate-checkout | | | | | | | |
+| F03-checkout-key-reused-different-body | | | | | | | |
+| F04-abandoned-checkout-expires | | | | | | | |
+| F05-lost-create-reply | | | | | | | |
+| F06-lost-confirm-reply | | | | | | | |
+| F07-confirm-500-never-charged | | | | | | | |
+| F08-confirm-429 | | | | | | | |
+| F09-slow-provider | | | | | | | |
+| F10-decline | | | | | | | |
+| F11-decline-cancel-call-fails | | | | | | | |
+| F12-provider-down-for-hours | | | | | | | |
+| F13-duplicate-webhook | | | | | | | |
+| F14-missing-webhook | | | | | | | |
+| F15-late-webhook | | | | | | | |
+| F16-bad-webhook-signature | | | | | | | |
+| F17-late-success-on-cancelled-order | | | | | | | |
+| F18-payment-vs-sweep-race | | | | | | | |
+| F19-payment-after-expiry | | | | | | | |
+| F20-cancel-during-live-payment | | | | | | | |
+| F21-refund-transport-fault | | | | | | | |
+| F22-refund-succeeded-then-failed | | | | | | | |
+| F23-pending-refund-settles | | | | | | | |
+| F24-crash-before-create | | | | | | | |
+| F25-crash-after-confirm-reply | | | | | | | |
+| F26-crash-in-confirm-transaction | | | | | | | |
+| F27-worker-dies-holding-lease | | | | | | | |
+| F28-job-and-webhook-recover-together | | | | | | | |
+| F29-resolver-queue-full | | | | | | | |
+| F30-paid-but-no-stock | | | | | | | |
+| F31-saved-500-on-create | | | | | | | |
+| F32-lost-refund-failed-webhook | | | | | | | |
+
+## 12. Adding scenarios in a later iteration
+
+Every later iteration map (I2 to I6) must do these steps:
+
+1. **Run the whole suite** on the new architecture and fill its scorecard column. A scenario that cannot run as written is rewritten for the new layers, with the same ID and the same meaning.
+2. **Add new rows** for the failure modes that the iteration brings, with the next free IDs. Examples: a network partition between services (I2), a lost or duplicated broker message (I3), a workflow worker crash (I4), a hot SKU under load (I5), a forged token or a call between services without trust (I6).
+3. **Name the trigger scenario** for the move ([COM-102](https://shubhamjagtap.atlassian.net/browse/COM-102), [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) rule 3). It must be a row in this catalog.
+4. **Reopen an I1 rule only when a scenario turns "worse".** Otherwise, reuse the I1 decisions as they are.
+
+## 13. How to run the tests
+
+Use the module task directly:
+
+```bash
+./gradlew :services:order-processing-service:test
+./gradlew :tools:stripe-mock:test
+```
+
+The catalog check runs inside the order service's `test` task.
+
+### Conflict with the current merge rule
+
+`AGENTS.md` says: "Run `./dev test` and `./dev verify` before merge." `./dev test` runs a clean `check` of the **whole** repository, including catalog and identity-access. That is slow, and those services are not related to this work.
+
+**Recommendation (not yet decided):** add one rule to `AGENTS.md`:
+
+- Use `./dev test` and `./dev verify` for the existing services (identity-access and catalog).
+- Use a separate script, for example `./dev-order-service`, for the order-processing monolith. It starts, tests and verifies the order service, its database and stripe-mock only.
+- Merge the two into `./dev` in I6.
+
+The map's fog patch "Seed data and local stack wiring" decides the script's name and shape and this rule. Until then, the `AGENTS.md` rule applies to order-processing PRs.
