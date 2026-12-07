@@ -1,0 +1,441 @@
+<!doctype html>
+<!--
+  PROTOTYPE (COM-100). Throwaway. Do not copy into production code.
+  Question: how does the order flow feel, and which reads and fields does it need?
+  Verdict applied: shopper view (from "Shop pages") and developer view (from
+  "Order cockpit"), switchable with ?view=shop | dev. The three layouts that were
+  compared are in three-layouts.html.
+  No server, no persistence. A reload resets everything.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Order flow prototype (COM-100)</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:#f5f5f2; color:#1c1c1a; padding-bottom:80px; }
+  h1,h2,h3 { margin:0 0 8px; line-height:1.2; } h1{font-size:20px} h2{font-size:17px} h3{font-size:14px}
+  select { max-width:100%; }
+  button,select { font:inherit;padding:6px 10px; border:1px solid #bbb; border-radius:6px; background:#fff; cursor:pointer; }
+  button.primary { background:#1d4ed8; border-color:#1d4ed8; color:#fff; }
+  button:disabled { opacity:.45; cursor:default; }
+  table { border-collapse:collapse; width:100%; } td,th { text-align:left; padding:5px 6px; border-bottom:1px solid #e5e5e0; }
+  .card { background:#fff; border:1px solid #ddd; border-radius:10px; padding:14px; margin-bottom:12px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; } .spread { justify-content:space-between; }
+  .muted { color:#6b6b66; } .small { font-size:12px; }
+  .tag { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; font-weight:600; background:#e5e7eb; }
+  .AWAITING_PAYMENT{background:#fef3c7} .PAYMENT_UNKNOWN{background:#ede9fe} .CONFIRMED{background:#dcfce7} .CANCELLED{background:#fee2e2}
+  .msg { padding:8px 10px; border-radius:6px; background:#fee2e2; margin-bottom:10px; }
+  header { display:flex; gap:8px; padding:10px 20px; background:#fff; border-bottom:1px solid #ddd; align-items:center; flex-wrap:wrap; }
+  main { max-width:900px; margin:18px auto; padding:0 14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(190px,1fr)); gap:10px; }
+  .split { display:grid; grid-template-columns:1fr 380px; gap:16px; padding:16px; align-items:start; }
+  .rail { position:sticky; top:12px; }
+  .cockpit { display:grid; grid-template-columns:260px 1fr 300px; gap:12px; padding:12px; align-items:start; }
+  .listitem { display:block; width:100%; text-align:left; margin-bottom:6px; } .listitem.on { outline:2px solid #1d4ed8; }
+  .steps { list-style:none; padding:0; margin:0; } .steps li { border-left:3px solid #1d4ed8; padding:2px 0 10px 12px; }
+  .count { font-size:28px; font-variant-numeric:tabular-nums; font-weight:700; }
+  .chips { display:flex; gap:6px; overflow-x:auto; padding:8px 16px 0; }
+  #switcher { position:fixed; bottom:14px; left:50%; transform:translateX(-50%); background:#111; color:#fff; border-radius:99px; padding:6px 8px; display:flex; gap:10px; align-items:center; z-index:20; white-space:nowrap; box-shadow:0 4px 16px #0006; }
+  #switcher button { background:#333; color:#fff; border:0; border-radius:99px; } #switcher button.on { background:#fff; color:#111; } #armed:not(:empty){color:#fbbf24;padding-right:8px}
+  #drawer { position:fixed; top:0; right:0; bottom:0; width:min(520px,95vw); background:#17171a; color:#e8e8e8; overflow:auto; padding:14px; z-index:15; }
+  #drawer summary { cursor:pointer; padding:4px 0; font-family:ui-monospace,monospace; font-size:12px; }
+  #drawer pre { font-size:11px; background:#000; padding:8px; border-radius:6px; overflow:auto; }
+  #apiBtn { position:fixed; bottom:14px; right:14px; z-index:21; }
+  @media (max-width:900px){ .split,.cockpit{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="drawer" hidden></div>
+<button id="apiBtn" data-act="drawer">API calls</button>
+<div id="switcher">
+  <button id="shopBtn" data-act="view" data-arg="shop">Shopper view</button>
+  <button id="devBtn" data-act="view" data-arg="dev">Developer view</button>
+  <span id="armed" class="small"></span>
+</div>
+<script>
+/* ============================ SIMULATED BACKEND ============================ */
+const now = () => Date.now();
+const iso = t => t == null ? null : new Date(t).toISOString();
+let seq = 0;
+const newId = p => `${p}_${(++seq).toString().padStart(4,'0')}`;
+
+const db = {
+  products: [
+    { sku:'HOODIE-BLK-M', name:'Black hoodie (M)', unitPriceMinor:199900, onHand:5, reserved:0 },
+    { sku:'MUG-CERAMIC',  name:'Ceramic mug',      unitPriceMinor:49900,  onHand:40, reserved:0 },
+    { sku:'SNEAKER-42',   name:'Sneaker, size 42', unitPriceMinor:459900, onHand:1, reserved:0 },
+  ],
+  customers: [{ customerId:'cus_asha', name:'Asha' }, { customerId:'cus_ravi', name:'Ravi' }],
+  orders: [], notifications: [], journal: [], ttlSeconds: 600,
+};
+const product = sku => db.products.find(p => p.sku === sku);
+const order = id => db.orders.find(o => o.orderId === id);
+const live = o => o.attempts.find(a => a.status === 'CREATED' || a.status === 'UNKNOWN');
+const providerSaw = (o, text) => db.journal.unshift({ at:new Date().toLocaleTimeString(), orderNumber:o.orderNumber, text });
+
+function settleStock(o, allocate) {
+  for (const l of o.lines) { const p = product(l.sku); p.reserved -= l.quantity; if (allocate) p.onHand -= l.quantity; }
+}
+function confirmOrder(o) {
+  o.status = 'CONFIRMED'; settleStock(o, true);
+  db.notifications.unshift({ id:newId('ntf'), type:'ORDER_CONFIRMED', customerId:o.customerId, orderId:o.orderId, orderNumber:o.orderNumber, createdAt:iso(now()), readAt:null });
+}
+function cancelOrder(o, reason) { o.status = 'CANCELLED'; o.cancelReason = reason; settleStock(o, false); }
+
+/* recover(): settle an UNKNOWN or in-flight attempt */
+function recover(o, a) {
+  if (a.status !== 'UNKNOWN') return;
+  providerSaw(o, 'retrieve PaymentIntent → ' + (a.charged ? 'succeeded' : 'requires_payment_method'));
+  if (!a.charged) {
+    providerSaw(o, 'cancel PaymentIntent');
+    a.status = 'DECLINED';
+    cancelOrder(o, o.cancelRequested ? 'CUSTOMER_CANCELLED' : 'PAYMENT_DECLINED');
+    return;
+  }
+  a.status = 'SUCCEEDED';
+  if (!o.cancelRequested) return confirmOrder(o);
+  cancelOrder(o, 'CUSTOMER_CANCELLED');
+  const r = { amountMinor:o.totalMinor, status:'PENDING' }; o.refunds.push(r);
+  setTimeout(() => { r.status = 'SUCCEEDED'; providerSaw(o, 'refund succeeded'); }, 2500);
+  if (a.card === 'pm_card_refundFail') setTimeout(() => { r.status = 'FAILED'; providerSaw(o, 'refund.failed webhook'); }, 10000);
+}
+
+function handle(method, url, body) {
+  const [path, query] = url.split('?'); const q = new URLSearchParams(query); const parts = path.split('/').filter(Boolean);
+  const problem = (status, type, extra) => ({ status, body:{ type, ...extra } });
+
+  if (method === 'GET' && path === '/products')
+    return { status:200, body: db.products.map(p => ({ sku:p.sku, name:p.name, unitPriceMinor:p.unitPriceMinor, currency:'INR', available:p.onHand - p.reserved })) };
+  if (method === 'GET' && path === '/dev/customers') return { status:200, body: db.customers };
+  if (method === 'GET' && path === '/dev/stock') return { status:200, body: db.products.map(p => ({ sku:p.sku, onHand:p.onHand, reserved:p.reserved })) };
+  if (method === 'GET' && path === '/dev/provider-journal') return { status:200, body: db.journal.slice(0,12) };
+  if (method === 'GET' && parts[0] === 'dev' && parts[1] === 'orders') return { status:200, body:{
+    paymentAttempts: order(parts[2]).attempts.map(a => ({ status:a.status, declineCode:a.declineCode, createdAt:a.createdAt })) } };
+
+  if (method === 'POST' && path === '/checkouts') {
+    const lines = body.lines.map(l => ({ ...l, name:product(l.sku).name, unitPriceMinor:product(l.sku).unitPriceMinor }));
+    const total = lines.reduce((s,l) => s + l.quantity * l.unitPriceMinor, 0);
+    if (total !== body.expectedTotalMinor) return problem(422, 'price-changed', { currentTotalMinor:total });
+    const short = lines.filter(l => product(l.sku).onHand - product(l.sku).reserved < l.quantity);
+    if (short.length) return problem(409, 'insufficient-stock', { skus: short.map(l => l.sku) });
+    lines.forEach(l => product(l.sku).reserved += l.quantity);
+    const o = { orderId:newId('ord'), orderNumber:'ORD-2612-' + Math.random().toString(36).slice(2,8).toUpperCase(),
+      customerId:body.customerId, status:'AWAITING_PAYMENT', cancelReason:null, cancelRequested:false,
+      createdAt:now(), expiresAt:now() + db.ttlSeconds * 1000, totalMinor:total, lines, attempts:[], refunds:[] };
+    db.orders.unshift(o);
+    return { status:201, body: view(o) };
+  }
+
+  if (parts[0] === 'orders' && method === 'GET' && !parts[1])
+    return { status:200, body:{ items: db.orders.filter(o => o.customerId === q.get('customerId')).map(o => ({
+      orderId:o.orderId, orderNumber:o.orderNumber, status:o.status, cancelReason:o.cancelReason, createdAt:iso(o.createdAt),
+      expiresAt:iso(o.expiresAt), totalMinor:o.totalMinor, currency:'INR', itemCount:o.lines.reduce((s,l)=>s+l.quantity,0),
+      refundStatus:o.refunds[0]?.status ?? null })), nextCursor:null } };
+
+  if (parts[0] === 'orders' && parts[1]) {
+    const o = order(parts[1]); if (!o) return problem(404, 'order-not-found');
+    if (method === 'GET') return { status:200, body:view(o) };
+    if (parts[2] === 'cancellation') {
+      if (o.status === 'CONFIRMED' || o.status === 'CANCELLED') return problem(409, 'order-not-cancellable');
+      if (live(o)) { o.cancelRequested = true; return { status:202, body:view(o) }; }
+      cancelOrder(o, 'CUSTOMER_CANCELLED'); return { status:200, body:view(o) };
+    }
+    if (parts[2] === 'payment-attempts') return pay(o, body);
+  }
+
+  if (method === 'GET' && path === '/notifications') {
+    const items = db.notifications.filter(n => n.customerId === q.get('customerId'));
+    return { status:200, body:{ unreadCount: items.filter(n => !n.readAt).length, items: items.map(({customerId, ...n}) => n) } };
+  }
+  if (method === 'POST' && parts[0] === 'notifications' && parts[2] === 'read') {
+    const n = db.notifications.find(n => n.id === parts[1]); n.readAt ??= iso(now()); return { status:204, body:null };
+  }
+  return problem(404, 'not-found');
+}
+
+function view(o) {
+  return { orderId:o.orderId, orderNumber:o.orderNumber, customerId:o.customerId, status:o.status, cancelReason:o.cancelReason,
+    cancelRequested:o.cancelRequested, createdAt:iso(o.createdAt), expiresAt:iso(o.expiresAt), serverTime:iso(now()),
+    totalMinor:o.totalMinor, currency:'INR', lines:o.lines.map(l => ({...l})),
+    paymentInProgress:!!live(o),
+    refunds:o.refunds.map(r => ({...r})) };
+}
+
+/* returns a promise: the real call blocks while the provider works */
+function pay(o, body) {
+  const problem = (status, type, extra) => ({ status, body:{ type, ...extra } });
+  if (o.status !== 'AWAITING_PAYMENT' || now() >= o.expiresAt) return problem(409, 'reservation-expired');
+  if (live(o)) return problem(409, 'payment-already-in-progress');
+  const card = body.paymentToken, fault = ui.fault;
+  const declineCode = card === 'pm_card_chargeDeclined' ? 'generic_decline'
+    : card === 'pm_card_visa_chargeDeclinedInsufficientFunds' ? 'insufficient_funds' : null;
+  const a = { status:'CREATED', card, declineCode:null, createdAt:iso(now()), charged:false };
+  o.attempts.push(a);
+  providerSaw(o, 'create PaymentIntent'); providerSaw(o, `confirm with ${card}` + (fault !== 'none' ? ` [fault: ${fault}]` : ''));
+  const processed = fault === 'none' || fault === 'reply-lost';
+  return new Promise(done => setTimeout(() => {
+    a.charged = processed && !declineCode;
+    if (fault === 'none') {
+      if (declineCode) {
+        a.status = 'DECLINED'; a.declineCode = declineCode; providerSaw(o, 'cancel PaymentIntent');
+        cancelOrder(o, 'PAYMENT_DECLINED');
+        return done(problem(402, 'payment-declined', { declineCode, order:view(o) }));
+      }
+      a.status = 'SUCCEEDED';
+      if (o.cancelRequested) { a.status = 'UNKNOWN'; recover(o, a); } else confirmOrder(o);
+      return done({ status:201, body:view(o) });
+    }
+    a.status = 'UNKNOWN'; o.status = 'PAYMENT_UNKNOWN';
+    const wait = ui.dropWebhook || !processed ? 14000 : 5000;
+    setTimeout(() => recover(o, a), wait);
+    done({ status:202, body:view(o) });
+  }, fault === 'none' ? 1500 : 3500));
+}
+
+/* the expiry job: runs late on purpose, as the real 30 s job does */
+setInterval(() => db.orders.forEach(o => {
+  if (o.status === 'AWAITING_PAYMENT' && !live(o) && now() >= o.expiresAt + 5000) cancelOrder(o, 'RESERVATION_EXPIRED');
+}), 1000);
+
+/* ============================ API CLIENT + TRACE =========================== */
+const trace = [];
+async function api(method, url, body) {
+  const res = await handle(method, url, body);
+  const shape = method + ' ' + url;
+  const top = trace[0];
+  if (method === 'GET' && top && top.shape === shape) { top.count++; top.res = res; }
+  else trace.unshift({ shape, method, url, body, res, count:1 });
+  if (trace.length > 60) trace.pop();
+  renderDrawer();
+  return res;
+}
+
+/* ================================ UI STATE ================================= */
+const ui = {
+  customerId:'cus_asha', cart:{}, orderId:null, page:'products', error:null, card:'pm_card_visa',
+  fault:'none', dropWebhook:false, paying:false, bell:false, drawer:false,
+};
+const data = { products:[], customers:[], orders:[], order:null, notifications:{ unreadCount:0, items:[] }, skew:0, attempts:[], stock:[], journal:[] };
+
+async function refresh() {
+  const c = ui.customerId;
+  if (!data.customers.length) data.customers = (await api('GET','/dev/customers')).body;
+  data.products = (await api('GET','/products')).body;
+  data.orders = (await api('GET',`/orders?customerId=${c}`)).body.items;
+  data.notifications = (await api('GET',`/notifications?customerId=${c}`)).body;
+  await refreshOrder();
+  await refreshDev();
+}
+async function refreshDev() {
+  if (view_() !== 'dev') return;
+  data.stock = (await api('GET','/dev/stock')).body;
+  data.journal = (await api('GET','/dev/provider-journal')).body;
+  data.attempts = ui.orderId ? (await api('GET',`/dev/orders/${ui.orderId}`)).body.paymentAttempts : [];
+  render();
+}
+async function refreshOrder() {
+  if (!ui.orderId) { data.order = null; return render(); }
+  data.order = (await api('GET',`/orders/${ui.orderId}`)).body;
+  data.skew = Date.parse(data.order.serverTime) - now();
+  render();
+}
+/* Poll only what can change. The list of polls is part of the answer. */
+setInterval(async () => {
+  const o = data.order;
+  const moving = o && (o.status === 'AWAITING_PAYMENT' || o.status === 'PAYMENT_UNKNOWN' || o.refunds.length);
+  if (moving || ui.paying) {
+    await refreshOrder();
+    if (data.order && data.order.status !== o?.status) await refresh();
+  }
+  await refreshDev();
+}, 2000);
+setInterval(async () => { data.notifications = (await api('GET',`/notifications?customerId=${ui.customerId}`)).body; render(); }, 5000);
+
+/* ================================= ACTIONS ================================= */
+const cartLines = () => Object.entries(ui.cart).filter(([,q]) => q > 0).map(([sku,quantity]) => ({ sku, quantity }));
+const cartTotal = () => cartLines().reduce((s,l) => s + l.quantity * (data.products.find(p=>p.sku===l.sku)?.unitPriceMinor ?? 0), 0);
+const actions = {
+  add: sku => { ui.cart[sku] = (ui.cart[sku]||0) + 1; ui.error = null; },
+  remove: sku => { ui.cart[sku] = Math.max(0,(ui.cart[sku]||0) - 1); },
+  page: p => { ui.page = p; ui.error = null; ui.bell = false; refresh(); },
+  open: id => { ui.orderId = id; ui.page = 'order'; ui.error = null; ui.bell = false; data.order = null; data.attempts = []; refresh(); },
+  newOrder: () => { ui.orderId = null; data.order = null; data.attempts = []; ui.error = null; ui.page = 'products'; refresh(); },
+  checkout: async () => {
+    const r = await api('POST','/checkouts',{ customerId:ui.customerId, lines:cartLines(), expectedTotalMinor:cartTotal() });
+    if (r.status !== 201) { ui.error = r; return refresh(); }
+    ui.cart = {}; actions.open(r.body.orderId);
+  },
+  pay: async () => {
+    const id = ui.orderId; ui.paying = true; ui.error = null; render();
+    const r = await api('POST',`/orders/${id}/payment-attempts`,{ paymentToken:ui.card });
+    ui.paying = false;
+    if (r.status >= 400) ui.error = r;
+    refresh();
+  },
+  cancel: async () => { const r = await api('POST',`/orders/${ui.orderId}/cancellation`); if (r.status >= 400) ui.error = r; refresh(); },
+  bell: () => { ui.bell = !ui.bell; },
+  readNote: async id => { await api('POST',`/notifications/${id}/read`); const n = data.notifications.items.find(n => n.id === id); if (n) actions.open(n.orderId); },
+  ttl: s => { db.ttlSeconds = +s; },
+  raisePrice: () => { db.products.forEach(p => p.unitPriceMinor += 10000); },
+  otherBuyer: () => { const p = db.products[2]; p.reserved = p.onHand; refresh(); },
+  drawer: () => { ui.drawer = !ui.drawer; renderDrawer(); },
+  view: v => {
+    try { history.replaceState(null, '', '?view=' + v); } catch { location.search = '?view=' + v; }
+    ui.error = null; ui.bell = false; ui.page = ui.orderId ? 'order' : 'products'; refresh();
+  },
+};
+document.addEventListener('click', e => { const el = e.target.closest('[data-act]'); if (!el) return; actions[el.dataset.act](el.dataset.arg); render(); });
+document.addEventListener('change', e => {
+  const k = e.target.dataset.model; if (!k) return;
+  if (k === 'ttl') db.ttlSeconds = +e.target.value;
+  else ui[k] = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
+  if (k === 'customerId') { ui.orderId = null; data.order = null; ui.cart = {}; refresh(); }
+  render();
+});
+/* ============================== SHARED PIECES ============================== */
+const money = m => '₹' + (m/100).toLocaleString('en-IN', { minimumFractionDigits:2 });
+const tag = s => `<span class="tag ${s}">${s}</span>`;
+const options = (list, current) => list.map(([v,l]) => `<option value="${v}" ${String(v)===String(current)?'selected':''}>${l}</option>`).join('');
+const PLAIN_ERRORS = {
+  'price-changed':'A price changed. Check the new total, then try again.',
+  'insufficient-stock':'Some items are no longer available. Change your cart.',
+  'payment-declined':'Your card was declined. This order is cancelled.',
+  'reservation-expired':'Time ran out for this order.',
+  'order-not-cancellable':'This order can no longer be cancelled.',
+};
+const errorBox = () => {
+  if (!ui.error) return '';
+  const { status, body } = ui.error;
+  const detail = body.declineCode ?? body.skus?.join(', ') ?? '';
+  return `<div class="msg">${view_() === 'dev' ? `${status} ${body.type} ${detail}` : PLAIN_ERRORS[body.type] ?? 'Something went wrong. Try again.'}</div>`;
+};
+const STATUS_LABEL = { AWAITING_PAYMENT:'Waiting for payment', PAYMENT_UNKNOWN:'Checking payment', CONFIRMED:'Order placed', CANCELLED:'Cancelled' };
+const REFUND_LABEL = { PENDING:'Refund in progress', SUCCEEDED:'Refunded', FAILED:'Refund failed. We will contact you.' };
+const shopTag = s => `<span class="tag ${s}">${STATUS_LABEL[s]}</span>`;
+const customerPicker = () => `<label>Shopper <select data-model="customerId">${options(data.customers.map(c=>[c.customerId,c.name]), ui.customerId)}</select></label>`;
+const stockText = p => p.available ? `${p.available} available (not reserved for you)` : 'Sold out';
+const cartTable = () => cartLines().length ? `
+  <table>${cartLines().map(l => { const p = data.products.find(p=>p.sku===l.sku); return `<tr><td>${p.name}</td><td>
+    <button data-act="remove" data-arg="${l.sku}">−</button> ${l.quantity} <button data-act="add" data-arg="${l.sku}">+</button></td>
+    <td>${money(l.quantity*p.unitPriceMinor)}</td></tr>`; }).join('')}</table>
+  <div class="row spread" style="margin-top:10px"><strong>${money(cartTotal())}</strong><button class="primary" data-act="checkout">Checkout</button></div>`
+  : '<p class="muted">The cart is empty.</p>';
+const faultPicker = () => `
+  <label>Fault on next payment <select data-model="fault">${options([['none','none'],['reply-lost','confirm reply lost (provider processed)'],['slow','provider slow, nothing processed yet'],['error-500','confirm returns 500']], ui.fault)}</select></label>
+  <label><input type="checkbox" data-model="dropWebhook" ${ui.dropWebhook?'checked':''}> drop webhook</label>`;
+const devTools = () => `<div class="row">
+  <label>Reservation TTL <select data-model="ttl">${options([[600,'10 min'],[30,'30 s']], db.ttlSeconds)}</select></label>
+  <button data-act="raisePrice">Change prices</button><button data-act="otherBuyer">Other buyer takes last sneaker</button></div>`;
+const countdown = o => `<div class="count" data-countdown="${Date.parse(o.expiresAt)}"></div><div class="muted small">We hold these items for you until this reaches zero.</div>`;
+const statusText = o => ({
+  AWAITING_PAYMENT: o.paymentInProgress ? 'Your payment is processing.' : 'Pay to place your order.',
+  PAYMENT_UNKNOWN: o.cancelRequested ? 'We will cancel your order when the payment check ends.' : 'We are checking your payment. Do not pay again. This page updates itself.',
+  CONFIRMED:'Thank you. Your order is placed.',
+  CANCELLED:({ PAYMENT_DECLINED:'The payment did not succeed. No money was taken.', RESERVATION_EXPIRED:'Time ran out, so we cancelled this order.', CUSTOMER_CANCELLED:'You cancelled this order.' })[o.cancelReason],
+})[o.status];
+const refundText = o => o.refunds.map(r => `<div class="msg" style="background:#e0f2fe">${money(r.amountMinor)}: <strong>${REFUND_LABEL[r.status]}</strong></div>`).join('');
+const lineTable = o => `<table>${o.lines.map(l=>`<tr><td>${l.name} × ${l.quantity}</td><td>${money(l.quantity*l.unitPriceMinor)}</td></tr>`).join('')}<tr><th>Total</th><th>${money(o.totalMinor)}</th></tr></table>`;
+function payControls(o, extra='') {
+  if (o.status !== 'AWAITING_PAYMENT' && o.status !== 'PAYMENT_UNKNOWN') return '';
+  const busy = ui.paying || o.paymentInProgress;
+  return `<div class="row" style="margin-top:10px">
+    ${busy ? '' : `<label>Card <select data-model="card">${options([['pm_card_visa','Visa, succeeds'],['pm_card_chargeDeclined','Declined'],['pm_card_visa_chargeDeclinedInsufficientFunds','Insufficient funds'],['pm_card_refundFail','Succeeds, refund later fails']], ui.card)}</select></label>`}
+    ${extra}
+    <button class="primary" data-act="pay" ${busy?'disabled':''}>${busy ? 'Processing…' : 'Pay ' + money(o.totalMinor)}</button>
+    <button data-act="cancel" ${o.cancelRequested?'disabled':''}>${o.cancelRequested ? 'Cancelling…' : 'Cancel order'}</button></div>`;
+}
+const noteList = () => data.notifications.items.length
+  ? data.notifications.items.map(n => `<button class="listitem" data-act="readNote" data-arg="${n.id}">${n.readAt?'':'● '}Order ${n.orderNumber} is placed</button>`).join('')
+  : '<p class="muted">No notifications.</p>';
+const bell = () => `<button data-act="bell">🔔 ${data.notifications.unreadCount || ''}</button>`;
+const bellPanel = () => ui.bell ? `<div class="card" style="position:fixed;right:20px;top:60px;width:280px;z-index:10">${noteList()}</div>` : '';
+
+/* =============================== SHOPPER VIEW ============================== */
+function shopperView() {
+  const o = data.order;
+  const pages = {
+    products: () => `<h1>Products</h1>${errorBox()}<div class="grid">${data.products.map(p => `<div class="card"><h3>${p.name}</h3><div>${money(p.unitPriceMinor)}</div>
+      <p class="muted small">${p.available ? p.available + ' left' : 'Sold out'}</p><button data-act="add" data-arg="${p.sku}" ${p.available?'':'disabled'}>Add to cart</button></div>`).join('')}</div>`,
+    cart: () => `<h1>Cart</h1>${errorBox()}<div class="card">${cartTable()}</div>`,
+    orders: () => `<h1>My orders</h1><div class="card">${data.orders.length ? `<table><tr><th>Order</th><th>Items</th><th>Total</th><th>Status</th><th></th></tr>${data.orders.map(r => `<tr>
+      <td>${r.orderNumber}<div class="muted small">${new Date(r.createdAt).toLocaleString()}</div></td><td>${r.itemCount}</td><td>${money(r.totalMinor)}</td>
+      <td>${shopTag(r.status)}${r.refundStatus ? `<div class="small">${REFUND_LABEL[r.refundStatus]}</div>`:''}</td><td><button data-act="open" data-arg="${r.orderId}">View</button></td></tr>`).join('')}</table>` : '<p class="muted">No orders yet.</p>'}</div>`,
+    order: () => !o ? 'Loading…' : `<h1>Order ${o.orderNumber} ${shopTag(o.status)}</h1>${errorBox()}${refundText(o)}
+      <div class="card"><p>${statusText(o)}</p>${o.status === 'AWAITING_PAYMENT' ? countdown(o) : ''}${payControls(o)}</div>
+      <div class="card">${lineTable(o)}</div>`,
+  };
+  return `<header><strong>Shop</strong>
+    <button data-act="page" data-arg="products">Products</button>
+    <button data-act="page" data-arg="cart">Cart (${cartLines().reduce((s,l)=>s+l.quantity,0)})</button>
+    <button data-act="page" data-arg="orders">My orders</button>
+    <span style="flex:1"></span>${customerPicker()}${bell()}</header>
+    ${bellPanel()}<main>${pages[ui.page]()}</main>`;
+}
+
+/* ============================== DEVELOPER VIEW ============================= */
+function developerView() {
+  const o = data.order;
+  const center = !o ? `<div class="card"><h2>New order</h2>${errorBox()}<table>${data.products.map(p => `<tr><td>${p.name}<div class="muted small">${stockText(p)}</div></td>
+      <td>${money(p.unitPriceMinor)}</td><td><button data-act="add" data-arg="${p.sku}">Add</button></td></tr>`).join('')}</table></div>
+      <div class="card">${cartTable()}</div>`
+    : `<div class="card"><div class="row spread"><h2>${o.orderNumber}</h2>${tag(o.status)}</div>${errorBox()}
+        <div class="muted small">cancelReason: ${o.cancelReason ?? '–'} · cancelRequested: ${o.cancelRequested} · paymentInProgress: ${o.paymentInProgress} · expiresAt: ${new Date(o.expiresAt).toLocaleTimeString()}</div>
+        ${o.status === 'AWAITING_PAYMENT' ? countdown(o) : ''}<p>${statusText(o)}</p>${payControls(o)}</div>
+      <div class="card"><h3>What happened</h3><ul class="steps">
+        <li>Order created, stock reserved<div class="muted small">${new Date(o.createdAt).toLocaleTimeString()}</div></li>
+        ${data.attempts.map(a => `<li>Payment attempt: <strong>${a.status}</strong> ${a.declineCode ?? ''}<div class="muted small">${new Date(a.createdAt).toLocaleTimeString()}</div></li>`).join('')}
+        ${o.cancelRequested ? '<li>Customer asked to cancel</li>' : ''}
+        ${o.status === 'CONFIRMED' ? '<li>Confirmed, stock allocated, notification written</li>' : ''}
+        ${o.status === 'CANCELLED' ? `<li>Cancelled: ${o.cancelReason}, stock released</li>` : ''}
+        ${o.refunds.map(r => `<li>Refund ${money(r.amountMinor)}: <strong>${r.status}</strong></li>`).join('')}
+      </ul></div><div class="card">${lineTable(o)}</div>`;
+  return `<header><strong>Order cockpit</strong><span style="flex:1"></span>${customerPicker()}${bell()}</header>${bellPanel()}
+    <div class="cockpit">
+      <nav><button class="primary listitem" data-act="newOrder">+ New order</button>${data.orders.map(r => `<button class="listitem ${r.orderId===ui.orderId?'on':''}" data-act="open" data-arg="${r.orderId}">
+        ${r.orderNumber}<div class="row spread">${tag(r.status)}<span>${money(r.totalMinor)}</span></div></button>`).join('')}</nav>
+      <section>${center}</section>
+      <aside><div class="card"><h3>Faults</h3>${faultPicker()}<h3 style="margin-top:10px">Demo controls</h3>${devTools()}</div>
+        <div class="card"><h3>Stock (internal)</h3><table><tr><th>SKU</th><th>on hand</th><th>reserved</th></tr>${data.stock.map(p=>`<tr><td class="small">${p.sku}</td><td>${p.onHand}</td><td>${p.reserved}</td></tr>`).join('')}</table></div>
+        <div class="card"><h3>Provider journal</h3>${data.journal.map(j=>`<div class="small">${j.at} <span class="muted">${j.orderNumber.slice(-6)}</span> ${j.text}</div>`).join('') || '<span class="muted">empty</span>'}</div></aside>
+    </div>`;
+}
+
+/* ================================= RENDER ================================== */
+const view_ = () => new URLSearchParams(location.search).get('view') === 'dev' ? 'dev' : 'shop';
+let lastHtml = '';
+function render() {
+  const dev = view_() === 'dev';
+  const html = dev ? developerView() : shopperView();
+  document.getElementById('shopBtn').className = dev ? '' : 'on';
+  document.getElementById('devBtn').className = dev ? 'on' : '';
+  document.getElementById('armed').textContent = ui.fault !== 'none' || ui.dropWebhook ? 'fault armed' : '';
+  if (html !== lastHtml) { document.getElementById('app').innerHTML = lastHtml = html; tick(); }
+}
+function tick() {
+  document.querySelectorAll('[data-countdown]').forEach(el => {
+    const s = Math.max(0, Math.round((+el.dataset.countdown - (now() + data.skew)) / 1000));
+    el.textContent = s ? `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}` : '0:00, releasing…';
+  });
+}
+setInterval(tick, 1000);
+let openTrace = null;
+function renderDrawer() {
+  const d = document.getElementById('drawer');
+  d.hidden = !ui.drawer;
+  if (!ui.drawer) return;
+  const key = t => t.shape + JSON.stringify(t.body ?? '');
+  d.innerHTML = '<h3>API calls, newest first</h3><p class="small">Paths and fields are drafts. Repeated polls are grouped.</p>' +
+    trace.map(t => `<details data-key='${key(t)}' ${openTrace===key(t)?'open':''}><summary>${t.res.status} ${t.shape}${t.count>1?` ×${t.count}`:''}</summary>
+      ${t.body ? `<pre>request ${JSON.stringify(t.body,null,2)}</pre>`:''}<pre>${JSON.stringify(t.res.body,null,2)}</pre></details>`).join('');
+}
+document.getElementById('drawer').addEventListener('click', e => {
+  const s = e.target.closest('summary'); if (!s) return; e.preventDefault();
+  const k = s.parentElement.dataset.key; openTrace = openTrace === k ? null : k; renderDrawer();
+});
+refresh();
+</script>
+</body>
+</html>
