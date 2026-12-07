@@ -200,7 +200,9 @@ E7). They did not say what happens **before** expiry. The first prototype assume
 flowchart TD
     G["requires_payment_method, no error"] --> X["cancel the PaymentIntent"]
     X -->|"cancel works"| N["attempt NOT_CHARGED<br/>order CANCELLED (PAYMENT_NOT_COMPLETED)<br/>stock released"]
-    X -->|"fails: already succeeded"| OK["CONFIRMED"]
+    X -->|"fails: already succeeded"| S{"customer asked<br/>to cancel?"}
+    S -->|"no"| OK["CONFIRMED"]
+    S -->|"yes"| RF["CANCELLED (CUSTOMER_CANCELLED)<br/>stock released, refund"]
     X -->|"fails: no answer"| W["stay PAYMENT_UNKNOWN,<br/>keep stock, retry with backoff"]
 ```
 
@@ -209,6 +211,33 @@ flowchart TD
 - The rule applies before and after expiry.
 - If the customer asked to cancel, the reason stays `CUSTOMER_CANCELLED`.
 - It does not cover `requires_action` (OTP, extension E2).
+
+### A success after a cancel request
+
+The first text of this rule said "already succeeded: confirm". The PR #17 review found that
+this breaks DEC-004 rule 16 when the customer already asked to cancel.
+
+```text
+10:03:00  shopper pays; Stripe is slow, no reply
+10:03:10  shopper presses Cancel             -> 202 "we will cancel"
+10:03:30  resolver asks Stripe               -> "not paid, no error"
+10:03:31  Stripe finishes the old confirm; the money is taken
+10:03:32  resolver cancels the PaymentIntent -> refused: already succeeded
+
+          wrong: CONFIRMED. The customer pays for a cancelled order, with no refund,
+                 and a second cancel gets 409.
+          right: CANCELLED (CUSTOMER_CANCELLED), stock released, refund
+```
+
+**One success rule (DEC-005 rule 12),** however the success is learned:
+
+| Did the customer ask to cancel? | Result |
+| --- | --- |
+| No | Confirm the order |
+| Yes | `CANCELLED (CUSTOMER_CANCELLED)`, release the stock, create a refund |
+
+Every other "succeeded" line in this record assumes that there is no cancel request.
+The prototype refunds after a cancel request, but it does not simulate this narrow race.
 
 ### Cost of option A
 

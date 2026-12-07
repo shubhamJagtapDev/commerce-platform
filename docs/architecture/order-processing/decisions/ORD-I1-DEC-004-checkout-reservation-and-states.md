@@ -3,17 +3,17 @@
 > **Status:** Accepted by the product owner, 2026-12-03
 > **Amended:** 2026-12-04, rule 6: `FAILED` refunds are final and alert a person; they are not retried (PR #11 review).
 > **Amended:** 2026-12-04, rules 5, 6 and 15, after the COM-98 Stripe spike. The product owner accepted the changes on 2026-12-04.
-> **Amended:** 2026-12-07, state diagram and rules 3 and 4, and new rule 18, after COM-100: `PAYMENT_NOT_COMPLETED`, `NOT_CHARGED` and `STOCK_UNAVAILABLE`. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md), sections 7 to 10.
+> **Amended:** 2026-12-07, state diagram and rules 3 and 4, and new rule 18, after COM-100 (diagram corrected after the PR #17 review): `PAYMENT_NOT_COMPLETED`, `NOT_CHARGED` and `STOCK_UNAVAILABLE`. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md), sections 7 to 10.
 > **Supersedes:** the single-call checkout first proposed in this session
 
 ```mermaid
 stateDiagram-v2
     [*] --> AWAITING_PAYMENT: POST /checkouts<br/>create order + reserve all lines (one transaction)
-    AWAITING_PAYMENT --> CONFIRMED: payment succeeded
-    AWAITING_PAYMENT --> CANCELLED: declined / expired with no live attempt / customer cancel / never charged
+    AWAITING_PAYMENT --> CONFIRMED: payment succeeded, no cancel request
+    AWAITING_PAYMENT --> CANCELLED: declined / expired with no live attempt / customer cancel / never charged / paid after a cancel request (refund)
     AWAITING_PAYMENT --> PAYMENT_UNKNOWN: provider reply lost
-    PAYMENT_UNKNOWN --> CONFIRMED: resolver finds success
-    PAYMENT_UNKNOWN --> CANCELLED: resolver finds a decline, or cancels a PaymentIntent that was never charged
+    PAYMENT_UNKNOWN --> CONFIRMED: resolver finds success, no cancel request
+    PAYMENT_UNKNOWN --> CANCELLED: resolver finds a decline, cancels a PaymentIntent that was never charged, or finds success after a cancel request (refund)
     CONFIRMED --> [*]
     CANCELLED --> [*]
 ```
