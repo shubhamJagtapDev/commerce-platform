@@ -1,6 +1,7 @@
 # ORD-I1-DEC-001 — Scope and iteration ladder
 
 > **Status:** Accepted by the product owner, 2026-12-03
+> **Amended:** 2026-12-07, rule 10, during COM-101: manual capture is an I3 **extension**, not a mandatory I3 target. The product owner's goal for I3 is Kafka, producers and consumers, and event-driven design.
 > **Context:** Order processing wayfinder charting session. The [reference pipeline](../reference%20order%20pipeline.md) and the product owner's raw notes on iterations (not kept in the repository) are inputs, not requirements.
 
 Order processing is built in iterations. Each iteration adds one kind of force. Each move to the next iteration is justified by a **trigger scenario** and an **honesty line**.
@@ -27,7 +28,7 @@ flowchart LR
 | 7 | Modules inside the monolith: `ordering`, `inventory`, `payment`, `notification`, `devcustomer`, `devcatalog`. Architecture tests enforce the boundaries. |
 | 8 | No authentication or authorization until I6. Every trust assumption goes into the [security seams register](../security-seams.md). |
 | 9 | I1 includes **in-app notifications only**. Email, Shipping (with a fake shipment provider) and Invoice arrive in I3 as consumers of `OrderConfirmed`. I3 Notification becomes a separate service with its own database. |
-| 10 | I1 uses automatic capture. Manual capture (capture at shipment) arrives with Shipping in I3. |
+| 10 | I1 uses automatic capture. I3 keeps automatic capture. Manual capture (capture at shipment, with voids, authorisation expiry and capture failure) is an optional **I3 extension**, not a mandatory target: I3's goal is the broker, producers, consumers and event-driven design. |
 
 ## Costs
 
