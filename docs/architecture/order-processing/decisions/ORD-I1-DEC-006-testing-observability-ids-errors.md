@@ -2,6 +2,7 @@
 
 > **Status:** Accepted by the product owner, 2026-12-03
 > **Amended:** 2026-12-05 after COM-99: stripe-mock runs as a separate process (Testcontainers image in JUnit), not in-process; provider-fault rules use per-run scenario labels. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
+> **Amended:** 2026-12-07, prototype UI, after COM-100. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md).
 
 ## Testing
 
@@ -30,7 +31,11 @@
 
 ## Prototype UI
 
-- Pages: products (with advisory availability), cart (`localStorage`), place order (10-minute countdown), payment page (test PaymentMethod choice), order status (polls), my orders, notification bell, dev panel (fault rules, short TTL for demos).
+- Pages: products (with advisory availability), cart (`localStorage`), place order (10-minute countdown), payment page (test PaymentMethod choice), order status (polls), my orders, notification bell, dev panel (fault rules, end one hold soon).
+- Two switchable views. The **shopper view** shows order status and refund status, and no internal data. The **developer view** shows payment attempts, stock counters, the provider journal and fault controls.
+- Developer data and actions use `/dev/...` endpoints of the order service, active only in the `dev-ui` profile. The browser never calls stripe-mock; the order service does.
+- `POST /dev/orders/{id}/expiry` replaces the global "short TTL" for demos.
+- At 0:00 the page shows "Time is up" and disables **Pay**.
 - Plain HTML and vanilla JavaScript with no build tool, served by the monolith under a `dev-ui` profile. A prototype click-through comes first.
 
 ## Build slices (Jira tickets after the spec is complete)
