@@ -1,6 +1,7 @@
 # ORD-I1-DEC-007 — stripe-mock: API subset, fault rules and scenarios
 
 > **Status:** Accepted by the product owner, 2026-12-05 (COM-99)
+> **Amended:** 2026-12-07 (COM-101): the example scenario ID is now `F06-lost-confirm-reply`, as in the [catalog](../fault-testing.md). No rule changed.
 > **Inputs:** [COM-98 spike](../spikes/stripe/README.md), [proposed subset](../spikes/stripe/fake-stripe-subset.md), [observed behaviour](../spikes/stripe/observed-behaviour.md), [ORD-I1-DEC-003](ORD-I1-DEC-003-payment-provider-and-fake-stripe.md), [ORD-I1-DEC-006](ORD-I1-DEC-006-testing-observability-ids-errors.md)
 
 **stripe-mock** is our stateful stand-in for Stripe. It is a separate Spring Boot application. Older records call it "fake-stripe"; the two names mean the same thing.
@@ -17,8 +18,8 @@ A term has the meaning given here, in the context named. These are testing terms
 | **`/v1` API** | stripe-mock | The Stripe-compatible endpoints. `StripeAdapter` calls them through `stripe-java`, exactly as it calls Stripe. |
 | **Control API** | stripe-mock | The `/_control/**` endpoints. Tests use them to set faults and read what stripe-mock saw. Real Stripe has no such API. |
 | **Processing** | stripe-mock | stripe-mock's own work for one `/v1` call: change its state, save it in **its own** database, and queue webhook events. It never means a transaction in the order service. |
-| **Fault scenario** | Order-service tests and the fault-testing guide | One named test case from the catalog, for example `F03-lost-confirm-reply` (catalog: COM-101). It gives the meaning ("the confirm reply is lost"). |
-| **Scenario label** | stripe-mock | The text value that ties calls and rules to one test run: `<catalog id>:<run id>`, for example `F03-lost-confirm-reply:01JF…`. stripe-mock only matches it; it does not know what it means. |
+| **Fault scenario** | Order-service tests and the fault-testing guide | One named test case from the catalog, for example `F06-lost-confirm-reply` (catalog: [`fault-testing.md`](../fault-testing.md), COM-101). It gives the meaning ("the confirm reply is lost"). |
+| **Scenario label** | stripe-mock | The text value that ties calls and rules to one test run: `<catalog id>:<run id>`, for example `F06-lost-confirm-reply:01JF…`. stripe-mock only matches it; it does not know what it means. |
 | **Fault action** | stripe-mock code | One thing that stripe-mock *can* do instead of normal behaviour: `delay`, `error`, webhook `drop`, `duplicate`, `delay`. The list is fixed in code. |
 | **Fault rule** | stripe-mock data | One instruction, sent by a test: "for this scenario label, on this operation, do this fault action, N times". Stored in stripe-mock's database. |
 | **Journal** | stripe-mock | The ordered record of what stripe-mock saw and did for one scenario label: `/v1` calls and webhook delivery attempts. |
@@ -28,8 +29,8 @@ A term has the meaning given here, in the context named. These are testing terms
 | Layer | Example | Lives in | Written by |
 | --- | --- | --- | --- |
 | Fault action | `delay` with `phase: after_processing` | stripe-mock Java code | Us, once, when we build stripe-mock |
-| Fault rule | "label `F03…:01JF…`, `payment_intent.confirm`, delay after processing, 1 time" | stripe-mock database, through `POST /_control/faults` | The test, at run time |
-| Fault scenario | "F03: Stripe charges, but the confirm reply is lost" | Test code and `fault-testing.md` | Us, in the order-service tests (COM-101) |
+| Fault rule | "label `F06…:01JF…`, `payment_intent.confirm`, delay after processing, 1 time" | stripe-mock database, through `POST /_control/faults` | The test, at run time |
+| Fault scenario | "F06: Stripe charges, but the confirm reply is lost" | Test code and `fault-testing.md` | Us, in the order-service tests (COM-101) |
 
 stripe-mock starts with **zero** fault rules. With zero rules it behaves like Stripe.
 
@@ -192,7 +193,7 @@ Ports and final property names belong to the build ticket and the `./dev` wiring
 ```json
 POST /_control/faults
 {
-  "scenario": "F03-lost-confirm-reply:01JF…",
+  "scenario": "F06-lost-confirm-reply:01JF…",
   "operation": "payment_intent.confirm",
   "action": { "type": "delay", "phase": "after_processing", "millis": 90000 },
   "times": 1
@@ -232,10 +233,10 @@ sequenceDiagram
     participant O as Order service
     participant A as StripeAdapter (production code)
     participant M as stripe-mock
-    T->>M: POST /_control/faults {scenario: F03…:01JF…, operation: payment_intent.confirm, …}
+    T->>M: POST /_control/faults {scenario: F06…:01JF…, operation: payment_intent.confirm, …}
     T->>O: checkout, then payment attempt (label passed: OPEN, see below)
     O->>A: create payment attempt
-    A->>M: POST /v1/payment_intents  metadata[scenario]=F03…:01JF…
+    A->>M: POST /v1/payment_intents  metadata[scenario]=F06…:01JF…
     M->>M: store pi_123 with its scenario label
     A->>M: POST /v1/payment_intents/pi_123/confirm  (no metadata)
     M->>M: load pi_123 → label → a rule matches → apply the fault action
@@ -303,7 +304,7 @@ Full reasoning, with sources and an explanation guide: [Why we build our own str
 | Implement `/v1/webhook_endpoints` | The order service never registers itself; configuration matches how Stripe is used. |
 | A `decline` fault action | `pm_card_*` gives the same result and also runs against real Stripe. |
 | Global fault rules | One test's fault would break a parallel test. |
-| Fixed scenario labels (`F03`) | Rules and journal entries from an earlier run would leak into the next one, because data persists in PostgreSQL. |
+| Fixed scenario labels (`F06`) | Rules and journal entries from an earlier run would leak into the next one, because data persists in PostgreSQL. |
 
 ## Links
 

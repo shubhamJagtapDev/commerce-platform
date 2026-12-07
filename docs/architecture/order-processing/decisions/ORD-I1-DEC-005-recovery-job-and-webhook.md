@@ -4,6 +4,7 @@
 > **Amended:** 2026-12-03, rules 1, 7 and 10, after the design log found that a late success on a cancelled order was never refunded and that pending refunds were never retried.
 > **Amended:** 2026-12-04, rules 1 and 10, after the PR #11 review found that `FAILED` refunds were defined as retried but left the queue. `FAILED` is now final and alerts a person.
 > **Amended:** 2026-12-04, rules 1, 4, 9 and 10, after the COM-98 Stripe spike. The product owner accepted the changes on 2026-12-04. Open points from the spike are listed at the end.
+> **Explained:** 2026-12-07 (COM-101): new section "Why the job runs inside the monolith". No rule changed.
 > **Amended:** 2026-12-07, new rules 11 and 12, after COM-100 and the PR #17 review. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md), sections 7 and 8.
 
 Every non-final state needs an exit that does not depend on a request arriving. One `recover(orderId)` code path settles orders. Three triggers wake it.
@@ -32,6 +33,50 @@ flowchart LR
 | 10 | Refunds have no `next_check_at` of their own. `recover(order)` retrieves the order's refunds, including `SUCCEEDED` ones, and applies `SUCCEEDED` → `FAILED` when the provider reports it. It retries the order's `PENDING` refunds with each refund's own idempotency key, using the same backoff. A refund still `PENDING` after 6 h raises an alert with a named owner. One queue (orders) and one code path cover payments and refunds. A transport failure (timeout, `5xx`, `429`) keeps the refund `PENDING`. Only a provider-reported refund failure makes it `FAILED`: final for that record, never retried, an immediate alert with a named owner, and counted by a failed-refunds gauge. The manual remedy (for example, a new refund by another method) is not specified yet. |
 | 11 | **Never charged.** If the retrieve shows `requires_payment_method` **with no** `last_payment_error` for an attempt that is not final, `recover` cancels the PaymentIntent at once, before or after `expiresAt`. When the cancel works: attempt `NOT_CHARGED`, order `CANCELLED (PAYMENT_NOT_COMPLETED)`, stock released. If the customer asked to cancel, the reason is `CUSTOMER_CANCELLED`. If the cancel fails because the payment succeeded, rule 12 applies. With no answer, keep the stock and retry (rule 8). With `last_payment_error`, it is a decline (ORD-I1-DEC-004 rule 5). The grace period for young attempts still applies (ORD-I1-DEC-004 rule 15). |
 | 12 | **Success.** However the success is learned (the confirm reply, a retrieve, or a cancel refused because the payment succeeded), check `cancel_requested_at` in the same guarded change. Not set: confirm the order. Set: attempt `SUCCEEDED`, order `CANCELLED (CUSTOMER_CANCELLED)`, stock released, Refund record created (ORD-I1-DEC-004 rule 16). An order that is already `CANCELLED` is refunded (rule 7). |
+
+## Why the job runs inside the monolith
+
+> Added 2026-12-07 (COM-101) after the product owner asked: "If our application fails and the job is inside it, the job never recovers the lost order or payment, right?" This section explains rule 2. It changes no rule.
+
+**The job does not need to survive the crash.** The work that it must do is not kept in memory. It is kept in the **database**, as `next_check_at` on each order. When the application starts again, the first job run finds every order that became due while it was down.
+
+**Worked example.**
+
+```text
+10:03:00  Payment attempt CREATED (committed), next_check_at = 10:03:30
+10:03:02  Stripe charges the card. The application crashes before it saves the reply.
+          ... application is down. Nothing happens.
+          The database row still says "check me at 10:03:30". ...
+10:20:00  The application starts again.
+10:20:30  First job run: it claims the order, because 10:03:30 <= now.
+          recover -> retrieve from Stripe -> succeeded -> CONFIRMED.
+```
+
+Nothing is lost. The order is only late. While the application is down:
+
+- No new checkout or payment can start, because the same application serves them.
+- Reserved stock stays reserved. This is safe (ORD-I1-DEC-004 rule 13).
+- Stripe and stripe-mock keep retrying webhooks. The job catches anything they miss (rule 4).
+
+**Options.**
+
+| | Inside the monolith (`@Scheduled`, chosen) | Separate worker process |
+| --- | --- | --- |
+| The application crashes | Due work waits in the database until restart | The worker keeps running, but no new orders arrive, so it only settles old ones sooner |
+| The worker crashes | Same as the application | Two processes to watch and restart instead of one |
+| Code | One `recover` path in one deployable | The worker needs the ordering, inventory and payment code, so it is the same jar again, or a copy |
+| Two copies running | Already safe: the lease with `FOR UPDATE SKIP LOCKED` lets several instances run the job (rule 2) | Same mechanism |
+| Operations in I1 | One process | Two processes, two configurations |
+
+**Why `@Scheduled` inside the monolith.** A separate worker does not remove the real risk, which is "nothing runs". The protection against that is **running two or more instances** of the application. The lease design already allows this, so no code changes. Running several instances belongs to I2 or I5, and the roadmap ([COM-102](https://shubhamjagtap.atlassian.net/browse/COM-102)) records it.
+
+**The remaining risk** is a very long outage. After 24 hours, Stripe can forget an idempotency key (rule 9). The 6-hour alert (rule 8) fires long before that.
+
+**Proof.** Fault scenarios F24, F25 and F27 in [`fault-testing.md`](../fault-testing.md) prove the restart and lease cases.
+
+**Reviewer questions.**
+- *Is a job inside the application a single point of failure?* No more than the application itself. Its state is in the database, and a restart resumes it. Two instances remove the single point, and the lease already supports them.
+- *Why not a separate scheduler service or library?* It adds a deployable or a dependency and gives no extra correctness. Correctness comes from guarded state changes (rule 3).
 
 ## Open points from the Stripe spike
 
