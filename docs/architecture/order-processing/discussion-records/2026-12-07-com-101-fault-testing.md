@@ -89,6 +89,8 @@ The fog patch "Seed data and local stack wiring" on the map now carries this. Un
 
 I4, I5 and I6 should be small, focused maps.
 
+**Product owner's answer (same day).** The main goal of I3 is to learn Kafka, producers, consumers and event-driven design. Manual capture adds payment complexity, not broker learning, so it becomes an optional **I3 extension**. ORD-I1-DEC-001 rule 10 is amended. With automatic capture, a cancel after confirmation is a refund, which I1 already has, so I3's money edge cases become much smaller.
+
 **Guardrail (in the guide, section 12):** each later map reuses the I1 decisions as they are. It reopens a rule only when a scenario turns "worse".
 
 ## 7. Changes to other records
