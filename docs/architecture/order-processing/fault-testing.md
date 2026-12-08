@@ -330,7 +330,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
   3. `reserved 0`; reservation `RELEASED`.
   4. No refund.
   5. Journal: 2 create calls (the second replayed), 1 PaymentIntent, 0 confirms, 1 cancel, 0 charges.
-  - The shopper must check out again. This is the cost of rule 11 in I1. E1 (retry after decline) does not change it.
+  - The shopper must check out again. This is the accepted cost of DEC-005 rule 11 in the I1 core (product owner, option A, 2026-12-08). Extension E1 changes it: before `expiresAt`, a never-charged attempt keeps the order open, and the shopper can Pay again (DEC-004 rule 5). The same applies to F07, F08 (b) and F24.
 
 #### F06-lost-confirm-reply
 
