@@ -16,6 +16,7 @@
 7. [Changes to other records](#7-changes-to-other-records)
 8. [Open points](#8-open-points)
 9. [PR #18 review: the webhook race](#9-pr-18-review-the-webhook-race)
+10. [Product idea: two cancellation modes](#10-product-idea-two-cancellation-modes)
 
 ## 1. Decisions
 
@@ -269,4 +270,33 @@ The last line matters. The test checks that the drop rule **was applied**. If so
 3. The product owner asked what "reply" means, when the webhook is sent, and whether dropping webhooks weakens the tests. Sections 9.2 and 9.5 hold the answers.
 4. The first idea, "turn webhooks off", became "control the triggers" (guide section 8.1). Both real orders of F20 are tested, and webhook paths keep their own scenarios.
 5. F17 is the one exception: it tests a webhook rule (DEC-005 rule 7), so it **holds** the webhook with a delay until after the database edit. It does not drop it.
+
+## 10. Product idea: two cancellation modes
+
+> **Date:** 2026-12-08
+> **Status:** Product idea and reasoning only. **Not a requirement.** The I3 map decides it.
+
+**Product owner.** "In a real e-commerce platform we do have an option for cancellation. In quick commerce sites, at least in India, once you place an order, you can't cancel it. On normal e-commerce sites like Amazon or Flipkart, you can cancel, because the order goes to shipping and has delivery mechanics behind it. We should add this as a cancellation feature, but not override what we already built, with some kind of feature flag to switch between two modes, because this can be a generic platform for quick commerce and normal commerce."
+
+```text
+                    Order CONFIRMED (paid)
+                            │
+         ┌──────────────────┴──────────────────┐
+         ▼                                     ▼
+ Quick-commerce mode                    Standard-commerce mode
+ Packing starts in minutes,             Hours or days pass before shipping,
+ so there is nothing to stop.           so there is time to stop the order.
+         │                                     │
+ Cancel → 409 (no cancel)               Cancel allowed until SHIPPED
+ = I1 behaviour today                   → refund (automatic capture)
+                                        After shipping → return flow
+```
+
+| Point | Note |
+| --- | --- |
+| I1 | I1 is the quick-commerce mode: a cancel after `CONFIRMED` gets `409` (ORD-I1-DEC-004 rule 16). |
+| I3 | I3 can add the standard-commerce mode with Shipping, because "until shipped" needs a shipment state. |
+| Money | With automatic capture (ORD-I1-DEC-001 rule 10, amended), a cancel after confirmation is a refund, which I1 already has. |
+| Switch | A configuration switch selects the mode. The new mode is added beside the old one; it does not replace it. |
+| Scope | Optional for the I3 map. The I3 goal stays Kafka, producers, consumers and event-driven design. |
 
