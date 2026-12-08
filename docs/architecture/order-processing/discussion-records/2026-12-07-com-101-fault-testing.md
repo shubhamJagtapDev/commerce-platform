@@ -17,6 +17,7 @@
 8. [Open points](#8-open-points)
 9. [PR #18 review: the webhook race](#9-pr-18-review-the-webhook-race)
 10. [Product idea: two cancellation modes](#10-product-idea-two-cancellation-modes)
+11. [F05 and F24: never-charged attempts and E1](#11-f05-and-f24-never-charged-attempts-and-e1)
 
 ## 1. Decisions
 
@@ -299,4 +300,83 @@ The last line matters. The test checks that the drop rule **was applied**. If so
 | Money | With automatic capture (ORD-I1-DEC-001 rule 10, amended), a cancel after confirmation is a refund, which I1 already has. |
 | Switch | A configuration switch selects the mode. The new mode is added beside the old one; it does not replace it. |
 | Scope | Optional for the I3 map. The I3 goal stays Kafka, producers, consumers and event-driven design. |
+
+## 11. F05 and F24: never-charged attempts and E1
+
+> **Date:** 2026-12-08
+> **Source:** a side agent's note on PR #18: "A lost first Stripe reply cancels the order. The shopper did nothing wrong, but loses the order and must start again. We never discussed it."
+> **Decision:** option A. ORD-I1-DEC-004 rule 5 amended (E1 scope); guide F05 note corrected.
+
+### 11.1 The case
+
+Paying takes two calls: **create** (sets up the PaymentIntent, moves no money) and **confirm** (charges the card). A **never-charged** attempt is any attempt where the card was never charged:
+
+```text
+ ① CREATE PaymentIntent          ② CONFIRM (charge the card)
+ ─────────────────────           ───────────────────────────
+ never sent (F24)          ─┐
+ reply lost (F05)           ├──► no charge ever happened ──► NOT_CHARGED
+                            │
+ created OK, but confirm  ──┘    confirm got 500 / 429 and Stripe did not act (F07, F08 b)
+ never reached Stripe
+```
+
+DEC-005 rule 11 (COM-100) cancels such a PaymentIntent at the first clear answer. In the I1 core this also cancels the order (`PAYMENT_NOT_COMPLETED`). The shopper must check out again, and the last unit can be sold to someone else in between.
+
+### 11.2 Is the side agent's note right?
+
+| Claim | Verdict |
+| --- | --- |
+| F05 and F24 end with the order cancelled and no charge | Correct |
+| The result comes from an earlier rule | Correct: DEC-005 rule 11 |
+| The shopper loses the order | Correct, and the last unit can be lost too |
+| "We never discussed it" | Half right: rule 11 was discussed in COM-100, its effect on F05 and F24 was not. The agent flagged it only after writing the guide. |
+
+The guide also said "E1 does not change it". That was wrong: E1 is exactly the feature that can change it.
+
+**Why recovery must not finish the payment itself:** it would charge at a time the shopper did not choose (the reason for DEC-005 rule 9), a real `ctoken_*` is single-use and expires, and no payment should start without the shopper clicking Pay.
+
+**How often:** rarely. `stripe-java` already retries a lost create with the same key inside the request, so F05 needs an outage longer than all SDK retries. F24 needs a crash in a window of milliseconds.
+
+### 11.3 The options
+
+```text
+                       Card DECLINED            Payment NOT_CHARGED (F05, F24, F07, F08 b)
+                       ─────────────            ──────────────────────────────────────────
+I1 core                order cancelled          order cancelled
+                       → check out again        → check out again
+
+E1 as first written    order stays open ✔       order cancelled ✖   ◄── the gap
+                       → Pay again
+
+E1 after option A      order stays open ✔       order stays open ✔
+                       → Pay again              → Pay again
+```
+
+| | I1 core | When E1 is built |
+| --- | --- | --- |
+| **Option A (chosen)** | Order cancelled; shopper checks out again | E1 covers declined **and** never-charged attempts |
+| Option B | Order stays open now: part of E1 moves into the core, for never-charged only | E1 adds only the decline case |
+
+In both options the old PaymentIntent is still cancelled (rule 11), a new Pay makes a new attempt with a new PaymentIntent, and after `expiresAt` the order is cancelled.
+
+**Why A.** The case is rare and nobody is charged wrongly. E1 already needs the hard parts (several attempts per order, one live attempt at a time), so building them once, in E1, is cheaper than twice.
+
+### 11.4 Product view: is "Pay again on the same order" better for customers?
+
+The product owner asked this. Answer: yes, clearly. Large shops (Amazon, Flipkart) show "Payment failed — retry payment" on the same order.
+
+| | I1 core | With E1 |
+| --- | --- | --- |
+| What the shopper sees | "Payment did not go through" and an ended order | "Payment did not go through — Pay again" |
+| Work for the shopper | Rebuild the cart and check out again | One click, or another card |
+| Last unit in stock | Can be lost | Held until `expiresAt` |
+| Price | Re-priced at the new checkout | The agreed price |
+
+For a decline the gain is larger still: the natural next step is "try another card", not "start over".
+
+**E1 design points (not decided):**
+1. **A limit of attempts per order**, for example 3. Checkout pages are used to test stolen card numbers; without a limit, one order allows unlimited tries.
+2. **The 10-minute hold still ends the order.** Retries happen only before `expiresAt`.
+3. The shopper's message for each case (declined, not completed).
 

@@ -41,4 +41,4 @@
 
 ## Build slices (Jira tickets after the spec is complete)
 
-S0 Stripe spike (done 2026-12-04) · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 stripe-mock v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after decline · E2 OTP / 3-D Secure.
+S0 Stripe spike (done 2026-12-04) · S1 skeleton, modules, boundary tests, dev seeds · S2 checkout, reserve, idempotency · S3 stripe-mock v1 · S4 payment attempt, gateway, adapter · S5 recovery job · S6 webhook doorbell · S7 cancel and refunds · S8 in-app notifications · S9 observability minimum · S10 Postman and fault flows · S11 prototype UI · S12 fault-testing guide and scorecard v1 · S13 Stripe contract smoke · E1 retry after a decline or a never-charged attempt · E2 OTP / 3-D Secure.
