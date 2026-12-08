@@ -15,6 +15,7 @@
 6. [Later iterations: how big are they?](#6-later-iterations-how-big-are-they)
 7. [Changes to other records](#7-changes-to-other-records)
 8. [Open points](#8-open-points)
+9. [PR #18 review: the webhook race](#9-pr-18-review-the-webhook-race)
 
 ## 1. Decisions
 
@@ -104,6 +105,7 @@ I4, I5 and I6 should be small, focused maps.
 | [`security-seams.md`](../security-seams.md) | The fault points row includes the `/dev` arm endpoint and `Runtime.halt`. |
 | COM-102 | New line: list the new fault scenarios for each move, and record "run two instances". |
 | COM-91 map | Decision line; fog updates (see below). |
+| [`fault-testing.md`](../fault-testing.md) | 2026-12-08: section 8.1 "Trigger control"; F20 variants (a), (b), (c); drop rules (section 9). |
 
 ## 8. Open points
 
@@ -115,3 +117,156 @@ I4, I5 and I6 should be small, focused maps.
 | Isolated script and the `AGENTS.md` merge rule | Map fog "Seed data and local stack wiring" |
 | Fixes for F31 and F32 (known gaps) | DEC-005 open points; product owner |
 | Notification content for F30 | Map fog "Notifications for a cancelled or refunded order" |
+
+## 9. PR #18 review: the webhook race
+
+> **Date:** 2026-12-08
+> **Source:** [PR #18 review comment](https://github.com/shubhamJagtapDev/commerce-platform/pull/18#discussion_r4823277625) (automated reviewer, P2): "Hold success webhooks until cancellation is recorded."
+> **Result:** guide [section 8.1, "Trigger control"](../fault-testing.md#81-trigger-control-webhooks-and-the-job), F20 rewritten with three variants, and a drop rule in F06, F12, F17, F25, F26, F27 and F30. No decision record changed.
+
+### 9.1 What the reviewer said
+
+F20 (a) wants this story: the shopper cancels **while** the payment is unknown, the payment then succeeds, and we refund. The guide set it up only by **delaying the confirm reply**. The setup did not block the second channel, the webhook.
+
+### 9.2 Questions from the product owner, and answers
+
+**"Is this the same thing the side agent pointed out?"** No.
+
+| | Side agent's note | PR comment |
+| --- | --- | --- |
+| Kind | A product question: is the outcome good for the shopper? | A test-design bug: the test can give different results on different runs |
+| Scenarios | F05, F24 | F20, plus every refund scenario built on F20 (a) |
+| Question | "Should the shopper lose the order?" | "Can this test pass reliably?" |
+
+**"When we send confirm to stripe-mock, does the reply mean 'the card is charged'?"** Yes. The reply is the HTTP response to our confirm request. For a good card it says that the PaymentIntent is `succeeded`. The fault rule `delay after_processing` makes stripe-mock charge and save first, then hold back this reply. The card is charged, but we do not hear it in time.
+
+```text
+Order service ──POST /v1/payment_intents/pi_123/confirm──► stripe-mock
+Order service ◄──200 { "id": "pi_123", "status": "succeeded" }── stripe-mock
+                 ▲
+                 └── this is the "reply"
+```
+
+**"Once the card is charged and committed, is the webhook sent independently of the reply? When exactly is it triggered?"** Yes, independently. The webhook is a separate message on a separate channel.
+
+```text
+                  stripe-mock / Stripe
+                 ┌─────────────────────────────────────────┐
+ confirm ───────►│ 1. charge the card                      │
+                 │ 2. save: pi_123 = succeeded             │
+                 │    + save event "payment_intent.succeeded"
+                 │ 3a. send the REPLY to the caller ───────┼──► channel 1: HTTP response
+                 │ 3b. sender sends the EVENT ─────────────┼──► channel 2: POST to our webhook URL
+                 └─────────────────────────────────────────┘
+                      3a and 3b do not wait for each other
+```
+
+- **stripe-mock:** ORD-I1-DEC-007 decision 16. The event is saved in the same transaction as the state change, and a background sender delivers it after that commit. A delayed reply does not delay the event, so the webhook often arrives **before** the delayed reply.
+- **Real Stripe:** Stripe documents events as asynchronous and not ordered. It does not promise that the webhook comes after the API response.
+- **Our spike:** COM-98 did not measure this order. The design does not depend on it, because the doorbell always retrieves the current state (DEC-005 rule 5).
+
+**"In I1, if the order is confirmed, we do not cancel, right?"** Right. A cancel after `CONFIRMED` gets `409` (DEC-004 rule 16). This is why the race matters.
+
+### 9.3 The race, step by step
+
+```text
+ Test / shopper          Order service                 stripe-mock
+ ──────────────          ─────────────                 ───────────
+ Pay ──────────────────► confirm ────────────────────► charge card ✔, commit
+                         (waiting for the reply…)       │ reply DELAYED (fault rule)
+                                                        │
+                                                        └─► webhook "payment_intent.succeeded"
+                                                            sent right after the commit
+                                                            (DEC-007 decision 16), NOT delayed
+                         ◄───────────────────────────── webhook
+                         doorbell → recover at once
+                         (DEC-005 rule 6)
+                         retrieve → succeeded
+                         ► order CONFIRMED ✔
+ Cancel ───────────────► order is CONFIRMED
+                         ► 409 order-not-cancellable
+                           (DEC-004 rule 16)
+ ✖ Test expected 202 + refund
+```
+
+| Who wins the race | Result | Test |
+| --- | --- | --- |
+| The cancel arrives first | `202`, then the refund | Pass |
+| The webhook arrives first | `409`, no refund | Fail |
+
+A test that passes or fails by timing is **flaky**. F21, F22, F23, F31 (b) and F32 start from F20 (a), so they were flaky too.
+
+### 9.4 Validation: the comment is right, and the problem is wider
+
+Each rule that the reviewer named was checked: DEC-007 decision 16 (event after commit, independent of the reply), DEC-005 rule 6 (the webhook starts `recover` at once), and DEC-004 rule 16 (`409` after `CONFIRMED`). All three hold.
+
+The same race also affected scenarios that the comment did not name:
+
+| Scenario | What an early webhook breaks |
+| --- | --- |
+| F17, F30 | The test edits the database **after** the crash. The webhook can confirm the order first, so the edit lands on the wrong state. |
+| F26 | "Expected after the crash: order not `CONFIRMED`" can be false. |
+| F27 | The webhook can settle the order before the job claims it. The fault point is then never reached, and invariant 7 fails. |
+| F06, F12, F25 | The outcome is still correct, but the job is not what settles the order, so the test does not prove what it claims. |
+
+Scenarios that test webhooks on purpose (F13, F14, F15, F22, F28, F29) were already correct.
+
+### 9.5 Is dropping the webhook good for correctness?
+
+The product owner asked this directly. A test must not hide a real behaviour. Dropping is safe here, for two reasons.
+
+**Reason 1: one code path.** The webhook does not settle the order. It only rings the doorbell, and then the same `recover` runs that the job runs (DEC-005).
+
+```text
+ webhook ──► doorbell ──┐
+                        ├──► recover(order) ──► retrieve ──► guarded change
+ job ───────────────────┘
+          (same code, different trigger)
+```
+
+Dropping the webhook chooses **which trigger** starts `recover`. The logic under test does not change.
+
+**Reason 2: the webhook paths have their own scenarios.** F13, F14, F15, F22, F28 and F29 test them on purpose. No coverage is lost.
+
+**Improvement during the discussion: control, not "turn off".** The first proposal said "turn webhooks off". The better rule is to **control** them. The race the reviewer found is not only a test mistake. It is a **real** behaviour: in production, the webhook can confirm the order before the shopper's cancel arrives. So both orders are tested, each one forced:
+
+| Variant | Who goes first | How the test forces it | Expected |
+| --- | --- | --- | --- |
+| F20 (a) | The cancel | Drop the success webhook; run the job only after the cancel is saved | `202`, then `CANCELLED (CUSTOMER_CANCELLED)` and a refund |
+| F20 (b) | (no race) | `500` on confirm: no charge, so no success event | `CANCELLED (CUSTOMER_CANCELLED)`, no refund |
+| F20 (c), new | The webhook | Let the webhook through; wait until the order is `CONFIRMED`; then cancel | `409 order-not-cancellable`, no refund |
+
+**The job in JUnit.** The product owner agreed that tests run the job by an explicit step. The test profile turns off `@Scheduled`, and tests call `recoveryJob.runOnce()`. Nothing in the background can settle an order before the test is ready.
+
+### 9.6 F20 (a) after the fix
+
+```text
+SETUP   Rule 1: payment_intent.confirm           → delay after_processing, 1 time
+        Rule 2: webhook.payment_intent.succeeded → drop, 1 time        ◄── the new rule
+STEP 1  Check out 1 × SKU-1.                                   reserved 1
+STEP 2  Pay with pm_card_visa. stripe-mock charges, holds the reply (rule 1),
+        and does not send the success event (rule 2).
+        Our call times out → attempt UNKNOWN, order PAYMENT_UNKNOWN.
+        Nothing can confirm the order now: no reply, no webhook,
+        and the job does not run by itself.
+STEP 3  Shopper cancels. A live attempt exists → save cancel_requested_at → 202.
+STEP 4  Test runs the job once.
+        recover → retrieve pi_123 → succeeded → cancel_requested_at is set
+        → CANCELLED (CUSTOMER_CANCELLED), stock released,
+          Refund record created → refund call → SUCCEEDED.
+EXPECTED
+  Order CANCELLED (CUSTOMER_CANCELLED) · attempt SUCCEEDED · reserved 0
+  1 refund, SUCCEEDED · journal: 1 charge, 1 refund;
+  rule 1 applied; rule 2 applied (event dropped)               ◄── invariant 7
+```
+
+The last line matters. The test checks that the drop rule **was applied**. If someone later breaks the scenario label mechanism, the rule does not match, the webhook gets through, and the test fails clearly. It does not pass by luck.
+
+### 9.7 How the decision was reached
+
+1. The reviewer found the F20 race.
+2. The agent checked the three rules involved and confirmed it. The agent then searched every scenario for the same pattern: a delayed reply or a crash, with no control of the success webhook. This found F06, F12, F17, F25, F26, F27 and F30.
+3. The product owner asked what "reply" means, when the webhook is sent, and whether dropping webhooks weakens the tests. Sections 9.2 and 9.5 hold the answers.
+4. The first idea, "turn webhooks off", became "control the triggers" (guide section 8.1). Both real orders of F20 are tested, and webhook paths keep their own scenarios.
+5. F17 is the one exception: it tests a webhook rule (DEC-005 rule 7), so it **holds** the webhook with a delay until after the database edit. It does not drop it.
+

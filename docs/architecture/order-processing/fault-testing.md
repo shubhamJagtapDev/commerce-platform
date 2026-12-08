@@ -90,7 +90,7 @@ Fault tests use fixed test values for the provider timeout, the SDK retries and 
 
 | Layer | Runs | Does not run |
 | --- | --- | --- |
-| **JUnit + Testcontainers** (PostgreSQL and the stripe-mock image) | **Every** scenario. This is the merge gate. It uses an injected `Clock`, latches and fault points. | — |
+| **JUnit + Testcontainers** (PostgreSQL and the stripe-mock image) | **Every** scenario. This is the merge gate. It uses an injected `Clock`, latches and fault points. `@Scheduled` is off; tests run the job explicitly ([section 8.1](#81-trigger-control-webhooks-and-the-job)). | — |
 | **Postman** fault flows (S10) | Scenarios that a fault rule, a webhook request or a `/dev` action can cause over real HTTP: provider faults, webhook faults, expiry and cancel. | Races, crashes, scenarios that need hours on the clock, scenarios that need a direct database edit, internal pool settings, known gaps. |
 | **Prototype UI** demo (S11) | A demo set: F05, F06, F07, F10, F12, F20 and F25. F25 uses a real stop (`Runtime.halt`) and a restart. F12 shows the stock staying reserved after the 10 minutes; it does not wait 6 hours for the alert. | Everything else. |
 
@@ -216,7 +216,7 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 | F17-late-success-on-cancelled-order | A payment success appears for an order that is already cancelled. We refund it. | core | J | S7 | planned |
 | F18-payment-vs-sweep-race | The payment request and the expiry sweep reach the same order at the same moment, in both orders. Stock is never released under a live payment. | core | J | S5 | planned |
 | F19-payment-after-expiry | The shopper clicks Pay after the 10 minutes. We refuse and never call Stripe. | extended | J P | S4 | planned |
-| F20-cancel-during-live-payment | The shopper cancels while the payment is in flight. If the payment succeeds, we refund it. | extended | J P U | S7 | planned |
+| F20-cancel-during-live-payment | The shopper cancels while the payment is in flight. If the cancel arrives first and the payment succeeds, we refund it. If the success arrives first, the order is confirmed and the cancel is refused. | extended | J P U | S7 | planned |
 | F21-refund-transport-fault | The refund call times out or gets "too many requests". The refund stays pending and is retried with the same key. | extended | J P | S7 | planned |
 | F22-refund-succeeded-then-failed | Stripe reports a refund as succeeded, and minutes later as failed. We mark it failed and alert a person. | core | J P | S7 | planned |
 | F23-pending-refund-settles | A refund stays pending at Stripe for a while, then succeeds. The order stays due until then. | extended | J P | S7 | planned |
@@ -233,6 +233,33 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 ## 8. Scenarios in detail
 
 Each setup lists stripe-mock fault rules as `operation → action, times`. All rules use **this run's scenario label** ([section 6](#6-how-a-runs-scenario-label-reaches-stripe-mock)). "Run the job" means: advance the injected clock past `next_check_at`, then run the job once.
+
+### 8.1 Trigger control: webhooks and the job
+
+> Added 2026-12-08 after the [PR #18 review](https://github.com/shubhamJagtapDev/commerce-platform/pull/18#discussion_r4823277625). Full reasoning, diagrams and examples: [COM-101 discussion record, section 9](discussion-records/2026-12-07-com-101-fault-testing.md#9-pr-18-review-the-webhook-race).
+
+**The problem.** Two triggers can start `recover` for an order: the **job** and the **webhook** (DEC-005). stripe-mock sends a success webhook right after it commits the charge, even when a fault rule holds back the reply (DEC-007 decision 16). In real Stripe, too, the webhook and the reply are separate channels with no order between them. If a test does not control both triggers, the webhook can settle the order at a random moment. Then the test passes or fails by timing: it is **flaky**.
+
+```text
+ stripe-mock: charge ✔ → commit ─┬─► reply      (held back by the fault rule)
+                                 └─► webhook    (sent at once, NOT held back)
+                                        │
+                                        ▼
+                       our doorbell → recover → order CONFIRMED
+                       … before the test is ready
+```
+
+**The rules.**
+
+| # | Rule | Why it does not reduce correctness |
+| --- | --- | --- |
+| 1 | In JUnit, the test profile turns off `@Scheduled`. The job runs only through an explicit step, `recoveryJob.runOnce()`. | The job's code is the same. Only the moment it runs is chosen by the test. |
+| 2 | A scenario that is **not** about webhooks, and whose provider call succeeds, adds `webhook.payment_intent.succeeded → drop` to its setup. | The webhook only rings the doorbell. The same `recover` code runs from the job (DEC-005, one code path). Dropping the webhook only chooses the trigger, not the logic. |
+| 3 | Webhook paths are tested **on purpose** in their own scenarios: F13, F14, F15, F22, F28, F29, and F20 (c). | No path loses coverage. |
+| 4 | When both orders of two events are real (for example, "cancel first" and "webhook first"), test **each order** as its own variant, forced by the test. | The race is a real behaviour, not only a test problem. Each outcome is fixed and expected. |
+| 5 | The journal check (invariant 7) also covers drop rules: the test checks that the drop **was applied**. | If the scenario label stops matching, the webhook gets through and the test fails clearly instead of passing by luck. |
+
+Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and every scenario that starts from F20 (a) (F21, F22, F23, F31 (b), F32). Their setups name it.
 
 ### Stock and checkout
 
@@ -308,7 +335,7 @@ Each setup lists stripe-mock fault rules as `operation → action, times`. All r
 #### F06-lost-confirm-reply
 
 - **Why:** The most important money case. Stripe charged the card; we do not know it. We must never confirm again (DEC-005 rule 9) and must not lose the order.
-- **Setup:** `payment_intent.confirm → delay after_processing`, longer than the total test call time, 1 time.
+- **Setup:** `payment_intent.confirm → delay after_processing`, longer than the total test call time, 1 time. `webhook.payment_intent.succeeded → drop`, 1 time ([trigger control](#81-trigger-control-webhooks-and-the-job)), so that the job, not the webhook, settles the order.
 - **Steps:** Check out. Pay with `pm_card_visa`. The call times out. The reply to the shopper is `202`, and the order is `PAYMENT_UNKNOWN`. Run the job.
 - **Expected:**
   1. Order `CONFIRMED`.
@@ -365,7 +392,7 @@ Each setup lists stripe-mock fault rules as `operation → action, times`. All r
 #### F12-provider-down-for-hours
 
 - **Why:** The 10-minute limit does not force an answer. Stock stays reserved while a payment is unknown (DEC-004 rule 13; COM-100 record, section 9). The stuck-work gauges and the 6-hour alert must work.
-- **Setup:** `payment_intent.confirm → delay after_processing`, 1 time. `payment_intent.retrieve → error 500`, 20 times.
+- **Setup:** `payment_intent.confirm → delay after_processing`, 1 time. `payment_intent.retrieve → error 500`, 20 times. `webhook.payment_intent.succeeded → drop`, 1 time ([trigger control](#81-trigger-control-webhooks-and-the-job)).
 - **Steps:** Check out the last unit of `SKU-1`. Pay. Order `PAYMENT_UNKNOWN`. Run the job at each backoff step (30 s, 1 m, 2 m, 5 m, 15 m, then hourly) up to 6 h. A second shopper tries to buy `SKU-1`. Then remove the retrieve rule and run the job.
 - **Expected:**
   - After `expiresAt`: order still `PAYMENT_UNKNOWN`; `reserved 1`; the second shopper gets `insufficient-stock`.
@@ -406,8 +433,8 @@ Each setup lists stripe-mock fault rules as `operation → action, times`. All r
 #### F17-late-success-on-cancelled-order
 
 - **Why:** DEC-005 rule 7: a success on a `CANCELLED` order must be refunded. No normal I1 path reaches this state, because a cancelled PaymentIntent cannot succeed. The rule is defence in depth against a bug or a manual edit, so the test makes that edit.
-- **Setup:** Arm `after-confirm-reply-before-save`. Pay with `pm_card_visa` (Stripe charges; our server "stops"). Then, by direct SQL, set the order to `CANCELLED (CUSTOMER_CANCELLED)` and release its stock, as a bug would.
-- **Steps:** Let the `payment_intent.succeeded` webhook arrive.
+- **Setup:** Arm `after-confirm-reply-before-save`. Add `webhook.payment_intent.succeeded → delay 5 s`, 1 time, so the event cannot arrive before the edit. Pay with `pm_card_visa` (Stripe charges; our server "stops"). Then, by direct SQL, set the order to `CANCELLED (CUSTOMER_CANCELLED)` and release its stock, as a bug would.
+- **Steps:** Wait for the delayed `payment_intent.succeeded` webhook. This scenario tests the webhook rule (DEC-005 rule 7), so the webhook is held, not dropped.
 - **Expected:**
   1. Order stays `CANCELLED`.
   2. Attempt `SUCCEEDED`.
@@ -433,20 +460,50 @@ Each setup lists stripe-mock fault rules as `operation → action, times`. All r
 
 #### F20-cancel-during-live-payment
 
-- **Why:** DEC-004 rule 16 and DEC-005 rule 12. The shopper asked first, so we honour the cancel even if the payment then succeeds.
-- **Setup, variant (a), payment succeeds:** `payment_intent.confirm → delay after_processing`, 1 time.
-- **Steps:** Pay. While the order is `PAYMENT_UNKNOWN`, cancel. Reply `202`; `cancel_requested_at` set. Run the job.
+- **Why:** DEC-004 rule 16 and DEC-005 rule 12. The shopper asked first, so we honour the cancel even if the payment then succeeds. A cancel after `CONFIRMED` gets `409` in I1. In production, the shopper's cancel and the success webhook can arrive in either order. Both orders are real, so each one is a variant that the test forces ([trigger control](#81-trigger-control-webhooks-and-the-job), rule 4).
+
+**Variant (a), the cancel arrives first: payment succeeds, so we refund.**
+
+```text
+SETUP   Rule 1: payment_intent.confirm           → delay after_processing, 1 time
+        Rule 2: webhook.payment_intent.succeeded → drop, 1 time
+STEP 1  Check out 1 × SKU-1.                       reserved 1
+STEP 2  Pay with pm_card_visa. stripe-mock charges and holds the reply (rule 1).
+        No success event is sent (rule 2). Our call times out:
+        attempt UNKNOWN, order PAYMENT_UNKNOWN.
+        Nothing can settle the order now: no reply, no webhook, no background job.
+STEP 3  Cancel. A live attempt exists: save cancel_requested_at, reply 202.
+STEP 4  Run the job. recover → retrieve → succeeded → cancel_requested_at is set
+        → CANCELLED (CUSTOMER_CANCELLED), release stock, create Refund → SUCCEEDED.
+```
+
 - **Expected (a):**
   1. Order `CANCELLED (CUSTOMER_CANCELLED)`.
   2. Attempt `SUCCEEDED`.
-  3. Stock released.
-  4. One Refund, `SUCCEEDED`.
-  5. Journal: 1 charge, 1 refund.
-- **Variant (b), never charged:** `payment_intent.confirm → error 500`, 1 time. Cancel during `PAYMENT_UNKNOWN`. Run the job. Expected: PaymentIntent cancelled, attempt `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)` (not `PAYMENT_NOT_COMPLETED`), no refund.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. One Refund for the full amount, `SUCCEEDED`.
+  5. Journal: 1 create, 1 confirm, 1 charge, 1 refund; rule 1 and rule 2 applied.
+
+**Variant (b), never charged.** `payment_intent.confirm → error 500`, 1 time. No charge happens, so no success event exists. Cancel during `PAYMENT_UNKNOWN` (`202`). Run the job.
+- **Expected (b):** PaymentIntent cancelled, attempt `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)` (not `PAYMENT_NOT_COMPLETED`), stock released, no refund, 0 charges.
+
+**Variant (c), the webhook arrives first: the order is confirmed, so the cancel is refused.**
+
+```text
+SETUP   Rule 1: payment_intent.confirm → delay after_processing, 1 time
+        (no webhook rule: the success event is sent at once)
+STEP 1  Check out. Pay with pm_card_visa. stripe-mock charges and holds the reply.
+STEP 2  The success webhook arrives → doorbell → recover → order CONFIRMED.
+        The test waits until the order is CONFIRMED.
+STEP 3  Cancel → 409 order-not-cancellable.
+```
+
+- **Expected (c):** Order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, no refund, one notification. Journal: 1 charge; the webhook delivered once.
+- **Layers:** (a) and (b) run in JUnit and Postman. (c) runs in JUnit. The UI demo shows (a).
 
 ### Refunds
 
-All refund scenarios start from F20 variant (a), because it is the normal I1 path that creates a refund.
+All refund scenarios start from F20 variant (a), because it is the normal I1 path that creates a refund. They keep its drop rule for `webhook.payment_intent.succeeded`. Refund webhooks (`refund.*`) are not dropped unless a scenario says so.
 
 #### F21-refund-transport-fault
 
@@ -491,7 +548,7 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 #### F25-crash-after-confirm-reply
 
 - **Why:** Stripe charged; the process that knew it is gone (charting record F1, "server crashes right after the Stripe call").
-- **Setup:** Arm `after-confirm-reply-before-save`.
+- **Setup:** Arm `after-confirm-reply-before-save`. `webhook.payment_intent.succeeded → drop`, 1 time ([trigger control](#81-trigger-control-webhooks-and-the-job)), so that the job proves the restart path.
 - **Steps:** Pay with `pm_card_visa`. `InjectedCrash`. Run the job.
 - **Expected:** Order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, 1 charge, one notification.
 - **UI demo:** The point calls `Runtime.halt`. Restart the service. The order confirms at the first job run after the restart.
@@ -499,7 +556,7 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 #### F26-crash-in-confirm-transaction
 
 - **Why:** In I1, the order confirmation and the in-app notification are written in one transaction (DEC-001 rule 9). A crash must leave both or neither. In I2 and I3, they move to different services, and this scenario becomes a trigger scenario.
-- **Setup:** Arm `confirm-transaction-before-commit`.
+- **Setup:** Arm `confirm-transaction-before-commit`. `webhook.payment_intent.succeeded → drop`, 1 time ([trigger control](#81-trigger-control-webhooks-and-the-job)), so that the state "after the crash" can be checked before anything settles the order.
 - **Steps:** Pay with `pm_card_visa`. `InjectedCrash`. Check the state. Run the job.
 - **Expected after the crash:** order not `CONFIRMED`, attempt not `SUCCEEDED`, no allocation, no notification.
 - **Expected after the job:** order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, exactly one notification. 1 charge.
@@ -507,14 +564,14 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 #### F27-worker-dies-holding-lease
 
 - **Why:** DEC-005 rule 3. A lease is better than an "in progress" flag, because it heals by itself.
-- **Setup:** An order that is due (use F06's setup). Arm `recover-after-claim`.
+- **Setup:** An order that is due (use F06's setup, including its drop rule, so that the webhook cannot settle the order before the job claims it). Arm `recover-after-claim`.
 - **Steps:** Run the job: it claims the order and stops. Run the job again before the lease ends. Advance the clock past the lease. Run the job.
 - **Expected:** The second run does not pick the order. The third run settles it: order `CONFIRMED`, 1 charge.
 
 #### F28-job-and-webhook-recover-together
 
 - **Why:** The webhook fast path and the job can reach the same order together (DEC-005 rule 6).
-- **Setup:** F06's setup. A latch holds the job inside `recover` while the webhook arrives.
+- **Setup:** F06's setup **without** its drop rule: this scenario needs the webhook. A latch holds the job inside `recover` while the webhook arrives.
 - **Variant (a):** The fast path tries to claim the order. The lease blocks it. Expected: one `recover` runs; the other skips.
 - **Variant (b):** Both run `recover` (the test bypasses the lease). Expected: the guarded change applies once. One confirm, one allocation, one notification. Journal: no second confirm.
 
@@ -528,7 +585,7 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 #### F30-paid-but-no-stock
 
 - **Why:** DEC-004 rule 18. Only a bug or a manual edit can cause it, so the test makes the edit.
-- **Setup:** Arm `after-confirm-reply-before-save`. Pay with `pm_card_visa`. Then, by direct SQL, mark the order's reservation `RELEASED` and sell the unit to another order, so the stock is gone.
+- **Setup:** Arm `after-confirm-reply-before-save`. `webhook.payment_intent.succeeded → drop`, 1 time ([trigger control](#81-trigger-control-webhooks-and-the-job)), so that the webhook cannot settle the order before the edit. Pay with `pm_card_visa`. Then, by direct SQL, mark the order's reservation `RELEASED` and sell the unit to another order, so the stock is gone.
 - **Steps:** Run the job.
 - **Expected:**
   1. Order `CANCELLED (STOCK_UNAVAILABLE)`.
