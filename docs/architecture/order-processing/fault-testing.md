@@ -229,6 +229,7 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 | F30-paid-but-no-stock | A payment succeeds, but the order's stock is gone because of a bug or a manual edit. We cancel, refund and notify. | core | J | S7 | planned |
 | F31-saved-500-on-create | Stripe saves an internal error for our create key, so every retry gets the same error. The attempt never resolves. | core | J | S5, S7 | known gap |
 | F32-lost-refund-failed-webhook | A refund fails at Stripe after it succeeded, and that event is lost. Nobody notices. | core | J | S7 | known gap |
+| F33-concurrent-duplicate-pay | The shopper clicks Pay twice on one order: with two keys at the same moment, or with the same key while the first payment is still at Stripe. One attempt, one charge, and a replay never calls Stripe. | core | J | S4 | planned |
 
 ## 8. Scenarios in detail
 
@@ -501,6 +502,25 @@ STEP 3  Cancel → 409 order-not-cancellable.
 - **Expected (c):** Order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, no refund, one notification. Journal: 1 charge; the webhook delivered once.
 - **Layers:** (a) and (b) run in JUnit and Postman. (c) runs in JUnit. The UI demo shows (a).
 
+#### F33-concurrent-duplicate-pay
+
+- **Why:** A double-click, a second tab or a browser retry can send Pay twice for one order. M1 allows one charge per order. In the I1 core, the order row lock in T2 allows one attempt per order (C8), and a replay of the same Pay key never calls the provider (C8a). This proves both under a real race.
+- **Setup:** `SKU-1`: `on_hand 5`. Check out 1 × `SKU-1`. The order is `AWAITING_PAYMENT` with no attempt.
+- **Variant (a), two keys at the same moment:** Send Pay with key `k1` and Pay with key `k2`, both with `pm_card_visa`, released by one latch.
+- **Expected (a):**
+  1. Order `CONFIRMED`.
+  2. One attempt, `SUCCEEDED`, with the key of the winning request.
+  3. `on_hand 4`, `reserved 0`; reservation `ALLOCATED`.
+  4. No refund.
+  5. Journal: 1 create, 1 confirm, 1 charge.
+  - The winner gets `201 CONFIRMED`. The other request gets `409` and makes no provider call.
+- **Variant (b), the same key while the first request is at Stripe:** Rule: `payment_intent.confirm → delay before_processing`, shorter than the test provider timeout, 1 time. Send Pay with key `k1`. Wait until the attempt has its PaymentIntent ID (T3 committed), so request 1 is inside the confirm call. Send Pay again with key `k1`.
+- **Expected (b):**
+  - Request 2 gets `409 idempotency-key-in-progress` and makes no provider call.
+  - Request 1 ends `201 CONFIRMED`. The five facts are the same as in (a); the journal also shows the delay rule applied.
+- **Variant (c), the same key after success:** After variant (a) or a normal Pay ends `CONFIRMED`, send Pay again with the same key.
+- **Expected (c):** `201 CONFIRMED` from the current order state (C9). The journal shows no new calls.
+
 ### Refunds
 
 All refund scenarios start from F20 variant (a), because it is the normal I1 path that creates a refund. They keep its drop rule for `webhook.payment_intent.succeeded`. Refund webhooks (`refund.*`) are not dropped unless a scenario says so.
@@ -622,7 +642,7 @@ Build F00 first. Then each slice is done when its scenarios pass. A scenario tha
 | --- | --- |
 | S2 checkout, reserve, idempotency | F01, F02, F03 |
 | S3 stripe-mock v1 | (stripe-mock's own tests; no order-service scenario) |
-| S4 payment attempt, gateway, adapter | F00 (without the notification check), F10, F19 |
+| S4 payment attempt, gateway, adapter | F00 (without the notification check), F10, F19, F33 |
 | S5 recovery job | F04, F05, F06, F07, F08, F09, F11, F12, F18, F24, F25, F27, F31 (a) |
 | S6 webhook doorbell | F13, F14, F15, F16, F28, F29 |
 | S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32 |
@@ -648,7 +668,7 @@ One extra test, the **catalog check**, runs with the order service's tests. It r
 ```text
 FAILED: catalog check
   In the catalog but no test:  F14-missing-webhook, F27-worker-dies-holding-lease
-  Test with unknown ID:        F33-typo-scenario
+  Test with unknown ID:        F99-typo-scenario
 ```
 
 - A row with the status `planned` may have no test yet; the check lists it as a warning. From S12 on, the check fails for any `planned` row.
@@ -710,6 +730,7 @@ An example of how it reads after I2 (illustrative values only):
 | F30-paid-but-no-stock | | | | | | | |
 | F31-saved-500-on-create | | | | | | | |
 | F32-lost-refund-failed-webhook | | | | | | | |
+| F33-concurrent-duplicate-pay | | | | | | | |
 
 ## 12. Adding scenarios in a later iteration
 
