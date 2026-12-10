@@ -4,6 +4,7 @@
 > **Amended:** 2026-12-05 after COM-99: stripe-mock runs as a separate process (Testcontainers image in JUnit), not in-process; provider-fault rules use per-run scenario labels. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
 > **Amended:** 2026-12-07, fault-testing guide link and crash mechanics, after COM-101.
 > **Amended:** 2026-12-07, prototype UI, after COM-100. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md).
+> **Amended:** 2026-12-10, observability, errors and prototype UI, after the COM-103 grilling session. The product owner accepted the changes on 2026-12-10. See [`hld.md`, section 12](../hld.md#12-choices-this-design-makes).
 
 ## Testing
 
@@ -21,14 +22,14 @@
 
 ## Observability
 
-- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age, oldest unresolved `UNKNOWN` attempt age); a failed-refunds gauge (count of `FAILED` refunds not yet handled by a person); Hikari pool metrics.
+- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age, oldest unresolved `UNKNOWN` attempt age); a failed-refunds gauge (count of `FAILED` refunds not yet handled by a person); Hikari pool metrics; a counter of webhook events for an unknown order (C11); a counter of `503` replies and failed job runs, and a "Database unavailable" alert (C11b).
 - The first slice of I2 builds the platform (`grafana/otel-lgtm`: collector, Prometheus, Loki, Tempo, Grafana), dashboards and alert rules, and captures the I1 baseline before the split. There is no separate observability iteration.
 
 ## IDs and errors
 
 - Internal IDs are **UUIDv7**, generated in the application with `java-uuid-generator`, wrapped in strong ID records (`OrderId`, `PaymentAttemptId`, …).
 - Customer-facing order number: `ORD-YYMM-XXXXXX` (6 Crockford Base32 characters), unique constraint, one retry on collision.
-- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Initial types: `insufficient-stock`, `price-changed`, `payment-declined`, `reservation-expired`, `idempotency-key-in-progress`, `idempotency-key-reused-with-different-request`, `order-not-cancellable`.
+- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Initial types: `insufficient-stock`, `price-changed`, `payment-declined`, `reservation-expired`, `idempotency-key-in-progress` (checkout only), `idempotency-key-reused-with-different-request`, `order-not-cancellable`, `payment-already-attempted` (C8), `service-unavailable` (`503` with `Retry-After`, C11b). Validation errors such as the same SKU on two lines (C7) and a bad token format (C5) are `400`. COM-105 fixes the final list.
 
 ## Prototype UI
 
@@ -37,6 +38,8 @@
 - Developer data and actions use `/dev/...` endpoints of the order service, active only in the `dev-ui` profile. The browser never calls stripe-mock; the order service does.
 - `POST /dev/orders/{id}/expiry` replaces the global "short TTL" for demos.
 - At 0:00 the page shows "Time is up" and disables **Pay**.
+- While a cancel waits for the money, the shopper sees "Cancelling…" (C10b).
+- The UI keeps the checkout key and the Pay key in `localStorage` (C12, C12b).
 - Plain HTML and vanilla JavaScript with no build tool, served by the monolith under a `dev-ui` profile. A prototype click-through comes first.
 
 ## Build slices (Jira tickets after the spec is complete)
