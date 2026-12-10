@@ -513,10 +513,10 @@ STEP 3  Cancel → 409 order-not-cancellable.
   3. `on_hand 4`, `reserved 0`; reservation `ALLOCATED`.
   4. No refund.
   5. Journal: 1 create, 1 confirm, 1 charge.
-  - The winner gets `201 CONFIRMED`. The other request gets `409` and makes no provider call.
+  - The winner gets `201 CONFIRMED`. The other request gets `409 payment-already-attempted` and makes no provider call.
 - **Variant (b), the same key while the first request is at Stripe:** Rule: `payment_intent.confirm → delay before_processing`, shorter than the test provider timeout, 1 time. Send Pay with key `k1`. Wait until the attempt has its PaymentIntent ID (T3 committed), so request 1 is inside the confirm call. Send Pay again with key `k1`.
 - **Expected (b):**
-  - Request 2 gets `409 idempotency-key-in-progress` and makes no provider call.
+  - Request 2 gets `202` with the current order (attempt not final yet) and makes no provider call (C8a).
   - Request 1 ends `201 CONFIRMED`. The five facts are the same as in (a); the journal also shows the delay rule applied.
 - **Variant (c), the same key after success:** After variant (a) or a normal Pay ends `CONFIRMED`, send Pay again with the same key.
 - **Expected (c):** `201 CONFIRMED` from the current order state (C9). The journal shows no new calls.
