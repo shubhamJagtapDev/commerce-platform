@@ -96,10 +96,11 @@ sequenceDiagram
         O-->>S: 409 (reservation-expired or not payable), no provider call
     else checks pass
         O->>P: start attempt
-        P->>DB: insert attempt CREATED, next_check_at = now + grace, commit
+        P->>DB: insert attempt CREATED
+        O->>DB: next_check_at = now + grace, commit (one T2 transaction)
         P->>M: create PaymentIntent (amount, currency, metadata order_id, create key)
         M-->>P: pi_123, requires_payment_method
-        P->>DB: T3 save pi_123 on the attempt, commit
+        O->>DB: T3 lock order, save pi_123 on the attempt,<br/>read cancel_requested_at (not set), commit
         P->>M: confirm pi_123 with token (confirm key)
         M-->>P: succeeded
         O->>DB: T4 lock order, success rule
@@ -114,8 +115,9 @@ sequenceDiagram
 - No database lock is held during a provider call (S6). T4 takes the order lock again.
 - The charge amount is the order's saved total (M6).
 - In the I1 core an order has one attempt. A second Pay gets `409`, unless it replays the same key (EC13, C8). T2 locks the order, checks for an attempt and inserts it in one transaction, so two Pay requests at the same moment cannot both create one (F33).
-- **A Pay replay never calls the provider (C8a).** While the attempt is not final, the replay gets `202` with the current order. After the attempt is final, it gets the current order state (C9). The same key with a different body gets `422`. The UI then shows the order status, not "Payment failed".
-- The checks in T2, in order: token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`).
+- **A Pay replay never calls the provider (C8a).** It answers from the attempt and the order: `CREATED` or `UNKNOWN` gets `202` with the current order; `DECLINED` gets `402`, as the first reply did; `NOT_CHARGED` gets the cancelled order; `SUCCEEDED` gets `201` for `CONFIRMED`, else the cancelled order (C9). The same key with a different body gets `422`. The UI then shows the order status, not "Payment failed".
+- The checks in T2, in order: token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409 order-not-payable`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`). So a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`.
+- **Cancel before confirm (C14).** If T3 finds `cancel_requested_at` set, the request sends no confirm. It cancels the PaymentIntent and closes the attempt as `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)`. If that cancel fails, the attempt stays `CREATED`, the reply is `202`, and `recover` settles it after the grace period. See [section 8](#8-customer-cancel).
 - Only this request confirms (M15). The UI makes the Pay key once per order and keeps it (C12b).
 
 ## 3. Pay: decline
@@ -328,6 +330,7 @@ sequenceDiagram
 | Live attempt, never charged | `202` | `CANCELLED (CUSTOMER_CANCELLED)`, no refund | F20 (b) |
 | Live attempt, declined | `202` | `CANCELLED (CUSTOMER_CANCELLED)` (C2) | EC44 |
 | Live attempt, succeeded | `202` | `CANCELLED (CUSTOMER_CANCELLED)`, refund | F20 (a) |
+| Live attempt, cancel before the confirm was sent | `202` | T3 sends no confirm: `NOT_CHARGED`, `CANCELLED (CUSTOMER_CANCELLED)`, no refund (C14) | F20 (d) |
 | Success learned before the cancel | `409` | `CONFIRMED` | F20 (c) |
 | Cancel again while a request is open | `202`, same body | No change; the first `cancel_requested_at` stays | EC46 |
 | Cancel on a `CANCELLED` order | Current order (status from COM-105) | No change; the original reason stays | EC47 |

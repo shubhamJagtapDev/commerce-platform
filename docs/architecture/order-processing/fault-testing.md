@@ -216,7 +216,7 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 | F17-late-success-on-cancelled-order | A payment success appears for an order that is already cancelled. We refund it. | core | J | S7 | planned |
 | F18-payment-vs-sweep-race | The payment request and the expiry sweep reach the same order at the same moment, in both orders. Stock is never released under a live payment. | core | J | S5 | planned |
 | F19-payment-after-expiry | The shopper clicks Pay after the 10 minutes. We refuse and never call Stripe. | extended | J P | S4 | planned |
-| F20-cancel-during-live-payment | The shopper cancels while the payment is in flight. If the cancel arrives first and the payment succeeds, we refund it. If the success arrives first, the order is confirmed and the cancel is refused. | extended | J P U | S7 | planned |
+| F20-cancel-during-live-payment | The shopper cancels while the payment is in flight. If the cancel arrives first and the payment succeeds, we refund it. If the success arrives first, the order is confirmed and the cancel is refused. If the cancel arrives before the confirm is sent, no charge happens (C14). | extended | J P U | S7 | planned |
 | F21-refund-transport-fault | The refund call times out or gets "too many requests". The refund stays pending and is retried with the same key. | extended | J P | S7 | planned |
 | F22-refund-succeeded-then-failed | Stripe reports a refund as succeeded, and minutes later as failed. We mark it failed and alert a person. | core | J P | S7 | planned |
 | F23-pending-refund-settles | A refund stays pending at Stripe for a while, then succeeds. The order stays due until then. | extended | J P | S7 | planned |
@@ -500,7 +500,26 @@ STEP 3  Cancel → 409 order-not-cancellable.
 ```
 
 - **Expected (c):** Order `CONFIRMED`, attempt `SUCCEEDED`, stock allocated, no refund, one notification. Journal: 1 charge; the webhook delivered once.
-- **Layers:** (a) and (b) run in JUnit and Postman. (c) runs in JUnit. The UI demo shows (a).
+
+**Variant (d), the cancel arrives before the confirm is sent: no charge (C14).**
+
+```text
+SETUP   Rule 1: payment_intent.create → delay after_processing, 1 time
+        (shorter than the test provider timeout)
+STEP 1  Check out 1 × SKU-1. Pay with pm_card_visa. stripe-mock creates the
+        PaymentIntent and holds the reply (rule 1). The attempt is CREATED.
+STEP 2  Cancel. A live attempt exists: save cancel_requested_at, reply 202.
+STEP 3  The create reply arrives. T3 locks the order, saves the ID and sees
+        cancel_requested_at. No confirm. The request cancels the PaymentIntent.
+```
+
+- **Expected (d):**
+  1. Order `CANCELLED (CUSTOMER_CANCELLED)`.
+  2. Attempt `NOT_CHARGED`.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. No refund.
+  5. Journal: 1 create, 0 confirms, 1 cancel, 0 charges; rule 1 applied.
+- **Layers:** (a) and (b) run in JUnit and Postman. (c) and (d) run in JUnit. The UI demo shows (a).
 
 #### F33-concurrent-duplicate-pay
 
@@ -513,7 +532,7 @@ STEP 3  Cancel → 409 order-not-cancellable.
   3. `on_hand 4`, `reserved 0`; reservation `ALLOCATED`.
   4. No refund.
   5. Journal: 1 create, 1 confirm, 1 charge.
-  - The winner gets `201 CONFIRMED`. The other request gets `409 payment-already-attempted` and makes no provider call.
+  - The winner gets `201 CONFIRMED`. The other request gets `409` and makes no provider call. Its problem type depends on timing, and the test accepts either: `payment-already-attempted` if it takes the order lock while the order is still `AWAITING_PAYMENT`; `order-not-payable` if the winner has already moved the order on (C8).
 - **Variant (b), the same key while the first request is at Stripe:** Rule: `payment_intent.confirm → delay before_processing`, shorter than the test provider timeout, 1 time. Send Pay with key `k1`. Wait until the attempt has its PaymentIntent ID (T3 committed), so request 1 is inside the confirm call. Send Pay again with key `k1`.
 - **Expected (b):**
   - Request 2 gets `202` with the current order (attempt not final yet) and makes no provider call (C8a).

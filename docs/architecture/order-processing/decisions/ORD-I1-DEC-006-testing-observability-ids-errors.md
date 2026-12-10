@@ -22,14 +22,14 @@
 
 ## Observability
 
-- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age, oldest unresolved `UNKNOWN` attempt age); a failed-refunds gauge (count of `FAILED` refunds not yet handled by a person); Hikari pool metrics; a counter of webhook events for an unknown order (C11); a counter of `503` replies and failed job runs, and a "Database unavailable" alert (C11b).
+- I1 produces signals: Spring Boot structured JSON logs with `orderId`, `paymentAttemptId` and `checkoutKey` in MDC; Micrometer stage timers (reserve, provider call, confirm, recover) with p95/p99; outcome counters labelled by result only; two stuck-work gauges (oldest non-final order age; oldest live attempt age, which covers `UNKNOWN`, `CREATED` past grace and `DECLINED` with an open PaymentIntent); a failed-refunds gauge (count of `FAILED` refunds not yet handled by a person); Hikari pool metrics; a counter of webhook events for an unknown order (C11); a counter of `503` replies and failed job runs, and a "Database unavailable" alert (C11b); a gauge of the time since the last finished job run, and a "Recovery job stalled" alert.
 - The first slice of I2 builds the platform (`grafana/otel-lgtm`: collector, Prometheus, Loki, Tempo, Grafana), dashboards and alert rules, and captures the I1 baseline before the split. There is no separate observability iteration.
 
 ## IDs and errors
 
 - Internal IDs are **UUIDv7**, generated in the application with `java-uuid-generator`, wrapped in strong ID records (`OrderId`, `PaymentAttemptId`, …).
 - Customer-facing order number: `ORD-YYMM-XXXXXX` (6 Crockford Base32 characters), unique constraint, one retry on collision.
-- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Initial types: `insufficient-stock`, `price-changed`, `payment-declined`, `reservation-expired`, `idempotency-key-in-progress` (checkout only), `idempotency-key-reused-with-different-request`, `order-not-cancellable`, `payment-already-attempted` (C8), `service-unavailable` (`503` with `Retry-After`, C11b). Validation errors such as the same SKU on two lines (C7) and a bad token format (C5) are `400`. COM-105 fixes the final list.
+- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Initial types: `insufficient-stock`, `price-changed`, `payment-declined`, `reservation-expired`, `idempotency-key-in-progress` (checkout only), `idempotency-key-reused-with-different-request`, `order-not-cancellable`, `order-not-payable`, `payment-already-attempted` (C8), `service-unavailable` (`503` with `Retry-After`, C11b). Validation errors such as the same SKU on two lines (C7) and a bad token format (C5) are `400`. COM-105 fixes the final list.
 
 ## Prototype UI
 
