@@ -141,11 +141,12 @@ stateDiagram-v2
 | 6 | `AWAITING_PAYMENT` | `CANCELLED (RESERVATION_EXPIRED)` | `now >= expiresAt` | `recover` | No attempt | Release, `next_check_at = null` |
 | 7 | `AWAITING_PAYMENT` | `CANCELLED (CUSTOMER_CANCELLED)` | `POST /orders/{id}/cancellation` | Request | No live attempt | Release, `next_check_at = null`. Reply `200` |
 | 8 | `AWAITING_PAYMENT` or `PAYMENT_UNKNOWN` | (no state change) | `POST /orders/{id}/cancellation` | Request | Live attempt | `cancel_requested_at = now` if not set yet (a repeat keeps the first value, C10), `next_check_at = now` (grace still applies). Reply `202` |
-| 9 | `AWAITING_PAYMENT` or `PAYMENT_UNKNOWN` | `CANCELLED (CUSTOMER_CANCELLED)` | The attempt settles after a cancel request: declined (C2), never charged, or succeeded | `recover` | Cancel request set | Release; for a success, attempt `SUCCEEDED` and a Refund `PENDING` |
+| 9 | `AWAITING_PAYMENT` or `PAYMENT_UNKNOWN` | `CANCELLED (CUSTOMER_CANCELLED)` | The attempt settles after a cancel request: declined (C2), never charged, or succeeded. Or T3 finds the cancel request before the confirm, so no confirm is sent (C14) | `recover`, or the Pay request (C14) | Cancel request set | Release; for a success, attempt `SUCCEEDED` and a Refund `PENDING` |
 | 10 | `AWAITING_PAYMENT` or `PAYMENT_UNKNOWN` | `CANCELLED (STOCK_UNAVAILABLE)` | Success, but the reservation is not `ACTIVE` (bug or manual edit) | Request or `recover` | Success rule | Attempt `SUCCEEDED`, Refund `PENDING`, notification (content is map fog) |
 | 11 | `PAYMENT_UNKNOWN` | `PAYMENT_UNKNOWN` | Provider gives no answer | `recover` | — | `next_check_at` = next backoff step. Stock stays reserved, also after `expiresAt` |
 | 12 | `PAYMENT_UNKNOWN` | `CONFIRMED` | `recover` finds success | `recover` | As row 2 | As row 2 |
 | 13 | `PAYMENT_UNKNOWN` | `CANCELLED (PAYMENT_DECLINED / PAYMENT_NOT_COMPLETED)` | `recover` finds a decline or "not charged", and the cancel works | `recover` | No cancel request | As rows 4 and 5 |
+| 14 | `PAYMENT_UNKNOWN` | `PAYMENT_UNKNOWN` | `recover` finds a decline, but the PaymentIntent cancel fails | `recover` | — | Attempt `DECLINED` (PaymentIntent open), stock reserved, `next_check_at` = backoff. Exits through row 13 when the cancel works (C1) |
 | — | `CONFIRMED` | — | Final. A cancel gets `409 order-not-cancellable` | — | — | — |
 | — | `CANCELLED` | — | Final. Its refunds can still change. A late success adds a refund (DEC-005 rule 7). A cancel changes nothing and gets the current order with its original reason (C10) | — | — | — |
 
@@ -190,7 +191,7 @@ stateDiagram-v2
     CREATED --> SUCCEEDED: confirm succeeded / retrieve succeeded
     CREATED --> DECLINED: 402 / retrieve shows last_payment_error
     CREATED --> UNKNOWN: no usable reply / past grace, no answer
-    CREATED --> NOT_CHARGED: never confirmed, cancel worked
+    CREATED --> NOT_CHARGED: not charged (never confirmed, token rejected,<br/>or cancel requested before confirm), cancel worked
     UNKNOWN --> SUCCEEDED: retrieve succeeded / cancel refused, already succeeded
     UNKNOWN --> DECLINED: retrieve shows last_payment_error
     UNKNOWN --> NOT_CHARGED: no error, cancel worked
@@ -223,7 +224,7 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | Confirm `200`, `succeeded` | Charged | Success rule | `SUCCEEDED` |
 | Confirm `402 card_declined` | Declined | Cancel the PaymentIntent | `DECLINED` |
-| Confirm other `4xx` (for example, a rejected token) | Nothing happened | Cancel the PaymentIntent (C5) | `NOT_CHARGED` |
+| Confirm other `4xx` (for example, a rejected token) | Nothing happened | The request cancels the PaymentIntent (C5). If that cancel fails, the attempt stays `CREATED` and `recover` cancels after the grace period | `NOT_CHARGED` |
 | Create or confirm: timeout, `5xx`, `429` after SDK retries | Unknown | Mark unknown; `recover` later | `UNKNOWN` |
 | Retrieve `succeeded` | Charged | Success rule | `SUCCEEDED` |
 | Retrieve `requires_payment_method` with `last_payment_error` | Declined | Cancel the PaymentIntent | `DECLINED` |
@@ -291,6 +292,7 @@ Every order is in one of these rows. Any other combination is a bug. A shared te
 | `AWAITING_PAYMENT` | — | `CREATED` | none yet or open | `ACTIVE` | none | end of grace, or now after a cancel request |
 | `AWAITING_PAYMENT` | — | `DECLINED` | open (F11) | `ACTIVE` | none | backoff |
 | `PAYMENT_UNKNOWN` | — | `UNKNOWN` | unknown | `ACTIVE` | none | backoff |
+| `PAYMENT_UNKNOWN` | — | `DECLINED` | open (the cancel failed after a lost reply) | `ACTIVE` | none | backoff |
 | `CONFIRMED` | — | `SUCCEEDED` | — | `ALLOCATED` | none | `null` |
 | `CANCELLED` | `PAYMENT_DECLINED` | `DECLINED` | closed | `RELEASED` | none | `null` |
 | `CANCELLED` | `PAYMENT_NOT_COMPLETED` | `NOT_CHARGED` | closed | `RELEASED` | none | `null` |
@@ -300,7 +302,8 @@ Every order is in one of these rows. Any other combination is a bug. A shared te
 | `CANCELLED` | `STOCK_UNAVAILABLE` | `SUCCEEDED` | — | not `ACTIVE` (bug) | one | backoff while `PENDING`, else `null` |
 | `CANCELLED` | any (late success after a bug, F17) | `SUCCEEDED` | — | `RELEASED` | one | backoff while `PENDING`, else `null` |
 
-- `cancel_requested_at` can be set only in the first four rows, and in the `CUSTOMER_CANCELLED` rows.
+- `cancel_requested_at` can be set only in rows 2 to 5 (an order with a live attempt), and in the `CUSTOMER_CANCELLED` rows. Row 1 never has it, because a cancel with no live attempt acts at once.
+- A final order shows `null` only after `recover` has run. A webhook can make a settled order due again (DEC-005 rule 7); `next_check_at` is then `now` until the next `recover` resets it (O4). The helper runs after `recover`.
 - A claimed order has `next_check_at` = now + lease, in place of the value shown.
 
 ## 9. Shopper words

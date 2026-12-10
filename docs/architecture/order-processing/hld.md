@@ -75,7 +75,7 @@ These facts are always true. Every one has an owner that enforces it and evidenc
 | M2 | A payment attempt is committed as `CREATED` before any provider call | `payment`: own short transaction before the call | F24 |
 | M3 | Confirm is sent once per attempt. A lost confirm reply is settled only by retrieve | `payment` + `recover` | F06 |
 | M4 | A lost create reply is settled by a create replay with the same idempotency key. A replay moves no money | `recover` | F05 |
-| M5 | A payment request after `expiresAt` gets `409` and never reaches the provider | `ordering`: clock read after the order lock | F18 (b), F19 |
+| M5 | A new payment request (a new Pay key) after `expiresAt` gets `409` and never reaches the provider. A same-key replay answers from the current state (C8a) | `ordering`: clock read after the order lock | F18 (b), F19 |
 | M6 | The customer is never charged a total they did not see | `ordering`: re-price at checkout; the attempt charges the order's saved total | S2 checkout test (`price-changed`) |
 | M7 | For a declined or never-charged attempt, the PaymentIntent is cancelled at the provider before the stock is released | `recover` and the payment use case | F07, F10, F11 |
 | M8 | "No money was taken" is shown only after the provider accepted our cancel | `ordering`: `NOT_CHARGED` is set only after the cancel works | F07 |
@@ -94,7 +94,7 @@ These facts are always true. Every one has an owner that enforces it and evidenc
 | O1 | One checkout idempotency key gives at most one order | `ordering`: idempotency record (shape is map fog) | F02 |
 | O2 | The same key with a different request is refused | `ordering`: request fingerprint | F03 |
 | O3 | Every non-settled order has a `next_check_at`. No non-final state waits for a request | `ordering`: every state change sets it | F04, F14, F27 |
-| O4 | A settled order has `next_check_at = null`. Settled means `CONFIRMED` or `CANCELLED`, and no `PENDING` refund | `ordering` | Global invariant 4 |
+| O4 | A settled order has `next_check_at = null`, except after a webhook made it due again (DEC-005 rule 7), until the next `recover` run resets it. Settled means `CONFIRMED` or `CANCELLED`, and no `PENDING` refund | `ordering` | Global invariant 4 (checked after `recover` has run) |
 | O5 | `CONFIRMED` and `CANCELLED` are final order states. Only refund records change after that | Guarded changes | State tests |
 | O6 | A `CONFIRMED` order has exactly one "order confirmed" notification, written in its confirm transaction | `ordering` + `notification`: one transaction | F26; global invariant 6 |
 | O7 | A cancel after `CONFIRMED` gets `409` in I1 | `ordering` | F20 (c) |
@@ -251,7 +251,16 @@ flowchart LR
 ```
 
 - Each module reads and writes only its own tables. Other modules call its API.
-- All tables are in one database, so one transaction can cover several modules. I1 uses this in three places: checkout (order + reservation), confirm (order + allocation + attempt + notification), and the order lock that reads attempts. Each one is a planned I2 trigger scenario.
+- All tables are in one database, so one transaction can cover several modules. I1 uses this in these places, and each one is a planned I2 trigger scenario:
+
+| Transaction | Modules in one commit |
+| --- | --- |
+| T1 checkout | `ordering` (order, lines, idempotency) + `inventory` (reservations) |
+| T2 start payment | `ordering` (order lock, `next_check_at`) + `payment` (attempt insert) |
+| T3 save ID | `ordering` (order lock, `cancel_requested_at` read, C14) + `payment` (PaymentIntent ID) |
+| T4 apply result and every `recover` apply | `ordering` (order) + `inventory` (allocate or release) + `payment` (attempt, refund) + `notification` |
+| Customer cancel | `ordering` (order) + `inventory` (release), reading `payment` (live attempt) |
+| Webhook doorbell | `payment` (event insert) + `ordering` (`next_check_at`) |
 - Whether a foreign key crosses a module boundary is a schema choice (COM-104).
 
 ## 6. Transactions and provider calls
@@ -267,8 +276,8 @@ flowchart LR
         A2["lock order, read clock<br/>check status, expiry, no attempt<br/>insert attempt CREATED"]
     end
     C1["provider: create<br/>PaymentIntent"]
-    subgraph T3["T3 save ID"]
-        A3["save PaymentIntent ID<br/>on the attempt"]
+    subgraph T3["T3 save ID (C14)"]
+        A3["lock order, save PaymentIntent ID<br/>cancel requested? then no confirm"]
     end
     C2["provider: confirm"]
     subgraph T4["T4 apply result"]
@@ -281,8 +290,10 @@ flowchart LR
 | --- | --- | --- |
 | T1 checkout | Stock items by SKU | Order `AWAITING_PAYMENT`, lines, reservations `ACTIVE`, idempotency result |
 | T2 start payment | Order | Attempt `CREATED`; `next_check_at = now + grace` |
-| T3 save ID | Attempt | PaymentIntent ID |
-| T4 apply result | Order, stock items by SKU, reservations, attempt | One of: confirm, decline, unknown (see [`flows.md`](flows.md)) |
+| T3 save ID | Order, attempt | PaymentIntent ID. Reads `cancel_requested_at`: if set, no confirm (C14) |
+| T4 apply result | Order, stock items by SKU, reservations, attempt | One of: confirm, decline, unknown, never charged (see [`flows.md`](flows.md)) |
+
+**The Pay request decides not to charge (C5, C14).** After a rejected token, or when T3 finds a cancel request, the Pay request cancels the PaymentIntent itself. It owns its young attempt (C9b). If that cancel works, T4 closes the attempt as `NOT_CHARGED`. If the cancel fails, the attempt stays `CREATED`, the request replies `202` with the current order, and `recover` settles it after the grace period (never charged, DEC-005 rule 11).
 | Recover apply | Order, then as T4 | One guarded change per provider answer |
 
 The same rule holds in `recover`: read, call the provider, then apply the answer in a short transaction under the order lock.
@@ -316,7 +327,7 @@ flowchart LR
 | Webhook received (any order that is not `CONFIRMED`; refund events always) | now |
 | Final, with a `PENDING` refund | now + next refund backoff step |
 | Settled | `null` |
-| Claimed by a worker | now + lease (2 minutes) |
+| Claimed by a worker | now + lease (2 minutes; COM-106 checks that it is longer than the bound of one `recover` run) |
 
 ### What `recover` does
 
@@ -331,20 +342,23 @@ flowchart TD
     EX -->|"yes"| C1["CANCELLED (RESERVATION_EXPIRED)<br/>release stock"]
     EX -->|"no"| N1["not due: next_check_at = expiresAt"]
     A -->|"CREATED, younger than grace"| N2["skip: next_check_at = end of grace"]
-    A -->|"DECLINED, PaymentIntent open"| CX["cancel PaymentIntent"]
+    A -->|"DECLINED, PaymentIntent open"| CXD["cancel PaymentIntent<br/>(declined)"]
     A -->|"CREATED after grace, or UNKNOWN"| ID{"PaymentIntent ID saved?"}
     ID -->|"no"| RP["replay create<br/>with the same key"]
     RP -->|"got the ID"| RT
     RP -->|"no answer"| BK["attempt UNKNOWN, order PAYMENT_UNKNOWN<br/>keep stock, next backoff step"]
     ID -->|"yes"| RT["retrieve PaymentIntent"]
     RT -->|"succeeded"| SR["success rule"]
-    RT -->|"requires_payment_method<br/>+ last_payment_error"| DC["attempt DECLINED"] --> CX
-    RT -->|"requires_payment_method, no error<br/>(or requires_action in I1 core)"| CX
+    RT -->|"requires_payment_method<br/>+ last_payment_error"| DC["attempt DECLINED"] --> CXD
+    RT -->|"requires_payment_method, no error<br/>(or requires_action in I1 core)"| CX["cancel PaymentIntent<br/>(never charged)"]
     RT -->|"canceled"| CW
     RT -->|"no answer"| BK
     CX -->|"works"| CW["close attempt: DECLINED stays,<br/>or NOT_CHARGED<br/>order CANCELLED, release stock"]
     CX -->|"refused: already succeeded"| SR
     CX -->|"no answer"| BK
+    CXD -->|"works"| CW
+    CXD -->|"refused: already succeeded"| SR
+    CXD -->|"no answer"| KD["attempt stays DECLINED, PaymentIntent open<br/>order state unchanged, keep stock,<br/>next backoff step (C1)"]
     SR --> SC{"which case?"}
     SC -->|"no cancel request,<br/>reservation ACTIVE"| OK["CONFIRMED<br/>allocate, notify"]
     SC -->|"cancel requested"| CC["CANCELLED (CUSTOMER_CANCELLED)<br/>release, refund"]
@@ -415,7 +429,7 @@ flowchart LR
 | --- | --- | --- |
 | T1 checkout | The order exists | A same-key retry finds it through the idempotency record (O1). If the shopper changes the cart first, EC3c applies |
 | T2 start payment | Attempt `CREATED`, and the provider was never called | A same-key retry gets `202` (C8a never calls the provider). After the grace period, `recover` makes the first create, finds it never charged and cancels it: `NOT_CHARGED`, `PAYMENT_NOT_COMPLETED`. The shopper checks out again (EC87). Same end state as F24 |
-| T3 save ID | The ID is saved or not; confirm was not sent | As T2 |
+| T3 save ID | The ID is saved; confirm was not sent | A same-key retry gets `202`. After the grace period, `recover` retrieves the PaymentIntent (no create needed), finds it never charged and cancels it. Same end state as T2 |
 | T4 apply result | The result is saved | A same-key retry gets it (C8a) |
 | Cancel | The cancel is saved | A retry gets the current order (C10) |
 | Webhook doorbell | Event stored, order due | The redelivery is a duplicate event, a no-op `2xx` (W2). The job runs `recover`, because `next_check_at` is saved |
@@ -482,7 +496,7 @@ flowchart LR
 | Stage timers: reserve, provider call, confirm, recover (p95, p99) | Where time goes; F00 and F01 baselines |
 | Outcome counters, labelled by result only | Rates of success, decline, unknown, expiry |
 | Gauge: oldest non-final order age | Stuck orders |
-| Gauge: oldest unresolved `UNKNOWN` attempt age | Stuck payments |
+| Gauge: oldest live attempt age: `CREATED` past grace, `UNKNOWN`, or `DECLINED` with an open PaymentIntent (C1) | Stuck payments, including a decline whose PaymentIntent cancel keeps failing |
 | Gauge: `FAILED` refunds not yet handled by a person | Money owed to customers |
 | Counter: resolver tasks rejected (queue full) | F29 |
 | Hikari pool metrics, connection hold time | The hot-SKU and Shopify lesson |
@@ -492,7 +506,7 @@ flowchart LR
 
 | Alert (I1: `WARN` log + gauge) | Fires when | Owner |
 | --- | --- | --- |
-| Payment unresolved | An attempt is `UNKNOWN` for 6 hours (a config property, default 6 hours; COM-106 names it) | Named owner (to name) |
+| Payment unresolved | A live attempt is older than 6 hours: `UNKNOWN`, `CREATED` past grace, or `DECLINED` with an open PaymentIntent (a config property, default 6 hours; COM-106 names it). DEC-004 rule 13 requires this alert while stock is held for an unsettled payment | Named owner (to name) |
 | Database unavailable | The readiness check fails, or job runs fail in a row | Named owner |
 | Recovery job stalled | No job run has finished for several fixed delays (COM-106 sets the limit) | Named owner |
 | Refund unresolved | A refund is `PENDING` for 6 hours | Named owner |
@@ -502,7 +516,7 @@ The dashboards and alert rules arrive in the first slice of I2.
 
 ## 10. Security seams
 
-This design adds no new trust assumption. The endpoint inventory, the dev-only surfaces and the secrets are in [`security-seams.md`](security-seams.md). Two rows are fixed by this design:
+This design adds no new trust assumption. The endpoint inventory, the dev-only surfaces and the secrets are in [`security-seams.md`](security-seams.md). These points are fixed by this design:
 
 - `POST /webhooks/payment-provider` is the only endpoint that the provider calls. The signature is its only trust.
 - `/dev/...` endpoints are in the owning modules, active only in `dev-ui`, bound to `127.0.0.1`.
@@ -537,10 +551,10 @@ Each row names the rule that handles the case and the flow or scenario that show
 | # | Edge case | What happens | Rule | Flow / scenario |
 | --- | --- | --- | --- | --- |
 | EC11 | Pay after `expiresAt`, before the job ran | `409 reservation-expired`. No attempt, no provider call | M5 | [Pay](flows.md#2-pay-success); F19 |
-| EC12 | Pay on an order that is not `AWAITING_PAYMENT` | `409` | DEC-004 | [Pay](flows.md#2-pay-success) |
-| EC13 | Pay again on an order that already has an attempt (I1 core): a double-click, a second tab or a browser retry | A different key: `409 payment-already-attempted`. The same key while the attempt is not final: `202` with the current order. The same key after the attempt is final: the current order state (C9). The same key with a different body: `422`. No case calls the provider again | M1, O11; choices C8, C8a | [Pay](flows.md#2-pay-success); F33 |
+| EC12 | Pay with a new key on an order that is not `AWAITING_PAYMENT` | `409 order-not-payable`. A same-key replay answers from the current state instead (EC13) | DEC-004 | [Pay](flows.md#2-pay-success) |
+| EC13 | Pay again on an order that already has an attempt (I1 core): a double-click, a second tab or a browser retry | A different key while the order is `AWAITING_PAYMENT`: `409 payment-already-attempted`; once the first payment has moved the order on: `409 order-not-payable` (EC12). The same key: the C8a reply for the attempt state (`202` for `CREATED` or `UNKNOWN`, `402` for `DECLINED`, the current order otherwise). The same key with a different body: `422`. No case calls the provider again | M1, O11; choices C8, C8a | [Pay](flows.md#2-pay-success); F33 |
 | EC14 | The payment token has a bad format | `400`. No attempt is created | Choice C5 | — |
-| EC15 | The provider rejects the token (not a decline: for example, an expired `ctoken_*`) | Never-charged path: cancel the PaymentIntent, `NOT_CHARGED`, `PAYMENT_NOT_COMPLETED` | Choice C5 | — |
+| EC15 | The provider rejects the token (not a decline: for example, an expired `ctoken_*`) | Never-charged path: the request cancels the PaymentIntent, `NOT_CHARGED`, `PAYMENT_NOT_COMPLETED`. If that cancel fails: the attempt stays `CREATED`, reply `202`, and `recover` cancels after the grace period | Choice C5 | — |
 | EC16 | Card declined | Cancel the PaymentIntent, then `CANCELLED (PAYMENT_DECLINED)`, release. `402` | DEC-004 rule 5 | [Decline](flows.md#3-pay-decline); F10 |
 | EC17 | Card declined, and the PaymentIntent cancel fails | Attempt `DECLINED`, PaymentIntent still open, order stays `AWAITING_PAYMENT`, stock reserved, order due. `402` to the shopper. The job cancels later | DEC-004 rules 5, 13; choice C1 | [Decline](flows.md#3-pay-decline); F11 |
 | EC18 | Create reply lost (no PaymentIntent ID) | `202`. `recover` replays the create, finds it never confirmed, cancels it: `NOT_CHARGED`, `PAYMENT_NOT_COMPLETED` | DEC-005 rules 9, 11 | [Lost reply](flows.md#4-pay-lost-reply); F05 |
@@ -567,7 +581,8 @@ Each row names the rule that handles the case and the flow or scenario that show
 | --- | --- | --- | --- | --- |
 | EC34 | Payment request and expiry sweep reach one order together | The order row lock orders them. Payment first: no release. Sweep first: `409` | O8, S3 | [Lock-order race](flows.md#10-lock-order-race-payment-against-the-sweep); F18 |
 | EC35 | The sweep sees an attempt younger than the grace period | It skips the order | DEC-004 rule 15 | F18 (c) |
-| EC36 | Cancel arrives before the success webhook, and the payment succeeds | `202`, then `CANCELLED (CUSTOMER_CANCELLED)` and a refund | DEC-005 rule 12 | [Cancel](flows.md#8-customer-cancel); F20 (a) |
+| EC36 | Cancel arrives after the confirm was sent, before the success webhook, and the payment succeeds | `202`, then `CANCELLED (CUSTOMER_CANCELLED)` and a refund | DEC-005 rule 12 |
+| EC36a | Cancel arrives while a young attempt waits for its create reply, before the confirm | `202`. T3 sees `cancel_requested_at` and sends no confirm. The request cancels the PaymentIntent: `NOT_CHARGED`, `CANCELLED (CUSTOMER_CANCELLED)`, no charge, no refund | Choice C14 | [Cancel](flows.md#8-customer-cancel); F20 (d) | [Cancel](flows.md#8-customer-cancel); F20 (a) |
 | EC37 | Success webhook arrives before the cancel | `CONFIRMED`, then the cancel gets `409` | O7 | F20 (c) |
 | EC38 | Job and webhook path reach one order together | The lease lets one run. If both run, the guarded change applies once | O9 | F28 |
 | EC39 | Two application instances run the job | `SKIP LOCKED` gives each instance different orders | DEC-005 rule 2 | F27 |
@@ -653,7 +668,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC84 | Database down during a job run | `ERROR` log and metric; the run ends; the next run retries | O10 | [Database outage](#database-outage) |
 | EC85 | Many orders are due after a long outage | The job runs again at once after a full batch | O3 | [Database outage](#database-outage) |
 | EC86 | Holds pass `expiresAt` during the outage | Stock stays reserved until the first run after the outage, which expires them | S3 | [Database outage](#database-outage) |
-| EC87 | The commit of T2 (or T3) is stored, but its reply is lost: the service replies `503` and never calls the provider | Retries get `202`. After the grace period, `recover` creates the PaymentIntent, finds it never charged and cancels it: `CANCELLED (PAYMENT_NOT_COMPLETED)`. The shopper checks out again. No money moves | O12; DEC-005 rule 11; choice C8a | [Database outage](#database-outage); F24 (same end state) |
+| EC87 | The commit of T2 (or T3) is stored, but its reply is lost: the service replies `503` and never calls the provider | Retries get `202`. After the grace period, `recover` creates the PaymentIntent (T2) or retrieves it (T3), finds it never charged and cancels it: `CANCELLED (PAYMENT_NOT_COMPLETED)`. The shopper checks out again. No money moves | O12; DEC-005 rule 11; choice C8a | [Database outage](#database-outage); F24 (same end state) |
 | EC88 | The commit of a checkout is stored, but its reply is lost | `503`. A same-key retry returns the order | O1, O12 | [Database outage](#database-outage) |
 
 ## 12. Choices this design makes
@@ -670,8 +685,8 @@ The decision records did not settle these points. The product owner confirmed ev
 | C5 | Bad payment token | Format check (`ctoken_` or `pm_`) before the attempt: `400`, no attempt. A token that the provider rejects with a non-`402` `4xx`: the never-charged path | A rejected confirm moves no money; the I1 core has one attempt per order |
 | C6 | Module placement of the webhook | `ordering` owns the endpoint and the doorbell use case. `payment` checks the signature, stores the event, and returns the order ID | Five reasons in [section 4](#why-ordering-owns-the-webhook-endpoint-c6): one dependency direction, rule 7 is order data, the secret stays in `payment`, one commit, a clean I2 cut |
 | C7 | The same SKU on two lines in one checkout | `400` that names the SKU | One line = one SKU = one reservation keeps allocate and release simple and allows `UNIQUE (order_id, sku)`. The stored order equals the request, so the fingerprint needs no merge rule. The later cart service merges repeated items, so this check is defence in depth; until then it is the only server-side guard |
-| C8 | Pay with a new key on an order that already has an attempt (I1 core) | `409 payment-already-attempted`, no provider call. Checked under the order lock after status and expiry; a database guard allows one attempt per order (E1 later allows one non-final attempt) | DEC-004 rule 5: one attempt per order until E1. Two layers stop a second PaymentIntent. The status check alone is not enough: after C1 a declined order with an open PaymentIntent is still `AWAITING_PAYMENT` |
-| C8a | A replay of the same Pay key | A replay never calls the provider. While the attempt is not final: `202` with the current order. After it is final: the C9 mapping. The same key with a different body: `422` | Each reply is true when sent. A Pay commits its attempt before the provider call, so there is always a state to answer from; a checkout has none while it runs, so only checkout keeps `409 idempotency-key-in-progress`. The `UNKNOWN` phase can last hours, and a `409` there would be false. The attempt row is the lock, so Pay needs no "in progress" record. The full reasoning is in the COM-103 discussion record |
+| C8 | Pay with a new key on an order that already has an attempt (I1 core) | `409 payment-already-attempted` while the order is `AWAITING_PAYMENT`, no provider call. Once the first payment has moved the order on, the status check answers first: `409 order-not-payable`. Checked under the order lock after status and expiry; a database guard allows one attempt per order (E1 later allows one non-final attempt) | DEC-004 rule 5: one attempt per order until E1. Two layers stop a second PaymentIntent. The status check alone is not enough: after C1 a declined order with an open PaymentIntent is still `AWAITING_PAYMENT` |
+| C8a | A replay of the same Pay key | A replay never calls the provider. It answers from the attempt and the order: `CREATED` or `UNKNOWN` → `202` with the current order; `DECLINED` (PaymentIntent open or closed) → `402`, the same as the first reply; `NOT_CHARGED` → the cancelled order; `SUCCEEDED` → `201` if `CONFIRMED`, else the cancelled order with its refund. The same key with a different body: `422` | Each reply is true when sent. A Pay commits its attempt before the provider call, so there is always a state to answer from; a checkout has none while it runs, so only checkout keeps `409 idempotency-key-in-progress`. The `UNKNOWN` phase can last hours, and a `409` there would be false. The attempt row is the lock, so Pay needs no "in progress" record. The full reasoning is in the COM-103 discussion record |
 | C9 | The payment request finds the attempt already settled by `recover` | Do not overwrite. Re-read and answer from the current order: `201` for `CONFIRMED`, `402` for a decline, the cancelled order otherwise (COM-105 names each status) | Guarded changes (O9) make the loser a no-op. The shopper gets the true state. One reply rule for every Pay answer (O11) |
 | C9b | Does `recover` act on a young attempt when a webhook wakes it? | No. A young `CREATED` attempt belongs to its request, for every trigger | One simple rule. A success-only fast path would gain little (only when the request died) and add a branch and tests |
 | C9c | Who may confirm? | Only the Pay request. `recover` never confirms. The token is never stored (M15) | Confirm moves money. Only the Pay request holds the order lock and has checked the expiry, so a charge never happens at a time nobody chose |
@@ -679,10 +694,12 @@ The decision records did not settle these points. The product owner confirmed ev
 | C10b | What does the shopper see while a cancel waits for the money? | "Cancelling…" | Without it, the shopper sees "Waiting for payment" after they clicked Cancel |
 | C11 | Verified webhook events for an unknown order or an unused event type | Store, `2xx`. `WARN` and a counter for an unknown order, `DEBUG` for an unused type. Wake nothing. A bad signature still gets `4xx`; a database failure still gets `5xx` | A non-`2xx` would make the provider retry for about 3 days, and no retry could ever succeed. The stored row keeps the evidence |
 | C11b | Reply when the database is unavailable | `503` + `Retry-After`, problem type `service-unavailable` | It tells the UI "temporary: retry with the same key", the safe action for checkout, Pay and cancel. `500` reads as a defect. Catalog's open point in COM-90 is not affected |
-| C11c | Where is the outage behaviour written? | [Section 7, Database outage](#database-outage), and EC78 to EC86 | — |
+| C11c | Where is the outage behaviour written? | [Section 7, Database outage](#database-outage), and EC78 to EC88 | — |
 | C12 | Who makes the checkout key, and when | The UI makes the key when the shopper opens "Place order" and keeps it with the cart in `localStorage`. It sends the same key for every click, retry, reload and `503` of that checkout. It makes a new key only after the cart changes or after a final reply (`201`, `422 price-changed`, insufficient stock). While a request runs, the button is disabled. **Later:** the cart service owns the key as cart ID + cart version, and this UI rule retires | O1 protects only requests that carry the same key. A final reply ends that checkout. A bare cart ID is not enough later: an edited cart would reuse the key with a new body and get `422` |
 | C12b | Who makes the Pay key, and when | The UI makes it once per order and keeps it in `localStorage` under the order ID. In the I1 core it is never replaced. E1 adds: a new key after a final non-success | C8, C8a and the outage answer all need a stable Pay key. The Pay key is order-scoped, never cart-scoped |
+| C12c | Where is the later cart-service key written? | This section (C12 "Later"), the COM-91 map "Out of scope", and the COM-103 discussion record. Not in `cart-requirements-baseline.md` | Each place has one job. The baseline preserves the approved product sources as they are |
 | C13 | Duplicate check on content (same customer, same lines, same total within some minutes) | None. A new key is a new order. No soft warning | A commerce site wants every order it can get, so a repeat order is never blocked. A reorder after a failed or cancelled order is the shopper's manual retry, and the shopper already sees why the first order ended. The key covers accidents on one device. A warning would also fire on exactly that manual retry, unless it ignored cancelled orders |
+| C14 | A cancel request arrives while the Pay request has not yet sent its confirm | T3 locks the order and reads `cancel_requested_at`. If it is set, the request sends no confirm and cancels the PaymentIntent itself: `NOT_CHARGED`, `CANCELLED (CUSTOMER_CANCELLED)`. If that cancel fails, the attempt stays `CREATED`, the reply is `202`, and `recover` settles it after the grace period. A cancel after the confirm was sent still ends in a refund (EC36) | We do not take money we would refund at once. The cost is the order lock in T3 and one more fault variant (F20 (d)). Added after the PR #19 review |
 
 ## 13. Known gaps and open points
 
@@ -706,5 +723,5 @@ The decision records did not settle these points. The product owner confirmed ev
 | --- | --- |
 | Schema (COM-104) | Tables, columns, constraints, indexes, the "PaymentIntent closed" field (C1), one attempt per order (C8), `UNIQUE (order_id, sku)` (C7), no token or `client_secret` column (B5, M15), foreign keys across modules |
 | API (COM-105) | Paths, fields, HTTP statuses (`409` or `422` for insufficient stock, F03, F16, C5, C7, C9, C10), problem types (`payment-already-attempted`, `service-unavailable`), `Retry-After`, Pay replay replies (C8a), no idempotency key for cancel (C10), pagination, how the checkout and Pay keys are sent and their client lifecycle (C12, C12b) |
-| LLD (COM-106) | Packages, the `recover` step loop and its bound, provider timeouts, SDK retries, grace period value, the alert threshold property (C3), the drain loop after a full batch, Hikari `connectionTimeout` and statement timeout, the job's own error handling (per run and per order) and the "job stalled" limit, database outage tests, fault point code, scenario label hand-off |
+| LLD (COM-106) | Packages, the `recover` step loop and its bound, provider timeouts, SDK retries, grace period value, the alert threshold property (C3), the drain loop after a full batch, Hikari `connectionTimeout` and statement timeout, the job's own error handling (per run and per order) and the "job stalled" limit, a lease longer than the bound of one `recover` run, database outage tests, fault point code, scenario label hand-off |
 | Roadmap (COM-102) | Trigger scenarios and honesty lines per move; "run two instances" |

@@ -29,6 +29,7 @@ This record says what was decided and why. A reader must be able to defend each 
 18. [Deferred](#18-deferred)
 19. [Unverified facts](#19-unverified-facts)
 20. [Reading list](#20-reading-list)
+21. [PR #19 review: fixes and choice C14](#21-pr-19-review-fixes-and-choice-c14)
 
 ## 1. Decision summary
 
@@ -56,6 +57,7 @@ This record says what was decided and why. A reader must be able to defend each 
 | C12b | The Pay key: one per order, kept under the order ID | C8, C8a and the outage answer need a stable Pay key |
 | C12c | The cart-service key is recorded in the HLD, the COM-91 map and this record, not in the cart baseline | Each place has one job; the baseline preserves approved sources |
 | C13 | No duplicate check on order content, and no soft warning | A shop wants every order; a reorder is often a manual retry |
+| C14 | A cancel that arrives before the confirm is sent stops the confirm (added after the PR #19 review) | We do not take money we would refund at once |
 
 ## 2. Principles that recur
 
@@ -367,6 +369,8 @@ One module must own the endpoint.
 
 Check 4 is needed as well as check 2. After C1, a declined order with an open PaymentIntent is still `AWAITING_PAYMENT`.
 
+Because check 2 runs first, a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`. Once the first payment has moved the order on, it gets `order-not-payable`. The PR #19 review found that F33 (a) assumed one type; the test now accepts either.
+
 **Options.**
 
 | Option | How it works | Gains | Costs | Verdict |
@@ -436,8 +440,12 @@ sequenceDiagram
 
 | Current state | Reply |
 | --- | --- |
-| Not final | `202` with the current order |
-| Final | The C9 mapping: `201` for `CONFIRMED`, `402` for `CANCELLED (PAYMENT_DECLINED)` (as Stripe replays a saved `402`), others named by COM-105 |
+| Attempt `CREATED` or `UNKNOWN` | `202` with the current order |
+| Attempt `DECLINED` (PaymentIntent open or closed) | `402`, as the first reply did and as Stripe replays a saved `402` |
+| Attempt `NOT_CHARGED` | The cancelled order (COM-105 names the status) |
+| Attempt `SUCCEEDED` | `201` for `CONFIRMED`, else the cancelled order with its refund |
+
+The PR #19 review found that "not final" was ambiguous for a `DECLINED` attempt whose PaymentIntent is still open (C1): the attempt is final, but the order is not. The table now keys the reply on the attempt state, so that case gets `402`.
 | Same key, different body | `422` (the fingerprint rule is map fog) |
 
 **Thought process.** The question was not "which code is nicer". It was "what is true when the replay arrives". At Replay 1 the request may still run. At Replay 2 it has finished, and only the money is pending. A single reply that is true at both moments is "accepted, not final yet": `202`. Checking whether a request is still running would need an "in progress" record with a lease, and a crashed request would leave it stuck. With (b), the attempt row answers every replay the same way, whether its request is alive, finished or dead. The difference from checkout is principled: checkout has no committed resource while it runs, so it keeps `409 in-progress`.
@@ -517,7 +525,7 @@ This question exposed the missing shopper word, C10b.
 | 10:03:00 | Cancel #1, live attempt: `cancel_requested_at = 10:03:00` | `202`, `cancelRequestedAt: 10:03:00` |
 | 10:03:20 | Cancel #2 | `202`, the same body, nothing written |
 | 10:04:10 | `recover` settles: never charged → `CANCELLED (CUSTOMER_CANCELLED)` | — |
-| 10:05:00 | Cancel #3 | `200`, the cancelled order |
+| 10:05:00 | Cancel #3 | The cancelled order (COM-105 names the status) |
 
 Expiry case: `expiresAt` was 10:10. The sweep sets `CANCELLED (RESERVATION_EXPIRED)` at 10:10:20. A cancel at 10:12 gets the order with reason `RESERVATION_EXPIRED`, unchanged.
 
@@ -703,6 +711,7 @@ The second point also shows a flaw in (c). A naive warning would fire on exactly
 | 8 | Product owner's idea: the cart ID alone as the checkout key | Assistant | Cart ID + cart version, and the cart is consumed on checkout; the Pay key stays order-scoped |
 | 9 | The HLD said "Spring Boot readiness includes the database" | Assistant, while writing this record | It does not by default. The readiness group must be configured to include the database check. `hld.md` fixed |
 | 10 | No shopper word for "cancel pending" | Product owner's `202` question | C10b "Cancelling…" |
+| 11 | Seven design defects and eleven small errors in the first version of PR #19 | Code review by a separate agent | See [section 21](#21-pr-19-review-fixes-and-choice-c14) |
 
 ## 18. Deferred
 
@@ -742,3 +751,62 @@ The spike did confirm three facts: a declined PaymentIntent can be confirmed aga
 - [`fault-testing.md`](../fault-testing.md): F11, F18, F24, F25, F33
 - [COM-100 record](2026-12-07-com-100-ui-prototype.md) (shopper words), [COM-101 record](2026-12-07-com-101-fault-testing.md)
 - [`docs/product/cart-requirements-baseline.md`](../../../product/cart-requirements-baseline.md), `CF-CART-007`
+
+## 21. PR #19 review: fixes and choice C14
+
+A separate agent reviewed PR #19 with the `code-review` skill. It confirmed that no path releases stock while a payment can still succeed, charges twice, or calls the provider after a failed or unknown commit. The product owner accepted every fix and option B below.
+
+### Design defects fixed
+
+| # | Defect | Failure it caused | Fix |
+| --- | --- | --- | --- |
+| 1 | In the `recover` flowchart, a failed cancel of a declined PaymentIntent went to the "no answer" box: attempt `UNKNOWN`, order `PAYMENT_UNKNOWN` | F11 would overwrite the decline, against C1, EC17 and the attempt state machine | A separate box: the attempt stays `DECLINED` with the PaymentIntent open, the order keeps its state, backoff (`hld.md` §7, DEC-005 rule 13) |
+| 2 | No allowed state for `PAYMENT_UNKNOWN` + `DECLINED` with an open PaymentIntent | Lost confirm reply, then a decline found, then the cancel fails: the state-check helper reports a bug | A new row in the allowed combinations and exit row 14 (`domain-and-states.md`) |
+| 3 | No alert for a declined PaymentIntent that stays open | Cancels fail for hours, stock stays held, and no payment alert fires, against DEC-004 rule 13 | The gauge and the 6-hour alert watch the oldest **live** attempt (`hld.md` §9, DEC-005 rule 8, DEC-006) |
+| 4 | F33 (a) assumed `payment-already-attempted`, but the status check runs first | A flaky test on a slow machine | The test accepts either `409` type; C8 names when each one applies |
+| 5 | O4 said a settled order always has `next_check_at = null`, but rule 7 makes it due again | A late event breaks O4 until `recover` runs | O4 and the combinations note name the exception |
+| 6 | EC12 and M5 ignored same-key replays | A replay on a `CONFIRMED` order: EC12 said `409`, C9 said `201` | Both now say "a Pay with a new key" |
+| 7 | C8a's "not final" was ambiguous for a declined attempt with an open PaymentIntent | `202` or `402` for the same replay | The reply is keyed on the attempt state (section 11) |
+
+### Small errors fixed
+
+- `flows.md` §2 showed `payment` writing `next_check_at`, which `ordering` owns.
+- The shared-transaction list in `hld.md` §5 was incomplete. It is now a table of every transaction that crosses modules, because it is the I2 trigger list.
+- The commit-unknown row for T3 said "as T2". With the ID saved, `recover` retrieves instead of creating; the end state is the same (EC87).
+- C5 did not say what happens when the request's own cancel fails after a rejected token. The attempt stays `CREATED`, the reply is `202`, and `recover` cancels after the grace period.
+- Wrong references and counts:
+  - the `NOT_CHARGED` label was too narrow;
+  - "the first four rows" is now "rows 2 to 5";
+  - §10 said "two rows" above four bullets;
+  - C11c now says EC78 to EC88.
+- C12c was missing from `hld.md` §12. `order-not-payable` was missing from DEC-006. This record gave a definite `200` that COM-105 owns.
+
+### Option A: lease length (note only)
+
+One `recover` run with SDK retries can come close to the 2-minute lease. COM-106 must make the lease longer than the bound of one run. Guarded changes keep an overlap safe, so this is a sizing note, not a design change.
+
+### Option B: cancel before confirm (C14)
+
+**Problem.** A cancel can arrive while a young attempt waits for its create reply. Before C14, the Pay request still sent the confirm, the card was charged, and `recover` then refunded it (EC36).
+
+**Options.**
+
+| Option | How it works | Gains | Costs | Verdict |
+| --- | --- | --- | --- | --- |
+| (a) Keep the charge, then refund | No change | Simple | Money taken and returned; the shopper sees a charge and a refund | Rejected |
+| (b) T3 checks `cancel_requested_at` under the order lock | T3 locks the order, saves the ID, reads the flag; if set, no confirm and the request cancels the PaymentIntent | No charge when the cancel came first | T3 takes the order lock; one more fault variant | **Chosen** |
+| (c) The cancel request itself cancels the PaymentIntent | The cancel calls the provider | Faster | Breaks "a young attempt belongs to its request" (C9b) and races the Pay thread | Rejected |
+
+**Worked example (F20 (d)).**
+1. The Pay request commits `CREATED` and calls create. stripe-mock holds the create reply.
+2. The shopper cancels. A live attempt exists, so we save `cancel_requested_at` and reply `202`.
+3. The create reply arrives. T3 locks the order, saves `pi_123` and sees the flag. No confirm is sent.
+4. The request cancels `pi_123`: attempt `NOT_CHARGED`, `CANCELLED (CUSTOMER_CANCELLED)`, stock released. No charge, no refund.
+
+**Accepted cost.** A cancel that arrives after T3 has committed still ends in a charge and a refund (EC36). The window gets smaller but does not close. If the request's own cancel fails, the attempt stays `CREATED` and `recover` settles it after the grace period.
+
+**Reviewer questions.**
+- *Does T3 now take the order lock while a provider call runs?* No. T3 is a short transaction between create and confirm. No lock spans a provider call (S6).
+- *Does the lock order still hold?* Yes. T3 locks the order row first, then the attempt (S7).
+
+**Links.** `hld.md` C14, EC36, EC36a, §5, §6; DEC-004 rules 16 and 20; `fault-testing.md` F20 (d).
