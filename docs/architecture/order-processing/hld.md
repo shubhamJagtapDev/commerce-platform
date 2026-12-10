@@ -618,7 +618,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC54 | Refund create reply lost | The same-key retry gets the saved reply | M11 | F21 (b) |
 | EC55 | Refund is `pending` at the provider | Order stays due until it settles | DEC-005 rule 10 | F23 |
 | EC56 | Refund `succeeded`, then `failed` minutes later | The refund webhook makes the order due; `recover` sets `FAILED`; alert; gauge | M12 | [Refund](flows.md#9-refund-and-its-retries); F22 |
-| EC57 | That `refund.failed` event is lost | Nobody notices. Known gap | DEC-005 open point 1 | F32 |
+| EC57 | That `refund.failed` event is lost | Nobody notices. Known gap until the bulk reconciliation job exists (section 13) | DEC-005 open point 1 | F32 |
 | EC58 | Stripe saved a `500` for our refund key | Every retry gets it. Alert at 6 hours. Known gap | DEC-005 open point 3 | F31 (b) |
 | EC59 | Refund still `PENDING` after 6 hours | Alert with a named owner | DEC-005 rule 10 | — |
 | EC60 | A refund event carries no `order_id` | The order is found by the saved PaymentIntent ID | DEC-005 rule 4 | [Webhook](flows.md#6-webhook-doorbell) |
@@ -706,14 +706,15 @@ The decision records did not settle these points. The product owner confirmed ev
 | Item | Status | Where |
 | --- | --- | --- |
 | Saved `500` on a create or refund key (F31) | Known gap | DEC-005 open points 2, 3 |
-| Lost `refund.failed` webhook after `SUCCEEDED` (F32) | Known gap | DEC-005 open point 1 |
+| Lost `refund.failed` webhook after `SUCCEEDED` (F32) | Known gap until the reconciliation job exists | DEC-005 open point 1; closed by bulk reconciliation (next row) |
 | Checkout idempotency record shape, fingerprint, retention, "in progress" lock. Pay needs no such lock (C8a) | Map fog | COM-91 |
 | Seed data, local stack, stripe-mock image in Testcontainers, start script | Map fog | COM-91 |
 | Scenario label from the test to `StripeAdapter` | Map fog | COM-91; DEC-007 open point |
 | Notification for a cancelled or refunded order (F30) | Map fog | COM-91 |
 | Order number placement and collision retry | Map fog | COM-91 |
 | Manual remedy for a `FAILED` refund | Map fog | COM-91 |
-| Refunds made outside our service | Map fog | Charting record, deferred items |
+| Refunds made outside our service | Map fog; found by bulk reconciliation | Charting record, deferred items |
+| Bulk payment reconciliation (level 2): a report-only daily job that lists the provider's PaymentIntents and refunds, matches them to our records, and makes a mismatched order due so that `recover` settles it, or alerts when no order exists. It covers what `recover` cannot see, because `recover` reads only due orders | Decided 2026-12-10; built after S7. A small spike at S7 time first: which Stripe list endpoints (or the Events list) to use, and how stripe-mock supports them. The job design, its look-back window and its tests follow the spike | COM-91 map |
 | Two orders from two devices (EC3d) | Accepted in I1; closed by the cart service key (C12) | COM-91, out of scope |
 | Named owner of each alert | Not named yet | Roadmap (COM-102) or operations |
 

@@ -648,7 +648,7 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 
 #### F32-lost-refund-failed-webhook
 
-- **Status:** Known gap. Open: DEC-005 open point 1.
+- **Status:** Known gap. Open: DEC-005 open point 1. **Plan:** the bulk reconciliation job, decided 2026-12-10 and built after S7 (`hld.md` section 13, COM-91 map), closes it. A small spike at S7 time first chooses the Stripe list endpoints and the stripe-mock support. Then this scenario is rewritten to expect the job to find the failed refund, and its status becomes `planned`.
 - **Why:** A refund replies `succeeded` and fails later. If the `refund.failed` and `refund.updated` events are lost, the order is already settled, so nothing looks at it again.
 - **Setup:** F22's setup, plus `webhook.refund.failed → drop` and `webhook.refund.updated → drop`, 1 time each.
 - **Expected today:** our refund stays `SUCCEEDED`. No alert. The gauge is 0. stripe-mock shows the refund `failed`. The test records the gap. It does not hide it.
