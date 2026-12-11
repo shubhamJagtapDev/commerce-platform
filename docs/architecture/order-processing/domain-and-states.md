@@ -226,6 +226,7 @@ stateDiagram-v2
 | Confirm `402 card_declined` | Declined | Cancel the PaymentIntent | `DECLINED` |
 | Confirm other `4xx` (for example, a rejected token) | Nothing happened | The request cancels the PaymentIntent (C5). If that cancel fails, the attempt stays `CREATED` and `recover` cancels after the grace period | `NOT_CHARGED` |
 | Create or confirm: timeout, `5xx`, `429` after SDK retries | Unknown | Mark unknown; `recover` later | `UNKNOWN` |
+| Create refused: `4xx` other than `409`, `429` and `idempotency_error` (Q15) | No PaymentIntent exists; nothing can be charged | Store the code; release; `ERROR` log, because it usually means a bug in our request | `NOT_CHARGED`, no PaymentIntent ID, `create_refused_code` set |
 | Retrieve `succeeded` | Charged | Success rule | `SUCCEEDED` |
 | Retrieve `requires_payment_method` with `last_payment_error` | Declined | Cancel the PaymentIntent | `DECLINED` |
 | Retrieve `requires_payment_method`, no error | Never charged | Cancel the PaymentIntent | `NOT_CHARGED` |
@@ -245,7 +246,7 @@ stateDiagram-v2
     [*] --> PENDING: created in a guarded change<br/>(cancel request, late success,<br/>or stock unavailable)
     PENDING --> PENDING: timeout, 5xx, 429,<br/>or provider says pending
     PENDING --> SUCCEEDED: provider says succeeded
-    PENDING --> FAILED: provider says failed
+    PENDING --> FAILED: provider says failed,<br/>or refuses the create (4xx, Q15)
     SUCCEEDED --> FAILED: provider reports failed later<br/>(found after a refund webhook)
     SUCCEEDED --> [*]
     FAILED --> [*]

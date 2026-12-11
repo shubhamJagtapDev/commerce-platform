@@ -48,6 +48,7 @@ This record says what was decided and why. A reader must be able to defend each 
 | Q12 | A deferred constraint trigger refuses a claimed checkout key with no outcome at commit | Otherwise the key is stuck for 24 hours |
 | Q13 | `refund.failure_handled_at` and the refund `reason` values | The failed-refunds gauge needs the first; the second records which rule made the refund |
 | Q14 | `orders_cancel_request_outcome` puts C2 in the database | A cancel request ends every outcome as `CUSTOMER_CANCELLED` |
+| Q15 | `create_refused_code` on `payment_attempt` and `refund` (PR #20 review) | A create that Stripe refuses settles as `NOT_CHARGED` or `FAILED` with no provider ID, and the database still refuses a lost ID |
 
 ## 2. Principles that recur
 
@@ -462,6 +463,30 @@ The shopper is not stuck: under C12, `500` is not a final reply, so the UI keeps
 
 The product owner summarised Q11 to Q14 as one rule: persist the outcome of each invariant in the database, not only in the application. Q11 is the other side of that rule.
 
+### Q15: a create that Stripe refuses (PR #20 review, 2026-12-11)
+
+**Problem.** `payment_attempt_settled_has_intent` and `refund_settled_has_provider_id` allowed a final state only with a `pi_` or `re_` ID. A create that Stripe refuses with a `4xx` makes no object, so no ID exists. The HLD reply table had no row for this case.
+
+| Example | Before Q15 |
+| --- | --- |
+| A bug sends an amount that Stripe refuses: `400` on the PaymentIntent create | The attempt cannot become `NOT_CHARGED`. It stays live (S3), so the order's stock is held for ever |
+| Someone refunds the charge in the Stripe Dashboard; our refund create gets `400 charge_already_refunded` | The refund cannot become `FAILED`. It stays `PENDING`, retried hourly, alert at 6 hours. A person cannot close it either: the same `CHECK` refuses a manual update |
+
+**Options.**
+
+| Option | Gain | Cost | Verdict |
+| --- | --- | --- | --- |
+| (a) Relax the checks: `NOT_CHARGED` and `FAILED` need no ID | No new column | The database can no longer tell "Stripe refused" from "our code lost the ID". The product owner raised this | Rejected |
+| (a, strict) A `create_refused_code` column; exactly one of the ID and the code | A missing ID is allowed only when a recorded refusal explains it. The code is also the evidence for the alert | One nullable column per table | **Chosen** |
+| (b) Known gap next to F31 | No change | The record can never be closed, not even by hand | Rejected |
+| Reuse `decline_code` or `failure_reason` | No new column | They already mean "decline of a real PaymentIntent" and "failure of a real refund". "Exactly one of ID and code" could not be stated | Rejected |
+
+**The cost of the column.** The product owner asked whether the extra `NULL` columns are wasteful. PostgreSQL stores a `NULL` as one bit in the row's null bitmap and no data bytes. With 14 or 15 columns, the bitmap fits in the padding of the row header that already exists. Measured on PostgreSQL 18.4 with 200,000 attempts and 20,000 refunds, after `VACUUM FULL`: table size (36,331,520 and 3,153,920 bytes) and average row size (176 and 152 bytes) did not change.
+
+**Which `4xx` counts.** A `4xx` other than `409` (a concurrent request with our key), `429` (rate limit) and `idempotency_error` (our key reused with other parameters, so the first create may exist). Those three stay "unknown" and are retried or alerted.
+
+**Amended:** DEC-004 rule 6, DEC-005 rule 11, `domain-and-states.md` section 5 and the refund diagram, HLD EC32a and EC58a, new fault scenario F34.
+
 ## 13. Learning material and the query register (Q9)
 
 **Options for the learning material.**
@@ -509,6 +534,8 @@ All on `postgres:18.4` (the image in `deployment/local/compose.yaml`), 2026-12-1
 | 8 | `orders_cancel_request_outcome` as `… OR cancel_reason = 'CUSTOMER_CANCELLED'` | The Codex review on PR #20, then proven by test | `CASE` form. A `CONFIRMED` order has no reason, so the last term was `NULL` and the `CHECK` passed: the one case the rule exists for. The same trap as correction 7, missed because Q14 had no test |
 | 9 | Smaller fixes from the PR #20 review | An Opus review agent | Named conflict target on the checkout claim; T2 lock reads `total_amount`; the M10 lock sentence in `postgres-concepts.md` chapter 11; the refund insert runs after the change to `SUCCEEDED`; the `422` row in `flows.md` is checkout only |
 | 10 | `recover` set the next backoff time with no condition (register row "Set the next backoff step") | An Opus review agent (PR #20) | A doorbell during the provider call was overwritten, so a success webhook could wait up to an hour. The write now keeps any value that is not the claimed lease (`schema.md` section 7.5). Tested on PG 18.4 |
+| 11 | `NOT_CHARGED` and `FAILED` allowed only with a provider ID | An Opus review agent (PR #20); the product owner chose the strict form | Q15, section 12 |
+| 12 | The lease value for `recover` taken from Java | A side agent | Microseconds in PostgreSQL against nanoseconds in a Java `Instant` could make the lease test never match, so the backoff never grows. The claim now returns the stored value (`RETURNING id, next_check_at`) |
 
 ## 16. Deferred
 

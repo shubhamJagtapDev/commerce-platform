@@ -573,6 +573,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC30 | The server stops inside the confirm transaction | Nothing of it is saved. `recover` confirms later, with one notification | O6 | F26 |
 | EC31 | A `CREATED` attempt passes the grace period and the provider gives no answer | Attempt `UNKNOWN`, order `PAYMENT_UNKNOWN`, backoff | Choice C3 | — |
 | EC32 | Stripe saved a `500` for our create key | Every replay gets the same `500`. Stock stays reserved; alert at 6 hours. Known gap | DEC-005 open point 2 | F31 (a) |
+| EC32a | Stripe refuses our PaymentIntent create with a `4xx` (not `409`, `429` or `idempotency_error`) | No PaymentIntent exists. Attempt `NOT_CHARGED` with `create_refused_code`, order `CANCELLED (PAYMENT_NOT_COMPLETED)` (or `CUSTOMER_CANCELLED` after a cancel request), stock released, `ERROR` log | Q15 in [`schema.md`](schema.md#10-choices-made-in-com-104) | F34 (a) |
 | EC33 | Resolution takes longer than 24 hours | Stripe can forget the key. The 6-hour alert fires first. Residual risk | DEC-005 rule 9 | — |
 
 ### Races
@@ -620,6 +621,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC56 | Refund `succeeded`, then `failed` minutes later | The refund webhook makes the order due; `recover` sets `FAILED`; alert; gauge | M12 | [Refund](flows.md#9-refund-and-its-retries); F22 |
 | EC57 | That `refund.failed` event is lost | Nobody notices. Known gap until the bulk reconciliation job exists (section 13) | DEC-005 open point 1 | F32 |
 | EC58 | Stripe saved a `500` for our refund key | Every retry gets it. Alert at 6 hours. Known gap | DEC-005 open point 3 | F31 (b) |
+| EC58a | Stripe refuses our refund create with a `4xx` (not `409`, `429` or `idempotency_error`), for example `charge_already_refunded` after a manual Dashboard refund | No refund object exists. Refund `FAILED` with `create_refused_code`; the `FAILED` alert and gauge; a person acts | Q15 | F34 (b) |
 | EC59 | Refund still `PENDING` after 6 hours | Alert with a named owner | DEC-005 rule 10 | — |
 | EC60 | A refund event carries no `order_id` | The order is found by the saved PaymentIntent ID | DEC-005 rule 4 | [Webhook](flows.md#6-webhook-doorbell) |
 | EC61 | A bug asks for more refund than was captured | The database check refuses it | M10 | — |

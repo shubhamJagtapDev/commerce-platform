@@ -506,6 +506,7 @@ CREATE TABLE payment.payment_attempt (
         CONSTRAINT payment_attempt_provider_payment_id_key UNIQUE
         CONSTRAINT payment_attempt_provider_payment_id_format CHECK (provider_payment_id ~ '^pi_'),
     decline_code         varchar(64),
+    create_refused_code  varchar(64),       -- Q15: Stripe refused the create (4xx); no PaymentIntent exists
     intent_closed_at     timestamptz,       -- C1: the provider accepted our cancel
     live                 boolean GENERATED ALWAYS AS (
                              status IN ('CREATED', 'UNKNOWN')
@@ -519,9 +520,15 @@ CREATE TABLE payment.payment_attempt (
             WHEN 'DECLINED'    THEN true
             ELSE                    intent_closed_at IS NULL
         END),
-    -- Only an answer about a PaymentIntent settles an attempt, so a settled attempt has its ID.
-    CONSTRAINT payment_attempt_settled_has_intent
-        CHECK (status IN ('CREATED', 'UNKNOWN') OR provider_payment_id IS NOT NULL),
+    -- A settled attempt names its PaymentIntent. The one exception (Q15): Stripe refused the
+    -- create, so no PaymentIntent exists, and the refusal code takes the ID's place.
+    -- Exactly one of the two for NOT_CHARGED; a lost ID with no code is refused.
+    CONSTRAINT payment_attempt_settled_has_intent CHECK (
+        CASE
+            WHEN status IN ('CREATED', 'UNKNOWN') THEN create_refused_code IS NULL
+            WHEN status = 'NOT_CHARGED' THEN (provider_payment_id IS NULL) = (create_refused_code IS NOT NULL)
+            ELSE provider_payment_id IS NOT NULL AND create_refused_code IS NULL   -- DECLINED, SUCCEEDED
+        END),
     CONSTRAINT payment_attempt_decline_code_only_declined
         CHECK (decline_code IS NULL OR status = 'DECLINED')
 );
@@ -539,6 +546,8 @@ CREATE TABLE payment.payment_attempt (
 - **Provider keys are not the Pay key.** `provider_create_key` and `provider_confirm_key` are our own UUIDs, made once per attempt in T2 and sent as Stripe's `Idempotency-Key` header. `recover` replays a lost create with `provider_create_key` (M4). `provider_confirm_key` is reused only by the SDK's retries inside one confirm call; we never replay a confirm (M3). The shopper's Pay key never reaches Stripe.
 - **One attempt per order (M1, F33).** `payment_attempt_one_per_order` is the database backstop for C8. Suppose two Pay requests with different keys reach T2 at the same moment, and a code path skipped the order lock. The second insert still waits on the unique index, then fails. The test run showed it (section 12).
 - **`intent_closed_at` (C1)** records "the provider accepted our cancel". `payment_attempt_intent_closed` allows it per status: required for `NOT_CHARGED`, either for `DECLINED`, and empty for the rest. A `PaymentIntent` that succeeded cannot be cancelled, and `CREATED` or `UNKNOWN` would no longer be that status once closed.
+- **A refused create (Q15).** Stripe can refuse a create call with a `4xx` (for example, a bad parameter from a bug in our code, or a refund of a charge that someone already refunded in the Dashboard). Then no PaymentIntent or refund object exists, so there is no `pi_` or `re_` ID to store. Without an exception, the attempt could never become `NOT_CHARGED` (it would stay live and hold the stock), and the refund could never become `FAILED`. `create_refused_code` stores Stripe's error code, and the `CASE` checks require **exactly one** of the ID and the code. So a bug that loses the ID is still refused: a missing ID is allowed only when a recorded refusal explains it. A refused create means a `4xx` other than `409`, `429` and `idempotency_error`; those three stay "unknown" (`domain-and-states.md`, section 5).
+  - *Why a new column and not a reused one:* `decline_code` and `failure_reason` already mean something else (a decline of a real PaymentIntent; the failure of a real refund). Reusing them would make "exactly one of ID and code" impossible to state. A `NULL` column costs nothing on disk: PostgreSQL marks it with one bit in the row's null bitmap. Measured on PostgreSQL 18.4 with 200,000 attempts and 20,000 refunds: table size and average row size unchanged (section 12).
 - **`live` (Q7)** is a stored generated column. It is the one database definition of "live attempt" (`domain-and-states.md`, section 2). The release rule, the cancel reply, the gauge, the alert and the test helper all read it. PostgreSQL computes it on every write; the application cannot set it. It is `STORED`, because PostgreSQL 18's default `VIRTUAL` column cannot be indexed. 💡 [Concept →](postgres-concepts.md#4-generated-columns)
 - **Provider keys are stored, not derived** from the attempt ID. A change to a derivation rule between two deploys would make a replay use a different key while an attempt is `UNKNOWN`.
 - 💡 **`UNIQUE` and `NULL`.** `provider_payment_id` is empty until T3. A `UNIQUE` constraint treats each `NULL` as distinct, so many attempts without an ID are allowed. [Concept →](postgres-concepts.md#5-unique-indexes-nulls-and-the-unique-index-wait)
@@ -559,6 +568,7 @@ CREATE TABLE payment.refund (
         CONSTRAINT refund_provider_refund_id_key UNIQUE
         CONSTRAINT refund_provider_refund_id_format CHECK (provider_refund_id ~ '^re_'),
     failure_reason           varchar(64),
+    create_refused_code      varchar(64),     -- Q15: Stripe refused the create (4xx); no refund object exists
     failed_at                timestamptz,
     failure_handled_at       timestamptz,     -- a person closed the FAILED case (process is map fog)
     created_at               timestamptz NOT NULL,
@@ -566,9 +576,14 @@ CREATE TABLE payment.refund (
     CONSTRAINT refund_failed_at_iff_failed CHECK ((status = 'FAILED') = (failed_at IS NOT NULL)),
     CONSTRAINT refund_failure_reason_only_failed CHECK (failure_reason IS NULL OR status = 'FAILED'),
     CONSTRAINT refund_handled_only_failed CHECK (failure_handled_at IS NULL OR status = 'FAILED'),
-    -- M11: a refund leaves PENDING only on a provider answer, which names the refund.
-    CONSTRAINT refund_settled_has_provider_id
-        CHECK (status = 'PENDING' OR provider_refund_id IS NOT NULL)
+    -- M11: a refund leaves PENDING only on a provider answer. The answer names the refund,
+    -- or (Q15) refuses to create it: then the refusal code takes the ID's place.
+    CONSTRAINT refund_settled_has_provider_id CHECK (
+        CASE
+            WHEN status = 'PENDING' THEN create_refused_code IS NULL
+            WHEN status = 'FAILED'  THEN (provider_refund_id IS NULL) = (create_refused_code IS NOT NULL)
+            ELSE provider_refund_id IS NOT NULL AND create_refused_code IS NULL   -- SUCCEEDED
+        END)
 );
 
 -- M10: refunds of an attempt never exceed its captured amount; only SUCCEEDED attempts refund.
@@ -683,7 +698,7 @@ Invariant IDs are from [`hld.md`, section 2](hld.md#2-invariants). "Database" me
 | **M8** "no money taken" only after the cancel worked | `payment_attempt_intent_closed`: `NOT_CHARGED` requires `intent_closed_at` | `CHECK` | Set `NOT_CHARGED` only after the cancel | F07 |
 | **M10** refunds ≤ captured amount | `refund_within_captured_amount` | Trigger (`check_violation`) | — | Global invariant 3; section 12 |
 | **M10** refund only a charged attempt | `refund_needs_succeeded_attempt` | Trigger (`check_violation`) | — | Section 12 |
-| **M11** leaves `PENDING` only on a provider answer | `refund_settled_has_provider_id` | `CHECK` | — | F21 |
+| **M11** leaves `PENDING` only on a provider answer | `refund_settled_has_provider_id` (an ID, or a refusal code, Q15) | `CHECK` | — | F21, F34 |
 | **M12** `FAILED` is final and alerts | `refund_failed_at_iff_failed`, `refund_handled_only_failed` | `CHECK` | Guarded update; alert | F22 |
 | **M14** money is minor units + INR | `bigint` + `*_currency_inr`, `*_positive` | `CHECK` | `Money` type | Unit tests |
 | **M15** the token is never stored | No token column, and nothing derived from the token (Q10) | Absence | — | Review |
@@ -846,7 +861,7 @@ UPDATE ordering.orders SET next_check_at = :now + interval '2 minutes'
                ORDER BY next_check_at
                LIMIT 50
                FOR NO KEY UPDATE SKIP LOCKED)
-RETURNING id;
+RETURNING id, next_check_at;          -- next_check_at = the stored lease value, passed to recover
 ```
 
 `SKIP LOCKED` passes over orders that another worker or a request holds. Two instances get different orders (EC39). 💡 [Concept →](postgres-concepts.md#12-skip-locked-leases)
@@ -862,7 +877,7 @@ UPDATE ordering.orders
  WHERE id = :orderId;                                            -- under the order lock
 ```
 
-The test is in the `SET`, not in the `WHERE`, because the same statement can also change the status (for example to `PAYMENT_UNKNOWN`), and that change must still happen. A write of `NULL` (the order is settled) needs no test. The doorbell's own `UPDATE` takes the row lock, so under `READ COMMITTED` the `CASE` reads the newest value. `:claimedLease` is the value that the claim wrote, and the job and the immediate path pass it to `recover`.
+The test is in the `SET`, not in the `WHERE`, because the same statement can also change the status (for example to `PAYMENT_UNKNOWN`), and that change must still happen. A write of `NULL` (the order is settled) needs no test. The doorbell's own `UPDATE` takes the row lock, so under `READ COMMITTED` the `CASE` reads the newest value. `:claimedLease` is the value that the claim's `RETURNING` gave back, as stored. It is not the value that Java computed: PostgreSQL keeps microseconds, a Java `Instant` can hold nanoseconds, and a value recomputed or compared in Java may never match. A miss is safe (the order is checked again after the lease) but it would stop the backoff from growing. COM-106 adds a test.
 
 ### 7.6 Allocate and release (lock order S7)
 
@@ -969,8 +984,9 @@ The product owner confirmed each choice in the COM-104 grilling session on 2026-
 | Q12 | A claimed checkout key with no answer at commit | Refused by the deferred constraint trigger `checkout_request_has_outcome` |
 | Q13 | Refund facts for the gauge and the record | `refund.failure_handled_at` and the refund `reason` values |
 | Q14 | C2 in the database | `orders_cancel_request_outcome` |
+| Q15 | A create that Stripe refuses (`4xx`), found in the PR #20 review | `create_refused_code` on `payment_attempt` and `refund`. A refused create settles the attempt as `NOT_CHARGED` or the refund as `FAILED` with no provider ID; the checks require exactly one of the ID and the code. Amends DEC-004 rule 6 and DEC-005 rule 11 |
 
-Q12 to Q14 follow one rule of this design: when the database can hold an invariant, or a fact that an invariant needs, it does. Q11 is the other side: the database does not keep a rule that can never refuse a row.
+Q12 to Q15 follow one rule of this design: when the database can hold an invariant, or a fact that an invariant needs, it does. Q11 is the other side: the database does not keep a rule that can never refuse a row.
 
 ## 11. Open points
 
@@ -1026,6 +1042,11 @@ Run on 2026-12-10 against a throwaway `postgres:18.4` container.
 | C2 (re-run 2026-12-11, PR #20 review): `CONFIRMED` with `cancel_requested_at` set | The first `OR` form **accepted** the row (`false OR false OR NULL`). The `CASE` form refused it |
 | C2: `CANCELLED (PAYMENT_DECLINED)` with a cancel request | Refused by both forms |
 | C2: `CANCELLED (CUSTOMER_CANCELLED)`, or `PAYMENT_UNKNOWN`, with a cancel request | Accepted, as intended |
+| Q15: `NOT_CHARGED` with no `pi_` and no code (a lost ID) | Refused by `payment_attempt_settled_has_intent` |
+| Q15: `NOT_CHARGED` with no `pi_` and code `amount_too_small` | Accepted; `live = false` |
+| Q15: `NOT_CHARGED` with both a `pi_` and a code; `DECLINED` with a code and no `pi_` | Both refused |
+| Q15: refund `PENDING` → `FAILED` with no `re_` and no code; then with code `charge_already_refunded` | Refused; then accepted |
+| Q15: storage of the new `NULL` column (200,000 attempts, 20,000 refunds, after `VACUUM FULL`) | Table size and average row size unchanged (176 and 152 bytes) |
 | Lease-guarded backoff (2026-12-11): claim 2 orders, the doorbell sets "now" on one, then one `UPDATE` sets `PAYMENT_UNKNOWN` and the backoff on both | Both became `PAYMENT_UNKNOWN`. The rung order kept the doorbell time; the other got the backoff |
 | F33: a 2nd attempt for one order | Refused by `payment_attempt_one_per_order` |
 | `CREATE UNIQUE INDEX CONCURRENTLY … WHERE live` | Built outside a transaction; refused inside one |

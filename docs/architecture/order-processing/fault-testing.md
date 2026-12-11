@@ -229,6 +229,7 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 | F30-paid-but-no-stock | A payment succeeds, but the order's stock is gone because of a bug or a manual edit. We cancel, refund and notify. | core | J | S7 | planned |
 | F31-saved-500-on-create | Stripe saves an internal error for our create key, so every retry gets the same error. The attempt never resolves. | core | J | S5, S7 | known gap |
 | F32-lost-refund-failed-webhook | A refund fails at Stripe after it succeeded, and that event is lost. Nobody notices. | core | J | S7 | known gap |
+| F34-create-refused | Stripe refuses our create call with a `4xx`, so no PaymentIntent or refund exists. The attempt or refund still reaches a final state, and the stock is released. | core | J | S5, S7 | planned |
 | F33-concurrent-duplicate-pay | The shopper clicks Pay twice on one order: with two keys at the same moment, or with the same key while the first payment is still at Stripe. One attempt, one charge, and a replay never calls Stripe. | core | J | S4 | planned |
 
 ## 8. Scenarios in detail
@@ -540,6 +541,20 @@ STEP 3  The create reply arrives. T3 locks the order, saves the ID and sees
 - **Variant (c), the same key after success:** After variant (a) or a normal Pay ends `CONFIRMED`, send Pay again with the same key.
 - **Expected (c):** `201 CONFIRMED` from the current order state (C9). The journal shows no new calls.
 
+#### F34-create-refused
+
+- **Why:** A create that Stripe refuses with a `4xx` creates nothing, so there is no `pi_` or `re_` ID. Before Q15, the schema allowed `NOT_CHARGED` and `FAILED` only with that ID: the attempt stayed live and held the stock for ever, and the refund stayed `PENDING` for ever. PR #20 review, Q15.
+- **Variant (a), PaymentIntent create refused:** `payment_intent.create → error 400 parameter_invalid_integer`, 1 time. Check out 1 × `SKU-1` and Pay.
+- **Expected (a):**
+  1. Order `CANCELLED (PAYMENT_NOT_COMPLETED)`.
+  2. Attempt `NOT_CHARGED`, no PaymentIntent ID, `create_refused_code = parameter_invalid_integer`, `live = false`.
+  3. `reserved 0`; reservation `RELEASED`.
+  4. No refund.
+  5. Journal: 1 create (`400`), 0 confirms, 0 charges. One `ERROR` log line.
+- **Variant (b), refund create refused:** Start from F20 (a). `refund.create → error 400 charge_already_refunded`, 1 time.
+- **Expected (b):** Refund `FAILED`, no refund ID, `create_refused_code = charge_already_refunded`; the failed-refunds gauge counts it; the order is settled. Journal: 1 refund create (`400`), 0 refunds.
+- **Not this scenario:** `409`, `429` and `idempotency_error` stay "unknown" and are retried (F21).
+
 ### Refunds
 
 All refund scenarios start from F20 variant (a), because it is the normal I1 path that creates a refund. They keep its drop rule for `webhook.payment_intent.succeeded`. Refund webhooks (`refund.*`) are not dropped unless a scenario says so.
@@ -662,9 +677,9 @@ Build F00 first. Then each slice is done when its scenarios pass. A scenario tha
 | S2 checkout, reserve, idempotency | F01, F02, F03 |
 | S3 stripe-mock v1 | (stripe-mock's own tests; no order-service scenario) |
 | S4 payment attempt, gateway, adapter | F00 (without the notification check), F10, F19, F33 |
-| S5 recovery job | F04, F05, F06, F07, F08, F09, F11, F12, F18, F24, F25, F27, F31 (a) |
+| S5 recovery job | F04, F05, F06, F07, F08, F09, F11, F12, F18, F24, F25, F27, F31 (a), F34 (a) |
 | S6 webhook doorbell | F13, F14, F15, F16, F28, F29 |
-| S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32 |
+| S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32, F34 (b) |
 | S8 in-app notifications | F26; add the notification check to F00 and F25 |
 | S10 Postman and fault flows | The `P` scenarios as Postman fault flows |
 | S11 prototype UI | The `U` scenarios as demos |
@@ -750,6 +765,7 @@ An example of how it reads after I2 (illustrative values only):
 | F31-saved-500-on-create | | | | | | | |
 | F32-lost-refund-failed-webhook | | | | | | | |
 | F33-concurrent-duplicate-pay | | | | | | | |
+| F34-create-refused | | | | | | | |
 
 ## 12. Adding scenarios in a later iteration
 
