@@ -203,6 +203,14 @@ paths:
         the current attempt and order with the same status rules, and adds
         Idempotency-Replayed. Pay never replies idempotency-key-in-progress. The token is
         used once and never stored or logged; the amount comes from the order.
+        The checks run in this order, and the first match answers:
+        (1) token format, before the order lock: 400;
+        (2) the same Pay key as the order's attempt: the replay answer, and no other check runs
+        (a shopper who was charged always learns it, even after expiresAt);
+        (3) the order is not AWAITING_PAYMENT: 409 reservation-expired if it is CANCELLED
+        RESERVATION_EXPIRED, else 409 order-not-payable;
+        (4) the clock is at or past expiresAt: 409 reservation-expired;
+        (5) the order already has an attempt: 409 payment-already-attempted.
       parameters:
         - $ref: "#/components/parameters/OrderId"
         - $ref: "#/components/parameters/IdempotencyKey"
@@ -218,9 +226,11 @@ paths:
       responses:
         "200":
           description: >-
-            The order ended cancelled for a reason other than a failed payment:
-            CUSTOMER_CANCELLED (a cancel request came first; not charged, or charged and
-            refunded) or STOCK_UNAVAILABLE (charged and refunded).
+            The order is CANCELLED and the card was not declined. Either it was never
+            charged because a cancel request came first (CUSTOMER_CANCELLED, C14), or it was
+            charged and the charge is refunded (CUSTOMER_CANCELLED, STOCK_UNAVAILABLE, or a
+            late success on an order already cancelled for any reason, EC50). A decline is
+            always 402, also after a cancel request.
           headers:
             Idempotency-Replayed:
               $ref: "#/components/headers/IdempotencyReplayed"
@@ -261,8 +271,9 @@ paths:
         "402":
           description: >-
             No money moved. payment-declined: the card was declined (the order is CANCELLED
-            PAYMENT_DECLINED, or still AWAITING_PAYMENT while its PaymentIntent cancel is
-            retried). payment-not-completed: the payment never went through (CANCELLED
+            PAYMENT_DECLINED; CANCELLED CUSTOMER_CANCELLED when a cancel request came first,
+            C2; or still AWAITING_PAYMENT while its PaymentIntent cancel is retried, C1).
+            payment-not-completed: the payment never went through (CANCELLED
             PAYMENT_NOT_COMPLETED).
           headers:
             Idempotency-Replayed:
@@ -279,10 +290,12 @@ paths:
           $ref: "#/components/responses/OrderNotFound"
         "409":
           description: >-
-            Nothing happened and the provider was not called. reservation-expired: the
-            request came after expiresAt. order-not-payable: the order is not
-            AWAITING_PAYMENT. payment-already-attempted: the order already has an attempt
-            with another Pay key.
+            Nothing happened and the provider was not called. Never sent to a same-key
+            replay. reservation-expired: the request came at or after expiresAt, or the
+            expiry job already cancelled the order (RESERVATION_EXPIRED). order-not-payable:
+            the order is not AWAITING_PAYMENT for any other reason. payment-already-attempted:
+            the order already has an attempt with another Pay key. The check order is in the
+            operation description.
           headers:
             Cache-Control:
               $ref: "#/components/headers/NoStore"
@@ -581,6 +594,9 @@ components:
             status: 404
             code: ORDER_NOT_FOUND
     RequestTooLarge:
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
       description: The body is above the limit (16 KiB; 256 KiB for the webhook).
       content:
         application/problem+json:
@@ -592,6 +608,9 @@ components:
             status: 413
             code: REQUEST_TOO_LARGE
     UnsupportedMediaType:
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
       description: The body is not application/json.
       content:
         application/problem+json:
@@ -603,6 +622,9 @@ components:
             status: 415
             code: UNSUPPORTED_MEDIA_TYPE
     InternalError:
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
       description: >-
         A defect, for example two order-number collisions in a row. Not a final reply for
         the checkout key: the UI keeps the key.
@@ -802,6 +824,7 @@ components:
           format: uuid
         orderNumber:
           type: string
+          pattern: "^ORD-[0-9]{4}-[0-9A-HJKMNP-TV-Z]{6}$"
         status:
           $ref: "#/components/schemas/OrderStatus"
         cancelReason:
@@ -876,6 +899,11 @@ components:
           format: uuid
         orderNumber:
           type: string
+          pattern: "^ORD-[0-9]{4}-[0-9A-HJKMNP-TV-Z]{6}$"
+          description: >-
+            The order number, stored on the notification when the order is confirmed (A22).
+            It never changes after checkout. Format from schema.md orders_order_number_format.
+          example: ORD-2612-7KQ3M9
         createdAt:
           type: string
           format: date-time

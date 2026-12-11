@@ -32,6 +32,9 @@ paths:
       description: Availability is advisory only; only the reservation at checkout decides.
       responses:
         "200":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: Every seeded product (the seed data is map fog).
           content:
             application/json:
@@ -50,6 +53,9 @@ paths:
       description: The UI picks one and sends its ID as X-Customer-Id.
       responses:
         "200":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: Every seeded customer (the seed data is map fog).
           content:
             application/json:
@@ -75,6 +81,9 @@ paths:
       summary: Read the stock counters.
       responses:
         "200":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: One row per SKU.
           content:
             application/json:
@@ -108,6 +117,9 @@ paths:
         - $ref: "#/components/parameters/OrderId"
       responses:
         "200":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: The order, its attempts and refunds with provider data, and the stripe-mock journal.
           content:
             application/json:
@@ -148,6 +160,9 @@ paths:
                   times: 1
       responses:
         "204":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: stripe-mock stored the rule.
         "404":
           $ref: "#/components/responses/NotFound"
@@ -160,8 +175,9 @@ paths:
       security: []
       summary: End one order's hold soon, for demos.
       description: >-
-        Sets expiresAt to now + expiresInSeconds. Other orders keep 10 minutes. The normal
-        expiry job does the work.
+        Sets expiresAt to now + expiresInSeconds. It only shortens a hold: the new expiresAt
+        must be earlier than the current one, so no hold passes the 10-minute TTL
+        (DEC-004 rule 12). Other orders keep 10 minutes. The normal expiry job does the work.
       parameters:
         - $ref: "#/components/parameters/OrderId"
       requestBody:
@@ -177,15 +193,26 @@ paths:
                   type: integer
                   minimum: 1
                   maximum: 600
+                  description: >-
+                    Seconds from now. 600 is the 10-minute TTL (DEC-004 rule 12). A value that
+                    would end the hold later than the current expiresAt gets 409.
             example:
               expiresInSeconds: 30
       responses:
         "204":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: The new expiresAt is saved.
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: The order is not AWAITING_PAYMENT, or it has a live attempt.
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
+          description: >-
+            The order is not AWAITING_PAYMENT, it has a live attempt, or the new expiresAt
+            would be later than the current one.
           content:
             application/problem+json:
               schema:
@@ -212,15 +239,30 @@ paths:
           required: true
           schema:
             type: string
-            pattern: "^[a-z0-9-]{1,64}$"
+            description: >-
+              The fixed names in fault-testing.md section 5 ("Fault point names"). A new
+              point adds a value here.
+            enum:
+              - after-attempt-created-commit
+              - after-confirm-reply-before-save
+              - confirm-transaction-before-commit
+              - recover-after-claim
           examples:
             afterConfirmReply:
               value: after-confirm-reply-before-save
       responses:
         "204":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: The point is armed.
         "404":
-          description: No fault point with this name.
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
+          description: >-
+            No fault point with this name is registered in the running service (for example,
+            the fault-injection profile is not active).
           content:
             application/problem+json:
               schema:
@@ -244,6 +286,9 @@ paths:
         scheduled run.
       responses:
         "200":
+          headers:
+            Cache-Control:
+              $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: The run finished.
           content:
             application/json:
@@ -273,6 +318,9 @@ components:
         format: uuid
   responses:
     NotFound:
+      headers:
+        Cache-Control:
+          $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
       description: No such order.
       content:
         application/problem+json:
@@ -356,11 +404,15 @@ components:
     DevRefund:
       type: object
       additionalProperties: false
-      required: [refundId, amount, status, providerRefundId, failureHandledAt]
+      required: [refundId, reason, amount, status, providerRefundId, failureReason, createRefusedCode, failureHandledAt]
       properties:
         refundId:
           type: string
           format: uuid
+        reason:
+          type: string
+          enum: [CUSTOMER_CANCELLED, LATE_SUCCESS, STOCK_UNAVAILABLE]
+          description: Why the refund exists (schema.md refund_reason). F17 checks it.
         amount:
           $ref: "#/components/schemas/Money"
         status:
@@ -368,6 +420,12 @@ components:
           enum: [PENDING, SUCCEEDED, FAILED]
         providerRefundId:
           type: [string, "null"]
+        failureReason:
+          type: [string, "null"]
+          description: The provider failure reason of a FAILED refund.
+        createRefusedCode:
+          type: [string, "null"]
+          description: Stripe refused the create (Q15), so no refund object exists. F34 (b) checks it.
         failureHandledAt:
           type: [string, "null"]
           format: date-time

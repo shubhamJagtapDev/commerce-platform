@@ -1,7 +1,7 @@
 # Order processing I1 — Flows
 
 > **Status:** Proposed, 2026-12-08 ([COM-103](https://shubhamjagtap.atlassian.net/browse/COM-103))
-> **Amended:** 2026-12-11 (COM-105): section 0 holds the final statuses; the checkout flow uses `409` for a changed price and for insufficient stock, and `422` only for a reused checkout key; the webhook path is `/webhooks/stripe`. See [`api.md`](api.md).
+> **Amended:** 2026-12-11 (COM-105): section 0 holds the final statuses; the checkout flow uses `409` for a changed price and for insufficient stock, and `422` only for a reused checkout key; the webhook path is `/webhooks/stripe`; EC47 is `200`; section 2 gives the Pay check order (A23): a `CANCELLED (RESERVATION_EXPIRED)` order answers `409 reservation-expired`. See [`api.md`](api.md).
 > **Companion documents:** [`hld.md`](hld.md) (invariants, modules, recovery, edge cases), [`domain-and-states.md`](domain-and-states.md) (states and allowed combinations)
 
 Each flow is a diagram plus short text. `EC` numbers are edge cases in [`hld.md`, section 11](hld.md#11-edge-cases). `F` numbers are fault scenarios in [`fault-testing.md`](fault-testing.md). `C` numbers are choices in [`hld.md`, section 12](hld.md#12-choices-this-design-makes).
@@ -118,7 +118,7 @@ sequenceDiagram
 - The charge amount is the order's saved total (M6).
 - In the I1 core an order has one attempt. A second Pay gets `409`, unless it replays the same key (EC13, C8). T2 locks the order, checks for an attempt and inserts it in one transaction, so two Pay requests at the same moment cannot both create one (F33).
 - **A Pay replay never calls the provider (C8a).** It answers from the attempt and the order: `CREATED` or `UNKNOWN` gets `202` with the current order; `DECLINED` gets `402`, as the first reply did; `NOT_CHARGED` gets the cancelled order; `SUCCEEDED` gets `201` for `CONFIRMED`, else the cancelled order (C9). The token in a repeated request is ignored: after a reload, Stripe.js makes a new `ctoken_`, and the request is still the same payment (COM-104, Q10). The UI then shows the order status, not "Payment failed".
-- The checks in T2, in order: token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409 order-not-payable`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`). So a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`.
+- The checks in T2, in order (A23 in [`api.md`, 3.3](api.md#33-post-apiv1ordersorderidpayment-attempts)): token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409 reservation-expired` if the order is `CANCELLED (RESERVATION_EXPIRED)`, else `409 order-not-payable`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`). The replay comes first, so a charged shopper always learns it, also after `expiresAt`. So a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`.
 - **Cancel before confirm (C14).** If T3 finds `cancel_requested_at` set, the request sends no confirm. It cancels the PaymentIntent and closes the attempt as `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)`. If that cancel fails, the attempt stays `CREATED`, the reply is `202`, and `recover` settles it after the grace period. See [section 8](#8-customer-cancel).
 - Only this request confirms (M15). The UI makes the Pay key once per order and keeps it (C12b).
 
@@ -335,7 +335,7 @@ sequenceDiagram
 | Live attempt, cancel before the confirm was sent | `202` | T3 sends no confirm: `NOT_CHARGED`, `CANCELLED (CUSTOMER_CANCELLED)`, no refund (C14) | F20 (d) |
 | Success learned before the cancel | `409` | `CONFIRMED` | F20 (c) |
 | Cancel again while a request is open | `202`, same body | No change; the first `cancel_requested_at` stays | EC46 |
-| Cancel on a `CANCELLED` order | Current order (status from COM-105) | No change; the original reason stays | EC47 |
+| Cancel on a `CANCELLED` order | `200`, current order | No change; the original reason stays | EC47 |
 
 - A cancel is one field on the order (`cancel_requested_at`), and the path `/cancellation` is singular. A repeat cancel never creates a second cancellation, so cancel needs no idempotency key (C10).
 - While `cancel_requested_at` is set and the order is not final, the shopper sees "Cancelling…" (C10b).

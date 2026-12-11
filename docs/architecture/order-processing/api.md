@@ -187,7 +187,7 @@ stateDiagram-v2
 | Situation | Reply |
 | --- | --- |
 | New key | The normal reply |
-| Same key, the first request finished | The same status as the first reply + `Idempotency-Replayed: true`. Checkout: the **current** order, or the stored stock answer, or `price-changed` with **current** prices (Q4b). Pay: the C8a answer from the current attempt and order |
+| Same key, the first request finished | `Idempotency-Replayed: true`. Checkout: the same status as the first reply, with the **current** order, or the stored stock answer, or `price-changed` with **current** prices (Q4b). Pay: the status comes from the **current** attempt and order (C8a), so it can differ from the first reply. Example: a first `202` becomes `201` once the charge is known |
 | Same key, the first checkout still runs | `409 idempotency-key-in-progress` + `Retry-After: 1`. Pay never gets this: its attempt row is the lock (C8a) |
 | Same checkout key, different body | `422 idempotency-key-reused-with-different-request` |
 | Retention | Checkout keys: 24 hours (`schema.md`, section 8). After that, the same key is a new checkout. Pay keys live on the attempt |
@@ -411,33 +411,51 @@ Content-Type: application/json
 
 ```mermaid
 flowchart TD
-    P["Pay"] --> V{"Checks before any attempt<br/>(under the order lock)"}
-    V -->|"bad token format"| R400["400 invalid-request"]
-    V -->|"past expiresAt"| R409a["409 reservation-expired"]
-    V -->|"order not AWAITING_PAYMENT"| R409b["409 order-not-payable"]
-    V -->|"attempt exists, new key"| R409c["409 payment-already-attempted"]
-    V -->|"attempt exists, same key"| REPLAY["answer from the attempt<br/>(C8a) + Idempotency-Replayed"]
-    V -->|"ok"| ATT["attempt CREATED → provider"]
+    P["Pay"] --> C1{"1. token format ok?<br/>(before the lock)"}
+    C1 -->|"no"| R400["400 invalid-request"]
+    C1 -->|"yes: take the order lock"| C2{"2. same Pay key as<br/>the order's attempt?"}
+    C2 -->|"yes"| REPLAY["answer from the attempt<br/>(C8a) + Idempotency-Replayed"]
+    C2 -->|"no"| C3{"3. order<br/>AWAITING_PAYMENT?"}
+    C3 -->|"no: CANCELLED<br/>(RESERVATION_EXPIRED)"| R409a["409 reservation-expired"]
+    C3 -->|"no: any other state"| R409b["409 order-not-payable"]
+    C3 -->|"yes"| C4{"4. clock before<br/>expiresAt?"}
+    C4 -->|"no"| R409a
+    C4 -->|"yes"| C5{"5. order has<br/>an attempt?"}
+    C5 -->|"yes (another key)"| R409c["409 payment-already-attempted"]
+    C5 -->|"no"| ATT["attempt CREATED → provider"]
     ATT --> OUT{"Outcome"}
     REPLAY --> OUT
     OUT -->|"charged, CONFIRMED"| R201["201 + Location + Order"]
     OUT -->|"not known yet"| R202["202 + Order"]
     OUT -->|"declined"| R402a["402 payment-declined<br/>reason + order"]
     OUT -->|"never charged"| R402b["402 payment-not-completed<br/>order"]
-    OUT -->|"cancelled for another reason"| R200["200 + Order"]
+    OUT -->|"cancelled, card not declined"| R200["200 + Order"]
 ```
+
+**The check order (A23).** The first match answers.
+
+1. Token format, before the lock → `400`.
+2. The same Pay key as the order's attempt → the replay answer (C8a). No other check runs.
+3. The order is not `AWAITING_PAYMENT` → `409 reservation-expired` if it is `CANCELLED (RESERVATION_EXPIRED)`, else `409 order-not-payable` (C8).
+4. The clock is at or past `expiresAt` → `409 reservation-expired` (EC11).
+5. The order has an attempt → `409 payment-already-attempted` (EC13).
+
+Two worked examples:
+
+- **The replay comes first.** The card is charged at 10:09:58. The save fails, and the shopper gets `503`. The UI retries with the same key at 10:10:03, after `expiresAt`. Check 2 answers from the attempt: `201`, or `202` while `recover` settles it. If the clock were checked first, a charged shopper would read "reservation expired".
+- **The expiry job wins the lock (F18 (b), EC34).** The job cancels the order at 10:10:00 (`RESERVATION_EXPIRED`). The Pay request then takes the lock with a new key. Check 3 answers `409 reservation-expired`, not `order-not-payable`, because the cause is the expiry. The UI shows the same "Your reservation expired" text in both race orders.
 
 | Status | Problem type | What happened to the money | Order after the request | Cases |
 | --- | --- | --- | --- | --- |
 | `201` | — | Charged | `CONFIRMED`. `Location: /api/v1/orders/{orderId}` | EC19 (after recovery), EC26, EC49 |
 | `202` | — | Not known yet | `AWAITING_PAYMENT` or `PAYMENT_UNKNOWN` with a live attempt | EC18–EC21, EC27, EC31, EC87; a rejected token whose PaymentIntent cancel failed (EC15); C14 when its cancel fails |
-| `402` | `payment-declined` | Not charged: the card was declined | `CANCELLED (PAYMENT_DECLINED)`, or still `AWAITING_PAYMENT` when the PaymentIntent cancel failed (C1) | EC16, EC17 |
+| `402` | `payment-declined` | Not charged: the card was declined | `CANCELLED (PAYMENT_DECLINED)`; `CANCELLED (CUSTOMER_CANCELLED)` when a cancel request came first (C2); or still `AWAITING_PAYMENT` when the PaymentIntent cancel failed (C1) | EC16, EC17, EC44 |
 | `402` | `payment-not-completed` | Not charged: the payment never went through | `CANCELLED (PAYMENT_NOT_COMPLETED)` | EC15, EC27a, EC32a |
-| `200` | — | Not charged, or charged and refunded | `CANCELLED (CUSTOMER_CANCELLED)` or `CANCELLED (STOCK_UNAVAILABLE)` | C14 (EC36a), EC50, EC51 |
+| `200` | — | Card not declined: not charged because a cancel request came first, or charged and refunded | Not charged: `CANCELLED (CUSTOMER_CANCELLED)` (C14). Refunded: `CANCELLED` with `CUSTOMER_CANCELLED`, `STOCK_UNAVAILABLE`, or any reason for a late success (EC50) | C14 (EC36a), EC50, EC51 |
 | `400` | `invalid-request` | Nothing happened | unchanged | EC14; missing key |
 | `404` | `order-not-found` | Nothing happened | — | Unknown order, or another customer's |
-| `409` | `reservation-expired` | Nothing happened; no attempt, no provider call | unchanged | EC11, EC34 |
-| `409` | `order-not-payable` | Nothing happened | unchanged | EC12 (new key) |
+| `409` | `reservation-expired` | Nothing happened; no attempt, no provider call | unchanged | EC11, EC34 (checks 3 and 4) |
+| `409` | `order-not-payable` | Nothing happened | unchanged | EC12 (new key; any state except `CANCELLED (RESERVATION_EXPIRED)`) |
 | `409` | `payment-already-attempted` | Nothing happened | unchanged | EC13, C8 (new key) |
 | `503` | `service-unavailable` | Depends on the step; never a double charge | — | EC79–EC81, EC87 |
 
@@ -537,6 +555,8 @@ Statuses: `200`, `400` (bad `after`, `limit` or customer), `503`.
 }
 ```
 
+`orderNumber` is stored on the notification row when the confirm transaction (T4) writes it (A22). The read uses one query on the `notification` schema and never reads `ordering`. The order number never changes after checkout, so the stored copy cannot go stale. In I3, an "order confirmed" event can carry the same value to a separate notification service (event-carried state transfer), and the consumer then needs no call back to `ordering`.
+
 `POST /api/v1/notifications/{notificationId}/read` → `204`. A repeat keeps the first `readAt` and returns `204` again. Another customer's notification → `404 notification-not-found`. There is no "mark all read" in I1. `type` has one value, `ORDER_CONFIRMED`; the notification for a cancelled or refunded order is map fog (F30).
 
 ### 3.7 `POST /webhooks/stripe`
@@ -578,8 +598,8 @@ All are in [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-pro
 | `GET /dev/stock` | `200 [{sku, onHand, reserved, available}]` | S2 | Stock counters |
 | `GET /dev/orders/{orderId}` | `200 {order, attempts, refunds, journal}` | S4 | Attempt status, `live`, `intentClosed`, raw `declineCode`, `createRefusedCode`, provider IDs; refunds with provider IDs; the stripe-mock journal for the order's scenario label |
 | `POST /dev/orders/{orderId}/faults` | `204` | S10 | Body `{operation, action, times}`; `times` is 1 or more with no upper limit, as in stripe-mock (F12 needs 20). The service adds the order's scenario label and forwards the rule to stripe-mock `POST /_control/faults`. The browser never calls stripe-mock |
-| `POST /dev/orders/{orderId}/expiry` | `204`, `409 expiry-change-not-allowed` | S5 | Body `{expiresInSeconds}` (1–600). `409` when the order is not `AWAITING_PAYMENT` or has a live attempt (EC76) |
-| `POST /dev/fault-points/{name}/arm` | `204`, `404 fault-point-not-found` | S10 | Needs `dev-ui` **and** `fault-injection`. Arms the point once; in the demo it calls `Runtime.halt` |
+| `POST /dev/orders/{orderId}/expiry` | `204`, `409 expiry-change-not-allowed` | S5 | Body `{expiresInSeconds}` (1–600; 600 is the TTL). It only shortens a hold. `409` when the order is not `AWAITING_PAYMENT`, has a live attempt (EC76), or the new `expiresAt` would be later than the current one (DEC-004 rule 12) |
+| `POST /dev/fault-points/{name}/arm` | `204`, `404 fault-point-not-found` | S10 | `name` is an `enum` of the four names in [`fault-testing.md`, section 5](fault-testing.md#fault-point-names). Needs `dev-ui` **and** `fault-injection`. Arms the point once; in the demo it calls `Runtime.halt` |
 | `POST /dev/recovery-runs` | `200 {claimed, settled}` | S5 | Runs `recoveryJob.runOnce()` now, with the same lease and grace rules. Postman uses it instead of waiting for the 30-second schedule (fault guide 8.1) |
 
 Both `faults` and `journal` work per order through the order's scenario label. How the label reaches `StripeAdapter` is map fog (DEC-007 open point); its design completes these two endpoints. The contract shapes do not depend on it.
@@ -639,7 +659,7 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 | A2 | `409` for `insufficient-stock` **and** `price-changed`. Test: would the same request succeed if the state changed? |
 | A3 | Keys in the `Idempotency-Key` header, 16–64 characters as the schema stores them, required on checkout and Pay; the UI uses `crypto.randomUUID()` |
 | A4 | `409 idempotency-key-in-progress` + `Retry-After: 1`; `422 idempotency-key-reused-with-different-request` (IETF draft). `422` has no other use |
-| A5 | A replay keeps its status and adds `Idempotency-Replayed: true`, also on same-key Pay answers |
+| A5 | A replay adds `Idempotency-Replayed: true`, also on same-key Pay answers. A checkout replay keeps its first status; a Pay replay takes its status from the current attempt and order (C8a) |
 | A6 | `CustomerIdResolver`: `X-Customer-Id` in I1, the relayed bearer token in I6. Ownership is checked from I1; another customer's resource is `404` |
 | A7 | One `Order` shape for every order reply; money `{amountMinor, currency}`; facts, not words; internals only in `/dev` |
 | A8 | Pay: the status tells the money story. `201`, `202`, `402 payment-declined`, new `402 payment-not-completed`, `200` for other cancelled outcomes |
@@ -656,8 +676,10 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 | A19 | Request bodies as in [3.1](#31-post-apiv1checkouts) and [3.3](#33-post-apiv1ordersorderidpayment-attempts); `Location` on both `201`s; `urn:commerce:problem:<type>`; `INR` only |
 | A20 | The whole contract is written now; slice cards and per-slice tags make it readable one slice at a time |
 | A21 | `order_line.product_name` stores the name at checkout, from the same `ProductPricing` reply as the price. Order reads never call the catalog |
+| A22 | `notification.order_number` stores the order number when T4 writes the notification. The notification read never reads `ordering` |
+| A23 | One Pay check order: token, same-key replay, status (`CANCELLED (RESERVATION_EXPIRED)` → `reservation-expired`), clock, attempt ([3.3](#33-post-apiv1ordersorderidpayment-attempts)) |
 
-**Amended by these choices:** DEC-004 rule 21 and HLD choice C12 (`422 price-changed` → `409`), DEC-006 (the final problem list), [`flows.md`, section 0](flows.md#0-http-statuses-used-in-the-flows) and the checkout flow, HLD EC2, EC5, EC47, EC64 and section 14, [`schema.md`](schema.md) (`order_line.product_name`, A21), the webhook path in the HLD, `flows.md` and DEC-007, [`security-seams.md`](security-seams.md) and the [query register](database-query-register.md).
+**Amended by these choices:** DEC-004 rule 21 and HLD choice C12 (`422 price-changed` → `409`), DEC-006 (the final problem list), [`flows.md`, section 0](flows.md#0-http-statuses-used-in-the-flows) and the checkout flow, the Pay check order in `flows.md` section 2 (A23), HLD EC2, EC5, EC47, EC64, C9 and section 14, [`schema.md`](schema.md) (`order_line.product_name`, A21; `notification.order_number`, A22), F03 and F16 in [`fault-testing.md`](fault-testing.md), the webhook path in the HLD, `flows.md` and DEC-007, [`security-seams.md`](security-seams.md) and the [query register](database-query-register.md).
 
 ## 7. Open points
 

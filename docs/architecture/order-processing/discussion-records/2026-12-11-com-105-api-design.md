@@ -16,6 +16,9 @@ This record keeps the options, worked examples and references behind each choice
 - [A20: how to write the contract](#a20-how-to-write-the-contract)
 - [A21: the product name on the order line](#a21-the-product-name-on-the-order-line)
 - [PR #21 review: limits checked against their sources](#pr-21-review-limits-checked-against-their-sources)
+- [PR #21 second review: consistency across documents](#pr-21-second-review-consistency-across-documents)
+- [A22: the order number on the notification](#a22-the-order-number-on-the-notification)
+- [A23: the Pay check order](#a23-the-pay-check-order)
 - [Documents amended](#documents-amended)
 - [Checks](#checks)
 
@@ -36,7 +39,8 @@ COM-105 API design
 │                          A11 cancel · A12 history (+ preview follow-up) · A13 notifications · A14 validation
 ├─ Round 3: edges ──────── A15 webhook · A16 dev surfaces · A17 database down · A18 caching · A19 bodies and URIs
 ├─ A20 how to write the contract (whole now, or per slice)
-└─ A21 product name snapshot (raised by a side agent after the files were written)
+├─ A21 product name snapshot (raised by a side agent after the files were written)
+└─ PR #21 second review: A22 order number snapshot · A23 Pay check order
 ```
 
 Each round asked only questions whose prerequisites were settled. For example, A12 (history paths) waited for A6, because `?customerId=` would disappear if identity moved to a header.
@@ -95,7 +99,7 @@ References: [IETF draft, error scenarios](https://datatracker.ietf.org/doc/html/
 
 **Options.** (a) The same status + `Idempotency-Replayed: true`. (b) `200` instead of `201`. (c) No marker.
 
-**Answer.** (a), also on every same-key Pay answer (C8a).
+**Answer.** (a), also on every same-key Pay answer (C8a). Clarified in the second PR #21 review: a checkout replay keeps its first status; a Pay replay takes its status from the current attempt and order, so a first `202` can become `201`.
 
 **Why.** The UI needs no new branch. A test can tell "one order + a replay" from "two new calls" without a second read. The Postman proof of "double-click → one order" becomes: two calls, one `orderId`, the header on the second. Catalog already does (a); Stripe sends `Idempotent-Replayed`.
 
@@ -324,6 +328,58 @@ Checked and kept, with their source: `sku` ≤ 64 and `product_name` ≤ 200 (sc
 
 **Lesson for later tickets:** a limit in a contract comes from the schema, a decision or a scenario, and the contract says which one. A pattern from another service is a starting point, not a source.
 
+## PR #21 second review: consistency across documents
+
+An Opus sub-agent ran `/code-review` on the PR. It checked the PR against the coding standard and against every document the PR amends. The product owner chose option A: fix everything in this PR, also in `flows.md`, `hld.md` and `fault-testing.md`.
+
+| # | Finding | Fix |
+| --- | --- | --- |
+| 1 | No single Pay check order. `flows.md` section 2 checked the status before the clock, so F18 (b) (the expiry job wins the lock) got `order-not-payable`, not the expected `reservation-expired`. The YAML did not say that a same-key replay comes first | A23 |
+| 2 | A decline after a cancel request (C2, EC44) had no defined status: the `200` text claimed every `CUSTOMER_CANCELLED` outcome, and the `402` text left it out | `402 payment-declined` names `CANCELLED (CUSTOMER_CANCELLED)`. `200` means "card not declined": not charged (C14), or charged and refunded, also EC50 for any reason |
+| 3 | `Notification.orderNumber` was required, but no query could fill it without a cross-schema read | A22 |
+| 4 | `api.md` said a Pay replay keeps its first status; C8a computes it from the current state | `api.md` 2.3 and A5 corrected |
+| 5 | The register had no rows for the dev products, customers, order view and expiry change; the dev stock row read one SKU; the order read did not say where `paymentInProgress` comes from | Rows added and corrected |
+| 6 | The register said the order lock carries `customer_id`, but its SQL did not | Two rows: "Lock the order (shopper)", scoped, for T2 and cancel; "Lock the order (internal)" for T3, T4, `recover` and dev |
+| 7 | The dev expiry change (1–600 s from now) could make a hold longer than the 10-minute TTL | It only shortens: a new `expiresAt` later than the current one gets `409 expiry-change-not-allowed` |
+| 8 | F03, F16, EC47 and C9 still said "status from COM-105" | Each names its status |
+
+Optional fixes taken: the Pay `200` text covers EC50; `Cache-Control: no-store` is declared on the `413`, `415` and `500` replies and on every dev reply; `DevRefund` shows `reason`, `failureReason` and `createRefusedCode` (F17, F34 (b)); the fault-point name is an `enum` of the four names in `fault-testing.md` section 5, so the `{1,64}` limit without a source is gone. The `orderNumber` pattern is also on `OrderSummary`.
+
+Not taken (optional): `400` on dev operations; a stated exception for the unbounded dev lists (the register rows say "dev only"); slice cards that list `413`, `415` and `500`; the "as in catalog" wording for `violations`.
+
+## A22. The order number on the notification
+
+**The problem.** The bell reply requires `orderNumber`, but `notification.notification` had no such column, and the application must not read across schemas (`schema.md`, section 3). The S8 builder had three bad choices: drop the field, join `ordering.orders`, or call `ordering` once per notification (N+1).
+
+**Options.** (A) Store the number on the notification row at confirm. (B) A batch lookup through an `ordering` port, as for the refund status in the history.
+
+| | A: snapshot | B: batch lookup |
+| --- | --- | --- |
+| Queries per page | 1 | 2 |
+| Schema change | One column | None |
+| Can the copy go stale? | No: the order number never changes after checkout | — |
+| Module dependency | None new: T4 already writes the notification | New: `notification` reads `ordering`, while `ordering` already writes `notification`. A cycle |
+
+**Answer.** A. T4 already holds the locked order, so it copies `order_number` into the row. The column has no format `CHECK`: `ordering` owns the format. This is the same idea as A21, and safer, because the value never changes.
+
+**The product owner's view.** In I3 the system becomes event-driven, with Kafka as the broker. Ordering then stores an "order confirmed" event and publishes it, and a separate notification service consumes it. Writing the notification directly in T4 is the simpler way to make I1 work. A22 fits that future: the event carries the order number (event-carried state transfer), so the consumer never calls back to `ordering`. The event design itself is I3 work.
+
+References: [microservices.io: database per service](https://microservices.io/patterns/data/database-per-service.html) · [Fowler: event-carried state transfer](https://martinfowler.com/articles/201701-event-driven.html)
+
+## A23. The Pay check order
+
+**The problem.** Two sources gave different results for one race. F18 (b): the expiry job cancels the order (`RESERVATION_EXPIRED`), then a Pay request takes the lock. `flows.md` checked the status first and answered `order-not-payable`; F18 (b) and the lock-order flow expect `reservation-expired`. Also, no source said that a same-key replay runs before the expiry check.
+
+**Answer.** The first match answers:
+
+1. Token format, before the lock → `400`.
+2. The same Pay key as the order's attempt → the replay answer (C8a). No other check runs.
+3. Not `AWAITING_PAYMENT` → `reservation-expired` for `CANCELLED (RESERVATION_EXPIRED)`, else `order-not-payable`.
+4. Clock at or past `expiresAt` → `reservation-expired`.
+5. An attempt exists → `payment-already-attempted`.
+
+**Why.** Check 2 comes first: a shopper who was charged at 10:09:58, got `503`, and retries at 10:10:03 must learn about the charge, not read "reservation expired". Check 3 splits by cause, so the shopper sees the same "Your reservation expired" text whichever side of the race wins the lock. C8 stays true: once a payment has moved the order on, the status check answers `order-not-payable`. The order lock reads `cancel_reason` for check 3.
+
 ## Documents amended
 
 | Document | Change |
@@ -331,11 +387,12 @@ Checked and kept, with their source: `sku` ≤ 64 and `product_name` ≤ 200 (sc
 | [DEC-004](../decisions/ORD-I1-DEC-004-checkout-reservation-and-states.md) rule 21 | `422 price-changed` → `409 price-changed` (A2) |
 | [DEC-006](../decisions/ORD-I1-DEC-006-testing-observability-ids-errors.md) | The final problem type list; the UI's `503` retry rule |
 | [DEC-007](../decisions/ORD-I1-DEC-007-stripe-mock.md) | Webhook path `POST /webhooks/stripe` |
-| [`hld.md`](../hld.md) | EC2, EC5, EC47, EC64, C12, the webhook path, section 14 (API done; drift test added to the LLD row) |
-| [`flows.md`](../flows.md) | Section 0 final statuses; checkout flow; webhook path and `400` |
-| [`schema.md`](../schema.md) | Section 11: the COM-105 point is done; `order_line.product_name` (A21) |
+| [`hld.md`](../hld.md) | EC2, EC5, EC47, EC64, C9, C12, the webhook path, section 14 (API done; drift test added to the LLD row) |
+| [`flows.md`](../flows.md) | Section 0 final statuses; checkout flow; webhook path and `400`; the Pay check order (A23); EC47 `200` |
+| [`fault-testing.md`](../fault-testing.md) | F03 `422`; F16 `400 webhook-signature-invalid` |
+| [`schema.md`](../schema.md) | Section 11: the COM-105 point is done; `order_line.product_name` (A21); `notification.order_number` (A22) |
 | [`security-seams.md`](../security-seams.md) | Final endpoint inventory; the `X-Customer-Id` seam; ownership in I1; new dev surfaces |
-| [`database-query-register.md`](../database-query-register.md) | Ownership rule; resolve the customer; history preview and refund batches; unread count; the guarded mark-as-read; names stored on `order_line`, no catalog call on reads (A21) |
+| [`database-query-register.md`](../database-query-register.md) | Ownership rule; resolve the customer; history preview and refund batches; unread count; the guarded mark-as-read; names stored on `order_line`, no catalog call on reads (A21); scoped shopper order lock; `order_number` on the notification (A22); dev endpoint rows |
 
 Earlier discussion records are history and were not changed; where they say `422 price-changed`, this record supersedes them.
 
