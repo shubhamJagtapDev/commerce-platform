@@ -33,7 +33,7 @@ These are drafts. The API design (COM-105) fixes the final codes and problem typ
 | `400 Bad Request` | The request itself is malformed | Bad payment token format (C5); the same SKU on two lines (C7); bad webhook signature (status in COM-105) |
 | `402 Payment Required` | The payment did not go through | The card was declined |
 | `409 Conflict` | The request clashes with the current state of the resource | Pay after expiry; Pay on an order that is not payable; a second Pay with a new key (`payment-already-attempted`, C8); cancel after `CONFIRMED`; a checkout key still in progress; maybe insufficient stock |
-| `422 Unprocessable Content` | The request is well formed, but its content breaks a business rule | Price changed; maybe insufficient stock; key reused with a different request (checkout or Pay) |
+| `422 Unprocessable Content` | The request is well formed, but its content breaks a business rule | Price changed; maybe insufficient stock; a checkout key reused with a different request (O2). A repeated Pay key never gets `422`: the token is ignored (C8a) |
 | `503 Service Unavailable` | We cannot serve now; the failure is temporary. Comes with `Retry-After` | The database is unavailable (C11b). The caller retries with the same key; the provider redelivers a webhook |
 
 ## 1. Checkout

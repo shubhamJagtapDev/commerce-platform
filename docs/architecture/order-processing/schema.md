@@ -369,10 +369,14 @@ CREATE TABLE ordering.orders (
     CONSTRAINT orders_due_until_final
         CHECK (status IN ('CONFIRMED', 'CANCELLED') OR next_check_at IS NOT NULL),
     -- C2, DEC-005 rule 12: a cancel request ends every outcome as CUSTOMER_CANCELLED.
+    -- CASE form: an OR form with "cancel_reason = 'CUSTOMER_CANCELLED'" is NULL for a
+    -- CONFIRMED order (no reason), and a CHECK passes on NULL (PR #20 review).
     CONSTRAINT orders_cancel_request_outcome
-        CHECK (cancel_requested_at IS NULL
-               OR status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN')
-               OR cancel_reason = 'CUSTOMER_CANCELLED'),
+        CHECK (CASE
+                   WHEN cancel_requested_at IS NULL THEN true
+                   WHEN status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN') THEN true
+                   ELSE status = 'CANCELLED' AND cancel_reason = 'CUSTOMER_CANCELLED'
+               END),
     CONSTRAINT orders_expiry_after_creation CHECK (expires_at > created_at)
 );
 ```
@@ -691,11 +695,11 @@ Invariant IDs are from [`hld.md`, section 2](hld.md#2-invariants). "Database" me
 | **O3** every non-final order is due | `orders_due_until_final` | `CHECK` | Every state change sets `next_check_at` | F04, F14, F27 |
 | **O5** final states | `orders_status` + guards | `CHECK` | Guarded changes | State tests |
 | **O6** one "order confirmed" per order | `notification_one_per_order_and_type` | `UNIQUE` | One confirm transaction | F26; global invariant 6 |
-| **C2** cancel request ⇒ `CUSTOMER_CANCELLED` | `orders_cancel_request_outcome` | `CHECK` | Success rule | F20 |
+| **C2** cancel request ⇒ `CUSTOMER_CANCELLED` | `orders_cancel_request_outcome` (`CASE` form; refuses `CONFIRMED` with a cancel request) | `CHECK` | Success rule | F20; section 12 |
 | Cancel reason only when cancelled | `orders_cancel_reason_iff_cancelled` | `CHECK` | — | State tests |
 | **C7** one line per SKU | `order_line_pkey (order_id, sku)` | `PRIMARY KEY` | `400` before T1 | EC5 |
 | **C1** a declined attempt with an open PaymentIntent is live | `live` expression | Generated column | — | F11 |
-| **W2** each event stored once | `provider_event` primary key | `PRIMARY KEY` | `ON CONFLICT DO NOTHING` | F13 |
+| **W2** each event stored once | `provider_event` primary key | `PRIMARY KEY` | `ON CONFLICT (event_id) DO NOTHING` | F13 |
 | **DEC-006** order number format and uniqueness | `orders_order_number_format`, `orders_order_number_key` | `CHECK`, `UNIQUE` | One retry on collision | Section 12 |
 | `reserved` = sum of `ACTIVE` reservations | — (crosses rows) | — | Reserve, allocate, release in one transaction | Allowed-combinations helper |
 | Total = sum of the lines × price | — (crosses rows) | — | T1 computes both from one price list | S2 checkout test |
@@ -753,7 +757,7 @@ BEGIN;
 SET LOCAL lock_timeout = '2s';                          -- value: COM-106
 INSERT INTO ordering.checkout_request (customer_id, checkout_key, request_hash, created_at)
 VALUES (:customerId, :key, :hash, :now)
-ON CONFLICT DO NOTHING;                                  -- 0 rows → read the row and replay
+ON CONFLICT (customer_id, checkout_key) DO NOTHING;     -- 0 rows → read the row and replay
 SET LOCAL lock_timeout = DEFAULT;                        -- stock waits are not "in progress"
 
 -- 2. Price check (ProductPricing). On a difference: outcome PRICE_CHANGED, COMMIT.
@@ -804,8 +808,8 @@ A plain `INSERT` that collides would abort T1, because any error aborts a Postgr
 
 ```sql
 BEGIN;
-SELECT status, expires_at, cancel_requested_at FROM ordering.orders
- WHERE id = :orderId FOR NO KEY UPDATE;                 -- 0 rows → 404
+SELECT status, expires_at, cancel_requested_at, total_amount FROM ordering.orders
+ WHERE id = :orderId FOR NO KEY UPDATE;                 -- 0 rows → 404; total_amount → attempt amount (M6)
 -- The clock is read now, after the lock (O8).
 SELECT id, pay_key, status FROM payment.payment_attempt
  WHERE order_id = :orderId;                              -- same key: replay (C8a); other key: 409 (C8)
@@ -1006,6 +1010,9 @@ Run on 2026-12-10 against a throwaway `postgres:18.4` container.
 | `live` through F11 (`DECLINED`, open → closed) | `true` → `false`, set by PostgreSQL |
 | Writing `live` directly | Refused: "column "live" can only be updated to DEFAULT" |
 | `NOT_CHARGED` with no `intent_closed_at` | Refused by `payment_attempt_intent_closed` |
+| C2 (re-run 2026-12-11, PR #20 review): `CONFIRMED` with `cancel_requested_at` set | The first `OR` form **accepted** the row (`false OR false OR NULL`). The `CASE` form refused it |
+| C2: `CANCELLED (PAYMENT_DECLINED)` with a cancel request | Refused by both forms |
+| C2: `CANCELLED (CUSTOMER_CANCELLED)`, or `PAYMENT_UNKNOWN`, with a cancel request | Accepted, as intended |
 | F33: a 2nd attempt for one order | Refused by `payment_attempt_one_per_order` |
 | `CREATE UNIQUE INDEX CONCURRENTLY … WHERE live` | Built outside a transaction; refused inside one |
 | `EXPLAIN ANALYZE` of 10 key queries on 200,000 orders | Every query used the index named in section 6 |

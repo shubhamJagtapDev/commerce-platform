@@ -150,6 +150,7 @@ The same insert now fails with `violates check constraint "checkout_request_outc
 
 **More traps.**
 
+- **We fell into this trap once.** The first `orders_cancel_request_outcome` was `cancel_requested_at IS NULL OR status IN (…) OR cancel_reason = 'CUSTOMER_CANCELLED'`. For a `CONFIRMED` order with a cancel request, `cancel_reason` is `NULL`, so the check was `false OR false OR NULL` = `NULL`, and the row passed. That was the one row the rule exists to refuse. A review caught it. The fix is the `CASE` form. The test: any `OR` term on a nullable column must be `false` (not `NULL`) for every row you want refused.
 - A `CHECK` sees one row. It cannot say "the total equals the sum of the lines" or "refunds do not pass the captured amount". Chapter 9 handles rules across rows.
 - A `CHECK` should be **immutable**: it must give the same answer for the same row forever. Do not call `now()` in a `CHECK`. PostgreSQL checks only new and changed rows, so a rule that depends on time silently goes stale for old rows.
 - Name every constraint. `orders_due_until_final` in a log line tells you the rule. `orders_check1` does not.
@@ -250,7 +251,7 @@ ON CONFLICT (order_number) DO NOTHING
 RETURNING id;          -- 0 rows → new number, one more try
 ```
 
-We use the same pattern three times: the order number, the checkout claim (`ON CONFLICT DO NOTHING` on the primary key), and the webhook event (`ON CONFLICT (event_id) DO NOTHING`, W2).
+We use the same pattern three times: the order number, the checkout claim (`ON CONFLICT (customer_id, checkout_key) DO NOTHING`, the primary key), and the webhook event (`ON CONFLICT (event_id) DO NOTHING`, W2).
 
 **Traps.**
 
@@ -397,7 +398,7 @@ The same rule makes the reserve statement safe with no retry loop (DEC-004 rule 
 
 (✘ = waits)
 
-**How we use it.** We lock with `FOR NO KEY UPDATE` everywhere: the order lock in T2, T3, T4 and `recover`; the attempt lock in the M10 trigger; the lease claim. It still blocks a second `FOR NO KEY UPDATE`, so two requests on one order run one at a time. But it does **not** block `FOR KEY SHARE`, the lock that a foreign key check takes. So a request that holds an attempt lock does not block a new refund insert, which only needs `FOR KEY SHARE` on the attempt.
+**How we use it.** We lock with `FOR NO KEY UPDATE` everywhere: the order lock in T2, T3, T4 and `recover`; the attempt lock in the M10 trigger; the lease claim. It still blocks a second `FOR NO KEY UPDATE`, so two requests on one order run one at a time. But it does **not** block `FOR KEY SHARE`, the lock that a foreign key check takes. So a request that holds the order lock does not block an insert of an `order_line` that references the order. Refunds are different: the M10 trigger locks the attempt with `FOR NO KEY UPDATE` on purpose, so a refund insert waits for any holder of the attempt lock. That wait is what makes two concurrent refunds run one at a time.
 
 **Traps.**
 
@@ -528,7 +529,7 @@ ALTER TABLE payment.payment_attempt DROP CONSTRAINT payment_attempt_one_per_orde
 
 ```sql
 SET LOCAL lock_timeout = '2s';
-INSERT INTO ordering.checkout_request ... ON CONFLICT DO NOTHING;
+INSERT INTO ordering.checkout_request ... ON CONFLICT (customer_id, checkout_key) DO NOTHING;
 SET LOCAL lock_timeout = DEFAULT;
 ```
 

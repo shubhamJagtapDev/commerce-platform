@@ -456,7 +456,7 @@ The shopper is not stuck: under C12, `500` is not a final reply, so the UI keeps
 | --- | --- | --- |
 | `refund.failure_handled_at` | A person closed a `FAILED` case | The failed-refunds gauge counts "`FAILED` and not yet handled" (HLD section 9) |
 | Refund `reason`: `CUSTOMER_CANCELLED`, `LATE_SUCCESS`, `STOCK_UNAVAILABLE` | Which rule made the refund | DEC-005 rules 7 and 12, DEC-004 rule 18 |
-| `orders_cancel_request_outcome` | A cancel request ends every outcome as `CUSTOMER_CANCELLED` (C2) | Also forbids `CONFIRMED` with a cancel request |
+| `orders_cancel_request_outcome` | A cancel request ends every outcome as `CUSTOMER_CANCELLED` (C2) | Also forbids `CONFIRMED` with a cancel request. Written in the `CASE` form; the first `OR` form missed exactly this case (correction 8) |
 | `orders_due_until_final` | O3 | — |
 | `payment_attempt_settled_has_intent`, `refund_settled_has_provider_id` | A settled record names its provider object (M11) | — |
 
@@ -488,6 +488,7 @@ All on `postgres:18.4` (the image in `deployment/local/compose.yaml`), 2026-12-1
 | `ON CONFLICT (order_number)` | 0 rows, no error; the retry committed. A plain insert aborted the transaction. A duplicate primary key still raised |
 | Deferred trigger | A claim with no outcome was refused at `COMMIT` |
 | The `NULL` trap | The naive `CHECK` accepted the row; the `CASE` form refused it |
+| C2 (PR #20 review, 2026-12-11) | The first `OR` form accepted `CONFIRMED` with a cancel request; the `CASE` form refused it |
 | M10 | The second refund waited 1,474 ms and was refused; `FAILED` freed the amount |
 | `live` | true → false through F11; a direct write refused |
 | F33 | A second attempt for one order refused |
@@ -505,6 +506,8 @@ All on `postgres:18.4` (the image in `deployment/local/compose.yaml`), 2026-12-1
 | 5 | `SET LOCAL lock_timeout` for the whole T1 | The assistant, while writing T1 | Reset after the claim, so a hot-SKU queue is not reported as "in progress" |
 | 6 | The first Q4 explanation of the savepoint | The product owner ("I can't relate it properly") | Re-explained with a step-by-step table and a double-click timeline |
 | 7 | `checkout_request` "if and only if" checks written with `=` | The assistant, then proven by test | `CASE` form, because a `NULL` outcome would pass the `=` form |
+| 8 | `orders_cancel_request_outcome` as `… OR cancel_reason = 'CUSTOMER_CANCELLED'` | The Codex review on PR #20, then proven by test | `CASE` form. A `CONFIRMED` order has no reason, so the last term was `NULL` and the `CHECK` passed: the one case the rule exists for. The same trap as correction 7, missed because Q14 had no test |
+| 9 | Smaller fixes from the PR #20 review | An Opus review agent | Named conflict target on the checkout claim; T2 lock reads `total_amount`; the M10 lock sentence in `postgres-concepts.md` chapter 11; the refund insert runs after the change to `SUCCEEDED`; the `422` row in `flows.md` is checkout only |
 
 ## 16. Deferred
 
