@@ -1,0 +1,1004 @@
+openapi: 3.1.0
+info:
+  title: Commerce Order Processing API
+  version: 1.0.0
+  description: >-
+    Order processing I1 contract: checkout, Pay, cancel, order reads, notifications and the
+    Stripe webhook. Design, reasons and examples: docs/architecture/order-processing/api.md.
+    Each operation is tagged with the build slice that delivers it. Errors are RFC 9457
+    problems whose type is urn:commerce:problem:<type>; clients branch on type, not on the
+    status alone. Every reply has Cache-Control: no-store. When the database is unavailable,
+    every operation replies 503 service-unavailable with Retry-After: 5.
+servers:
+  - url: http://localhost:8083
+    description: Local order service (port set by the local stack)
+tags:
+  - name: S2 checkout
+    description: Create an order and reserve its stock; read one order.
+  - name: S4 pay
+    description: Take payment for an order.
+  - name: S6 webhook
+    description: Provider callback (the doorbell).
+  - name: S7 cancel
+    description: Customer cancel.
+  - name: S8 notifications
+    description: In-app notifications.
+  - name: S11 history
+    description: The customer's order history.
+security:
+  - devCustomerHeader: []
+paths:
+  /api/v1/checkouts:
+    post:
+      tags: [S2 checkout]
+      operationId: createCheckout
+      summary: Create an order and reserve every line.
+      description: >-
+        One transaction creates the order (AWAITING_PAYMENT) and reserves every line, or
+        creates nothing. The server re-prices every line; a total that differs from
+        expectedTotal is refused. The UI makes the Idempotency-Key when the shopper opens
+        "Place order", sends the same key for every click, retry, reload, 409 in-progress,
+        500 and 503 of that checkout, and makes a new key only after the cart changes or
+        after a final reply (201, 409 insufficient-stock, 409 price-changed) or a 422.
+        A same-key replay keeps the first status and adds Idempotency-Replayed. Keys are
+        kept for 24 hours.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        description: At most 16 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CheckoutRequest"
+            examples:
+              twoLines:
+                value:
+                  lines:
+                    - { sku: MUG-01, quantity: 2 }
+                    - { sku: TEE-02, quantity: 1 }
+                  expectedTotal: { amountMinor: 149700, currency: INR }
+      responses:
+        "201":
+          description: >-
+            The order exists and every line is reserved until expiresAt. On a replay, the
+            body is the current order.
+          headers:
+            Location:
+              $ref: "#/components/headers/OrderLocation"
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "409":
+          description: >-
+            insufficient-stock (no order; the first short line in SKU order is named),
+            price-changed (no order; current prices included), or
+            idempotency-key-in-progress (the same key still runs; retry with the same key).
+          headers:
+            Retry-After:
+              description: Present only for idempotency-key-in-progress.
+              schema:
+                type: integer
+                const: 1
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/InsufficientStockProblem"
+                  - $ref: "#/components/schemas/PriceChangedProblem"
+                  - $ref: "#/components/schemas/IdempotencyKeyInProgressProblem"
+              examples:
+                insufficientStock:
+                  value:
+                    type: urn:commerce:problem:insufficient-stock
+                    title: Not enough stock
+                    status: 409
+                    code: INSUFFICIENT_STOCK
+                    rejectedSku: TEE-02
+                priceChanged:
+                  value:
+                    type: urn:commerce:problem:price-changed
+                    title: Prices changed
+                    status: 409
+                    code: PRICE_CHANGED
+                    expectedTotal: { amountMinor: 149700, currency: INR }
+                    currentTotal: { amountMinor: 159700, currency: INR }
+                    lines:
+                      - { sku: MUG-01, unitPrice: { amountMinor: 54900, currency: INR } }
+                      - { sku: TEE-02, unitPrice: { amountMinor: 49900, currency: INR } }
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "422":
+          description: The same checkout key was used with a different body. Make a new key.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:idempotency-key-reused-with-different-request
+                title: Idempotency key reused with a different request
+                status: 422
+                code: IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/orders:
+    get:
+      tags: [S11 history]
+      operationId: listOrders
+      summary: List the customer's orders, newest first.
+      description: >-
+        Keyset pages. Each row has up to three preview lines; the full order comes from
+        GET /api/v1/orders/{orderId} when the shopper opens it.
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of order summaries.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OrderPage"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/orders/{orderId}:
+    get:
+      tags: [S2 checkout]
+      operationId: getOrder
+      summary: Read one order.
+      description: >-
+        The same Order shape as every command reply. The order page polls it every 2 s while
+        the order can change. Another customer's order is 404.
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: The current order.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/OrderNotFound"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/orders/{orderId}/payment-attempts:
+    post:
+      tags: [S4 pay]
+      operationId: payOrder
+      summary: Pay for an order.
+      description: >-
+        The status tells what happened to the money; the body always shows the order.
+        One attempt per order in the I1 core. The Pay key is made once per order by the UI
+        and never replaced. A Pay request is identified by the order ID and the Pay key
+        only: a same-key repeat never calls the provider, ignores its token, answers from
+        the current attempt and order with the same status rules, and adds
+        Idempotency-Replayed. Pay never replies idempotency-key-in-progress. The token is
+        used once and never stored or logged; the amount comes from the order.
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        description: At most 16 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PayRequest"
+            example:
+              paymentToken: pm_card_visa
+      responses:
+        "200":
+          description: >-
+            The order ended cancelled for a reason other than a failed payment:
+            CUSTOMER_CANCELLED (a cancel request came first; not charged, or charged and
+            refunded) or STOCK_UNAVAILABLE (charged and refunded).
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "201":
+          description: Charged. The order is CONFIRMED.
+          headers:
+            Location:
+              $ref: "#/components/headers/OrderLocation"
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "202":
+          description: >-
+            The result is not known yet (AWAITING_PAYMENT or PAYMENT_UNKNOWN with a live
+            attempt). Poll GET /api/v1/orders/{orderId}.
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "402":
+          description: >-
+            No money moved. payment-declined: the card was declined (the order is CANCELLED
+            PAYMENT_DECLINED, or still AWAITING_PAYMENT while its PaymentIntent cancel is
+            retried). payment-not-completed: the payment never went through (CANCELLED
+            PAYMENT_NOT_COMPLETED).
+          headers:
+            Idempotency-Replayed:
+              $ref: "#/components/headers/IdempotencyReplayed"
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/problem+json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/PaymentDeclinedProblem"
+                  - $ref: "#/components/schemas/PaymentNotCompletedProblem"
+        "404":
+          $ref: "#/components/responses/OrderNotFound"
+        "409":
+          description: >-
+            Nothing happened and the provider was not called. reservation-expired: the
+            request came after expiresAt. order-not-payable: the order is not
+            AWAITING_PAYMENT. payment-already-attempted: the order already has an attempt
+            with another Pay key.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                reservationExpired:
+                  value:
+                    type: urn:commerce:problem:reservation-expired
+                    title: Reservation expired
+                    status: 409
+                    code: RESERVATION_EXPIRED
+                paymentAlreadyAttempted:
+                  value:
+                    type: urn:commerce:problem:payment-already-attempted
+                    title: Payment already attempted
+                    status: 409
+                    code: PAYMENT_ALREADY_ATTEMPTED
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/orders/{orderId}/cancellation:
+    post:
+      tags: [S7 cancel]
+      operationId: cancelOrder
+      summary: Cancel an order that is not confirmed.
+      description: >-
+        No body and no idempotency key: a repeat changes nothing. With no live attempt the
+        order is cancelled at once. With a live attempt the cancel is recorded and the money
+        settles first; the order then ends CANCELLED (CUSTOMER_CANCELLED) for every
+        outcome, with a refund if the payment succeeded.
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: >-
+            Cancelled now, or already CANCELLED for any reason (the original reason stays).
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "202":
+          description: >-
+            A live attempt exists. The cancel is recorded (cancelRequested is true) and the
+            money settles first. A repeat gets 202 again.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Order"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          $ref: "#/components/responses/OrderNotFound"
+        "409":
+          description: The order is CONFIRMED. Cancel after confirmation is not in I1.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:order-not-cancellable
+                title: Order not cancellable
+                status: 409
+                code: ORDER_NOT_CANCELLABLE
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/notifications:
+    get:
+      tags: [S8 notifications]
+      operationId: listNotifications
+      summary: List the customer's notifications, newest first.
+      parameters:
+        - $ref: "#/components/parameters/After"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: One page of notifications and the unread count.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPage"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/notifications/{notificationId}/read:
+    post:
+      tags: [S8 notifications]
+      operationId: markNotificationRead
+      summary: Mark one notification as read.
+      description: A repeat keeps the first readAt and returns 204 again.
+      parameters:
+        - name: notificationId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The notification is read.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          description: No such notification, or another customer's.
+          headers:
+            Cache-Control:
+              $ref: "#/components/headers/NoStore"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:notification-not-found
+                title: Notification not found
+                status: 404
+                code: NOTIFICATION_NOT_FOUND
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /webhooks/stripe:
+    post:
+      tags: [S6 webhook]
+      operationId: receiveStripeEvent
+      summary: Receive a Stripe event (the doorbell).
+      description: >-
+        Called by Stripe or stripe-mock, never by a browser. The signature is
+        HMAC-SHA256(secret, t + "." + rawBody), so the endpoint verifies the exact body
+        bytes before any JSON parsing and never binds the body to an object first. Every
+        verified event gets 200, also a duplicate, an event for an unknown order and an
+        unused event type, because any non-2xx makes Stripe retry for about 3 days.
+      security: []
+      parameters:
+        - name: Stripe-Signature
+          in: header
+          required: true
+          description: "t=<unix seconds>,v1=<hex HMAC-SHA256>. Older than 5 minutes is refused."
+          schema:
+            type: string
+            maxLength: 1024
+      requestBody:
+        required: true
+        description: A Stripe event, at most 256 KiB. Read as raw bytes.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, type, data]
+              properties:
+                id:
+                  type: string
+                  pattern: "^evt_"
+                type:
+                  type: string
+                  examples: [payment_intent.succeeded, payment_intent.payment_failed, refund.updated, refund.failed]
+                data:
+                  type: object
+      responses:
+        "200":
+          description: The signature is valid and the event is stored (or ignored). Empty body.
+        "400":
+          description: Stripe-Signature is missing, wrong or too old. Nothing is stored.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:webhook-signature-invalid
+                title: Webhook signature invalid
+                status: 400
+                code: WEBHOOK_SIGNATURE_INVALID
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+components:
+  securitySchemes:
+    devCustomerHeader:
+      type: apiKey
+      in: header
+      name: X-Customer-Id
+      description: >-
+        I1 only, a recorded security seam: the customer ID (a UUID) is trusted as sent.
+        Missing, malformed or unknown is 400 invalid-request. Every order and notification
+        is scoped to this customer; another customer's resource is 404. In I6 the gateway
+        relays the customer's bearer token instead, and this scheme is replaced.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Made by the UI with crypto.randomUUID(). A checkout key belongs to one customer and
+        must come with the same body; a Pay key belongs to one order. Missing or malformed
+        is 400 invalid-request.
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{16,128}$"
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    After:
+      name: after
+      in: query
+      required: false
+      description: The last ID of the previous page (nextAfter). Omit for the first page.
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Page size.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+  headers:
+    OrderLocation:
+      description: The path of the order, /api/v1/orders/{orderId}.
+      schema:
+        type: string
+    IdempotencyReplayed:
+      description: Present only when the reply answers an earlier request with the same key.
+      schema:
+        type: string
+        const: "true"
+    NoStore:
+      schema:
+        type: string
+        const: no-store
+    RetryAfterFive:
+      description: Seconds to wait before the first retry with the same key.
+      schema:
+        type: integer
+        const: 5
+  responses:
+    InvalidRequest:
+      description: >-
+        The request is malformed: a missing or bad header, a bad path or query value, or
+        body violations (lines 1-50, quantity 1-99, the same SKU twice, an unknown SKU, a bad
+        token format, an unknown field). The rejected value is never repeated.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/InvalidRequestProblem"
+          example:
+            type: urn:commerce:problem:invalid-request
+            title: Invalid request
+            status: 400
+            code: INVALID_REQUEST
+            violations:
+              - { field: "lines[3].sku", code: DUPLICATE }
+    OrderNotFound:
+      description: No such order, or another customer's order.
+      headers:
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:order-not-found
+            title: Order not found
+            status: 404
+            code: ORDER_NOT_FOUND
+    RequestTooLarge:
+      description: The body is above the limit (16 KiB; 256 KiB for the webhook).
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:request-too-large
+            title: Request too large
+            status: 413
+            code: REQUEST_TOO_LARGE
+    UnsupportedMediaType:
+      description: The body is not application/json.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:unsupported-media-type
+            title: Unsupported media type
+            status: 415
+            code: UNSUPPORTED_MEDIA_TYPE
+    InternalError:
+      description: >-
+        A defect, for example two order-number collisions in a row. Not a final reply for
+        the checkout key: the UI keeps the key.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:internal-error
+            title: Internal error
+            status: 500
+            code: INTERNAL_ERROR
+    ServiceUnavailable:
+      description: >-
+        The database is unavailable. Nothing unsafe happened. Retry with the same key after
+        Retry-After; the UI retries up to 3 times with backoff and jitter.
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfterFive"
+        Cache-Control:
+          $ref: "#/components/headers/NoStore"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:service-unavailable
+            title: Service unavailable
+            status: 503
+            code: SERVICE_UNAVAILABLE
+  schemas:
+    Money:
+      type: object
+      additionalProperties: false
+      required: [amountMinor, currency]
+      description: An amount in minor units (paise). 49900 INR is 499.00 rupees.
+      properties:
+        amountMinor:
+          type: integer
+          format: int64
+          minimum: 0
+        currency:
+          type: string
+          const: INR
+    CheckoutRequest:
+      type: object
+      additionalProperties: false
+      required: [lines, expectedTotal]
+      properties:
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          description: One line per SKU; the same SKU twice is refused (DUPLICATE).
+          items:
+            $ref: "#/components/schemas/CheckoutLine"
+        expectedTotal:
+          description: The total the shopper saw. A different re-priced total is 409 price-changed.
+          $ref: "#/components/schemas/Money"
+    CheckoutLine:
+      type: object
+      additionalProperties: false
+      required: [sku, quantity]
+      properties:
+        sku:
+          type: string
+          minLength: 1
+          maxLength: 64
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+    PayRequest:
+      type: object
+      additionalProperties: false
+      required: [paymentToken]
+      properties:
+        paymentToken:
+          type: string
+          description: A Stripe confirmation token (ctoken_) or a test PaymentMethod (pm_). Never stored or logged.
+          pattern: "^(ctoken_|pm_)[A-Za-z0-9_]+$"
+          maxLength: 255
+    OrderStatus:
+      type: string
+      enum: [AWAITING_PAYMENT, PAYMENT_UNKNOWN, CONFIRMED, CANCELLED]
+    CancelReason:
+      type: [string, "null"]
+      description: Set if and only if the status is CANCELLED.
+      enum: [PAYMENT_DECLINED, PAYMENT_NOT_COMPLETED, RESERVATION_EXPIRED, CUSTOMER_CANCELLED, STOCK_UNAVAILABLE, null]
+    RefundStatus:
+      type: string
+      enum: [PENDING, SUCCEEDED, FAILED]
+    Order:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - orderNumber
+        - status
+        - cancelReason
+        - cancelRequested
+        - paymentInProgress
+        - createdAt
+        - expiresAt
+        - serverTime
+        - total
+        - lines
+        - refunds
+      description: Facts only. The UI chooses the words (for example "Cancelling…" or "Checking payment").
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+          pattern: "^ORD-[0-9]{4}-[0-9A-HJKMNP-TV-Z]{6}$"
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        cancelReason:
+          $ref: "#/components/schemas/CancelReason"
+        cancelRequested:
+          type: boolean
+          description: The customer asked to cancel and the money is still settling.
+        paymentInProgress:
+          type: boolean
+          description: The order has a live payment attempt.
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+        serverTime:
+          type: string
+          format: date-time
+          description: The server clock, to correct the countdown.
+        total:
+          $ref: "#/components/schemas/Money"
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/OrderLine"
+        refunds:
+          type: array
+          maxItems: 1
+          description: At most one refund in I1.
+          items:
+            $ref: "#/components/schemas/Refund"
+    OrderLine:
+      type: object
+      additionalProperties: false
+      required: [sku, name, quantity, unitPrice]
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+          description: The product name at checkout, a snapshot like unitPrice. A later rename does not change it.
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+        unitPrice:
+          description: The price snapshot taken at checkout.
+          $ref: "#/components/schemas/Money"
+    Refund:
+      type: object
+      additionalProperties: false
+      required: [amount, status]
+      properties:
+        amount:
+          $ref: "#/components/schemas/Money"
+        status:
+          $ref: "#/components/schemas/RefundStatus"
+    OrderSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - orderId
+        - orderNumber
+        - status
+        - cancelReason
+        - createdAt
+        - total
+        - itemCount
+        - lineCount
+        - previewLines
+        - refundStatus
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+        status:
+          $ref: "#/components/schemas/OrderStatus"
+        cancelReason:
+          $ref: "#/components/schemas/CancelReason"
+        createdAt:
+          type: string
+          format: date-time
+        total:
+          $ref: "#/components/schemas/Money"
+        itemCount:
+          type: integer
+          minimum: 1
+          description: Units in the order.
+        lineCount:
+          type: integer
+          minimum: 1
+          maximum: 50
+        previewLines:
+          type: array
+          minItems: 1
+          maxItems: 3
+          description: The first three lines in SKU order.
+          items:
+            $ref: "#/components/schemas/PreviewLine"
+        refundStatus:
+          oneOf:
+            - $ref: "#/components/schemas/RefundStatus"
+            - type: "null"
+    PreviewLine:
+      type: object
+      additionalProperties: false
+      required: [sku, name, quantity]
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+          description: The product name at checkout.
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 99
+    OrderPage:
+      type: object
+      additionalProperties: false
+      required: [items, hasMore, nextAfter]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/OrderSummary"
+        hasMore:
+          type: boolean
+        nextAfter:
+          type: [string, "null"]
+          format: uuid
+    Notification:
+      type: object
+      additionalProperties: false
+      required: [notificationId, type, orderId, orderNumber, createdAt, readAt]
+      properties:
+        notificationId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [ORDER_CONFIRMED]
+        orderId:
+          type: string
+          format: uuid
+        orderNumber:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        readAt:
+          type: [string, "null"]
+          format: date-time
+    NotificationPage:
+      type: object
+      additionalProperties: false
+      required: [unreadCount, items, hasMore, nextAfter]
+      properties:
+        unreadCount:
+          type: integer
+          minimum: 0
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: "#/components/schemas/Notification"
+        hasMore:
+          type: boolean
+        nextAfter:
+          type: [string, "null"]
+          format: uuid
+    Problem:
+      type: object
+      additionalProperties: true
+      required: [type, title, status, code]
+      description: RFC 9457 problem. type is urn:commerce:problem:<type>; code is the same name in upper snake case.
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+    InvalidRequestProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [violations]
+          properties:
+            code:
+              const: INVALID_REQUEST
+            violations:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [field, code]
+                properties:
+                  field:
+                    type: string
+                    description: A header name, a path or query name, or a path inside the body.
+                    examples: ["lines[3].sku", "Idempotency-Key", "X-Customer-Id"]
+                  code:
+                    type: string
+                    enum: [REQUIRED, INVALID, DUPLICATE, UNKNOWN, TOO_MANY]
+    InsufficientStockProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [rejectedSku]
+          properties:
+            code:
+              const: INSUFFICIENT_STOCK
+            rejectedSku:
+              type: string
+    PriceChangedProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [expectedTotal, currentTotal, lines]
+          properties:
+            code:
+              const: PRICE_CHANGED
+            expectedTotal:
+              $ref: "#/components/schemas/Money"
+            currentTotal:
+              $ref: "#/components/schemas/Money"
+            lines:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [sku, unitPrice]
+                properties:
+                  sku:
+                    type: string
+                  unitPrice:
+                    $ref: "#/components/schemas/Money"
+    IdempotencyKeyInProgressProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          properties:
+            code:
+              const: IDEMPOTENCY_KEY_IN_PROGRESS
+    PaymentDeclinedProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [reason, order]
+          properties:
+            code:
+              const: PAYMENT_DECLINED
+            reason:
+              type: string
+              description: >-
+                Our own reason, never the provider's raw code. Fraud codes and any unmapped
+                code are CARD_DECLINED.
+              enum: [INSUFFICIENT_FUNDS, CARD_EXPIRED, CARD_DETAILS_INCORRECT, PROCESSING_ERROR, CARD_DECLINED]
+            order:
+              $ref: "#/components/schemas/Order"
+    PaymentNotCompletedProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [order]
+          properties:
+            code:
+              const: PAYMENT_NOT_COMPLETED
+            order:
+              $ref: "#/components/schemas/Order"

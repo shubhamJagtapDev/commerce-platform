@@ -2,6 +2,7 @@
 
 > **Status:** Proposed, 2026-12-08 ([COM-103](https://shubhamjagtap.atlassian.net/browse/COM-103))
 > **Map:** [Order processing I1 — wayfinder map](https://shubhamjagtap.atlassian.net/browse/COM-91)
+> **Amended:** 2026-12-11 (COM-105, [`api.md`](api.md)): a changed price is `409 price-changed`, not `422` (EC2, C12); EC5, EC47 and EC64 name their statuses; the webhook path is `POST /webhooks/stripe`; section 14 records the API as done and adds the contract drift test to the LLD. The product owner accepted the changes on 2026-12-11.
 > **Sources:** [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) to [ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md), the [charting record](discussion-records/2026-12-03-i1-charting.md), the [COM-100 record](discussion-records/2026-12-07-com-100-ui-prototype.md), the [COM-101 record](discussion-records/2026-12-07-com-101-fault-testing.md), [`fault-testing.md`](fault-testing.md), [`security-seams.md`](security-seams.md)
 > **Companion documents:** [`domain-and-states.md`](domain-and-states.md) (domain model and state machines), [`flows.md`](flows.md) (sequence diagrams)
 
@@ -200,7 +201,7 @@ Arrows show "depends on". `ordering` is the saga orchestrator in I1: it is the o
 
 - `PaymentGateway` speaks in our words (payment attempt, amount, token). `StripeAdapter` maps it to Stripe. A later Razorpay adapter changes no domain code.
 - `/dev/...` endpoints live in the module that owns the data, under the `dev-ui` profile: expiry in `ordering`, attempts, journal and fault rules in `payment`, stock in `inventory`.
-- The webhook endpoint `POST /webhooks/payment-provider` belongs to `ordering`, because it changes an order's `next_check_at`. `payment` checks the signature and stores the event. See [section 12](#12-choices-this-design-makes), choice C6.
+- The webhook endpoint `POST /webhooks/stripe` belongs to `ordering`, because it changes an order's `next_check_at`. `payment` checks the signature and stores the event. See [section 12](#12-choices-this-design-makes), choice C6.
 
 ### Why `ordering` owns the webhook endpoint (C6)
 
@@ -518,7 +519,7 @@ The dashboards and alert rules arrive in the first slice of I2.
 
 This design adds no new trust assumption. The endpoint inventory, the dev-only surfaces and the secrets are in [`security-seams.md`](security-seams.md). These points are fixed by this design:
 
-- `POST /webhooks/payment-provider` is the only endpoint that the provider calls. The signature is its only trust.
+- `POST /webhooks/stripe` is the only endpoint that the provider calls. The signature is its only trust.
 - `/dev/...` endpoints are in the owning modules, active only in `dev-ui`, bound to `127.0.0.1`.
 - The PaymentIntent `client_secret` never leaves the server and is never logged (B5). We confirm on the server, so the browser never needs it. A leaked `client_secret` would let a browser confirm an open PaymentIntent with Stripe.js.
 - The payment token is used for one confirm and never stored (M15).
@@ -532,14 +533,14 @@ Each row names the rule that handles the case and the flow or scenario that show
 | # | Edge case | What happens | Rule | Flow / scenario |
 | --- | --- | --- | --- | --- |
 | EC1 | A line has not enough stock | The transaction rolls back. No order exists. Only the idempotency result is kept | DEC-004 rules 2, 8 | [Checkout](flows.md#1-checkout); F01 |
-| EC2 | The price changed since the shopper saw it | `422 price-changed`. No order | DEC-002 rule 6 | [Checkout](flows.md#1-checkout) |
+| EC2 | The price changed since the shopper saw it | `409 price-changed` with the current prices. No order | DEC-002 rule 6 | [Checkout](flows.md#1-checkout) |
 | EC3 | The same checkout key arrives many times at once | One order. Other replies are the replay or `idempotency-key-in-progress` | O1 | [Checkout](flows.md#1-checkout); F02 |
 | EC3a | The shopper double-clicks "Place order", or the browser sends the checkout again after a timeout or a page reload | One order. The UI sends the same checkout key every time, so EC3 applies | O1; choice C12 | [Checkout](flows.md#1-checkout); F02 |
 | EC3b | The same customer places the same lines again on purpose: a new checkout after a success, or a manual retry after a failed or cancelled order | Two orders. There is no duplicate check on the content of an order. Each order needs its own Pay, so money moves twice only if the shopper pays twice. An unpaid order expires after 10 minutes (EC8) | Choice C13 | [Checkout](flows.md#1-checkout) |
 | EC3c | The `201` of a checkout is lost, and the shopper then changes the cart | The UI makes a new key, so a second order is created. The first order is never paid and expires after 10 minutes. No money moves | Choice C12 | — |
 | EC3d | The shopper checks out the same cart on two devices | Two orders: `localStorage` keys are not shared across devices. The later cart service closes this with a cart ID + version key | Choices C12, C13 | — |
 | EC4 | The same key arrives with different lines | Refused: `idempotency-key-reused-with-different-request` | O2 | F03 |
-| EC5 | Unknown customer, unknown SKU, quantity under 1, no lines, or the same SKU on two lines | Refused before any reservation. The same SKU on two lines gets `400` that names the SKU; the other statuses come from COM-105 | Choice C7 | — |
+| EC5 | Unknown customer, unknown SKU, quantity under 1, no lines, or the same SKU on two lines | Refused before any reservation: `400 invalid-request`, with a violation that names the field (`DUPLICATE` for the same SKU twice, `UNKNOWN` for an unknown SKU or customer) ([`api.md`, 3.1](api.md#31-post-apiv1checkouts)) | Choice C7 | — |
 | EC6 | Two checkouts take the same SKUs in different line orders | Lines are reserved in SKU order, so no lock cycle | S7 | F01 |
 | EC7 | Order number collision | One retry with a new number, through `INSERT … ON CONFLICT (order_number) DO NOTHING` inside T1 ([`schema.md`](schema.md#72-the-order-number-retry-q5)) | DEC-006 | — |
 | EC8 | The shopper never pays | The job cancels at `expiresAt`: `RESERVATION_EXPIRED` | DEC-005 | [Expiry](flows.md#7-expiry-of-an-unpaid-order); F04 |
@@ -599,7 +600,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC44 | Cancel with a live attempt; the card is declined | `202`, then `CANCELLED (CUSTOMER_CANCELLED)` | Choice C2 | — |
 | EC45 | Cancel after `CONFIRMED` | `409 order-not-cancellable` | O7 | F20 (c) |
 | EC46 | Cancel again while a cancel request is open | `202` again with the same order body. The first `cancel_requested_at` stays; nothing is written. No second cancellation exists: the cancel is one field on the order | O9; choice C10 | [Cancel](flows.md#8-customer-cancel) |
-| EC47 | Cancel on a `CANCELLED` order (a lost reply, an expired or declined order, an old page) | No change; the reply shows the current order with its original reason. Status from COM-105 | Choice C10 | [Cancel](flows.md#8-customer-cancel) |
+| EC47 | Cancel on a `CANCELLED` order (a lost reply, an expired or declined order, an old page) | No change; `200` with the current order and its original reason ([`api.md`, 3.4](api.md#34-post-apiv1ordersorderidcancellation)) | Choice C10 | [Cancel](flows.md#8-customer-cancel) |
 | EC48 | Cancel on a declined order whose PaymentIntent cancel failed (EC17) | `202`. The open PaymentIntent is a live attempt | Choice C1 | — |
 
 ### Success outcomes
@@ -632,7 +633,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 
 | # | Edge case | What happens | Rule | Flow / scenario |
 | --- | --- | --- | --- | --- |
-| EC64 | Wrong, missing or old signature | `4xx`. No event row, no change | W1 | [Webhook](flows.md#6-webhook-doorbell); F16 |
+| EC64 | Wrong, missing or old signature | `400 webhook-signature-invalid`. No event row, no change | W1 | [Webhook](flows.md#6-webhook-doorbell); F16 |
 | EC65 | The same event again | Stored once; the duplicate is a no-op with `2xx` | W2 | F13 |
 | EC66 | Events late or out of order | No effect: `recover` reads the provider state | W3 | F15 |
 | EC67 | No event at all | The job settles the order | DEC-005 | F14 |
@@ -697,7 +698,7 @@ The decision records did not settle these points. The product owner confirmed ev
 | C11 | Verified webhook events for an unknown order or an unused event type | Store, `2xx`. `WARN` and a counter for an unknown order, `DEBUG` for an unused type. Wake nothing. A bad signature still gets `4xx`; a database failure still gets `5xx` | A non-`2xx` would make the provider retry for about 3 days, and no retry could ever succeed. The stored row keeps the evidence |
 | C11b | Reply when the database is unavailable | `503` + `Retry-After`, problem type `service-unavailable` | It tells the UI "temporary: retry with the same key", the safe action for checkout, Pay and cancel. `500` reads as a defect. Catalog's open point in COM-90 is not affected |
 | C11c | Where is the outage behaviour written? | [Section 7, Database outage](#database-outage), and EC78 to EC88 | — |
-| C12 | Who makes the checkout key, and when | The UI makes the key when the shopper opens "Place order" and keeps it with the cart in `localStorage`. It sends the same key for every click, retry, reload and `503` of that checkout. It makes a new key only after the cart changes or after a final reply (`201`, `422 price-changed`, insufficient stock). While a request runs, the button is disabled. **Later:** the cart service owns the key as cart ID + cart version, and this UI rule retires | O1 protects only requests that carry the same key. A final reply ends that checkout. A bare cart ID is not enough later: an edited cart would reuse the key with a new body and get `422` |
+| C12 | Who makes the checkout key, and when | The UI makes the key when the shopper opens "Place order" and keeps it with the cart in `localStorage`. It sends the same key for every click, retry, reload and `503` of that checkout. It makes a new key only after the cart changes or after a final reply (`201`, `409 price-changed`, `409 insufficient-stock`; COM-105 changed `422` to `409`). While a request runs, the button is disabled. **Later:** the cart service owns the key as cart ID + cart version, and this UI rule retires | O1 protects only requests that carry the same key. A final reply ends that checkout. A bare cart ID is not enough later: an edited cart would reuse the key with a new body and get `422` |
 | C12b | Who makes the Pay key, and when | The UI makes it once per order and keeps it in `localStorage` under the order ID. In the I1 core it is never replaced. E1 adds: a new key after a final non-success | C8, C8a and the outage answer all need a stable Pay key. The Pay key is order-scoped, never cart-scoped |
 | C12c | Where is the later cart-service key written? | This section (C12 "Later"), the COM-91 map "Out of scope", and the COM-103 discussion record. Not in `cart-requirements-baseline.md` | Each place has one job. The baseline preserves the approved product sources as they are |
 | C13 | Duplicate check on content (same customer, same lines, same total within some minutes) | None. A new key is a new order. No soft warning | A commerce site wants every order it can get, so a repeat order is never blocked. A reorder after a failed or cancelled order is the shopper's manual retry, and the shopper already sees why the first order ended. The key covers accidents on one device. A warning would also fire on exactly that manual retry, unless it ignored cancelled orders |
@@ -725,6 +726,6 @@ The decision records did not settle these points. The product owner confirmed ev
 | Document | Decides |
 | --- | --- |
 | Schema (COM-104) | Tables, columns, constraints, indexes, the "PaymentIntent closed" field (C1), one attempt per order (C8), `UNIQUE (order_id, sku)` (C7), no token or `client_secret` column (B5, M15), foreign keys across modules |
-| API (COM-105) | Paths, fields, HTTP statuses (`409` or `422` for insufficient stock, F03, F16, C5, C7, C9, C10), problem types (`payment-already-attempted`, `service-unavailable`), `Retry-After`, Pay replay replies (C8a), no idempotency key for cancel (C10), pagination, how the checkout and Pay keys are sent and their client lifecycle (C12, C12b) |
-| LLD (COM-106) | Packages, the `recover` step loop and its bound, provider timeouts, SDK retries, grace period value, the alert threshold property (C3), the drain loop after a full batch, Hikari `connectionTimeout` and statement timeout, the job's own error handling (per run and per order) and the "job stalled" limit, a lease longer than the bound of one `recover` run, database outage tests, fault point code, scenario label hand-off |
+| API (COM-105) | **Done:** [`api.md`](api.md), [`order-processing-v1.yaml`](../../../contracts/openapi/order-processing-v1.yaml), [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-processing-dev-v1.yaml). Paths, fields, statuses, problem types, keys and their client lifecycle, replays, pages, `Retry-After` |
+| LLD (COM-106) | The contract drift test tool ([`api.md`, section 7](api.md#7-open-points)), packages, the `recover` step loop and its bound, provider timeouts, SDK retries, grace period value, the alert threshold property (C3), the drain loop after a full batch, Hikari `connectionTimeout` and statement timeout, the job's own error handling (per run and per order) and the "job stalled" limit, a lease longer than the bound of one `recover` run, database outage tests, fault point code, scenario label hand-off |
 | Roadmap (COM-102) | Trigger scenarios and honesty lines per move; "run two instances" |

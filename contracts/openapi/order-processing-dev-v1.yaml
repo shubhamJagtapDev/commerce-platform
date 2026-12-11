@@ -1,0 +1,398 @@
+openapi: 3.1.0
+info:
+  title: Commerce Order Processing Dev API
+  version: 1.0.0
+  description: >-
+    Dev-only surfaces of the order service, for the developer view of the prototype UI and
+    for Postman fault flows. Active only in the dev-ui profile, which binds 127.0.0.1; a
+    startup check refuses the profile in production. No operation has authentication
+    (security: []). Every operation replies 503 when the database is unavailable. Not part of the shopper contract
+    (order-processing-v1.yaml); deleted with the dev modules. No authentication: see
+    docs/architecture/order-processing/security-seams.md. Every reply has
+    Cache-Control: no-store. Design: docs/architecture/order-processing/api.md, section 3.8.
+servers:
+  - url: http://127.0.0.1:8083
+    description: Local order service, dev-ui profile
+tags:
+  - name: S2 checkout
+    description: Dev catalog, dev customers and stock counters for the developer view.
+  - name: S4 pay
+    description: Payment internals of one order.
+  - name: S5 recovery job
+    description: Run the recovery job now; end one order's hold soon.
+  - name: S10 faults
+    description: Provider fault rules and crash fault points for fault flows.
+paths:
+  /dev/products:
+    get:
+      tags: [S2 checkout]
+      operationId: listDevProducts
+      security: []
+      summary: List the dev catalog with advisory availability.
+      description: Availability is advisory only; only the reservation at checkout decides.
+      responses:
+        "200":
+          description: Every seeded product.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  $ref: "#/components/schemas/DevProduct"
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/customers:
+    get:
+      tags: [S2 checkout]
+      operationId: listDevCustomers
+      security: []
+      summary: List the seeded dev customers.
+      description: The UI picks one and sends its ID as X-Customer-Id.
+      responses:
+        "200":
+          description: Every seeded customer.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [customerId, name]
+                  properties:
+                    customerId:
+                      type: string
+                      format: uuid
+                    name:
+                      type: string
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/stock:
+    get:
+      tags: [S2 checkout]
+      operationId: listDevStock
+      security: []
+      summary: Read the stock counters.
+      responses:
+        "200":
+          description: One row per SKU.
+          content:
+            application/json:
+              schema:
+                type: array
+                maxItems: 100
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [sku, onHand, reserved, available]
+                  properties:
+                    sku:
+                      type: string
+                    onHand:
+                      type: integer
+                      minimum: 0
+                    reserved:
+                      type: integer
+                      minimum: 0
+                    available:
+                      type: integer
+                      minimum: 0
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/orders/{orderId}:
+    get:
+      tags: [S4 pay]
+      operationId: getDevOrder
+      security: []
+      summary: Read an order with its payment internals.
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      responses:
+        "200":
+          description: The order, its attempts and refunds with provider data, and the stripe-mock journal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DevOrder"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/orders/{orderId}/faults:
+    post:
+      tags: [S10 faults]
+      operationId: addDevOrderFault
+      security: []
+      summary: Add a stripe-mock fault rule for this order.
+      description: >-
+        The service adds the order's scenario label and forwards the rule to stripe-mock
+        POST /_control/faults. The browser never calls stripe-mock. How the label reaches
+        the order's PaymentIntent is still open (ORD-I1-DEC-007 open point).
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FaultRule"
+            examples:
+              loseConfirmReply:
+                value:
+                  operation: payment_intent.confirm
+                  action: { type: delay, phase: after_processing, millis: 90000 }
+                  times: 1
+              dropSuccessWebhook:
+                value:
+                  operation: webhook.payment_intent.succeeded
+                  action: { type: drop }
+                  times: 1
+      responses:
+        "204":
+          description: stripe-mock stored the rule.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/orders/{orderId}/expiry:
+    post:
+      tags: [S5 recovery job]
+      operationId: shortenDevOrderExpiry
+      security: []
+      summary: End one order's hold soon, for demos.
+      description: >-
+        Sets expiresAt to now + expiresInSeconds. Other orders keep 10 minutes. The normal
+        expiry job does the work.
+      parameters:
+        - $ref: "#/components/parameters/OrderId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expiresInSeconds]
+              properties:
+                expiresInSeconds:
+                  type: integer
+                  minimum: 1
+                  maximum: 600
+            example:
+              expiresInSeconds: 30
+      responses:
+        "204":
+          description: The new expiresAt is saved.
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: The order is not AWAITING_PAYMENT, or it has a live attempt.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:expiry-change-not-allowed
+                title: Expiry change not allowed
+                status: 409
+                code: EXPIRY_CHANGE_NOT_ALLOWED
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/fault-points/{name}/arm:
+    post:
+      tags: [S10 faults]
+      operationId: armDevFaultPoint
+      security: []
+      summary: Arm a named fault point for one use.
+      description: >-
+        Needs both the dev-ui and the fault-injection profiles. When the code reaches the
+        armed point in a demo, it calls Runtime.halt: the process stops like kill -9.
+      parameters:
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^[a-z0-9-]{1,64}$"
+          examples:
+            afterConfirmReply:
+              value: after-confirm-reply-before-save
+      responses:
+        "204":
+          description: The point is armed.
+        "404":
+          description: No fault point with this name.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:fault-point-not-found
+                title: Fault point not found
+                status: 404
+                code: FAULT_POINT_NOT_FOUND
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+  /dev/recovery-runs:
+    post:
+      tags: [S5 recovery job]
+      operationId: runDevRecovery
+      security: []
+      summary: Run the recovery job once, now.
+      description: >-
+        Calls the same runOnce() as the schedule, with the same lease and grace-period
+        rules; only the moment changes. Postman uses it instead of waiting for the next
+        scheduled run.
+      responses:
+        "200":
+          description: The run finished.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [claimed, settled]
+                properties:
+                  claimed:
+                    type: integer
+                    minimum: 0
+                    description: Due orders this run claimed.
+                  settled:
+                    type: integer
+                    minimum: 0
+                    description: Claimed orders that reached CONFIRMED or CANCELLED in this run.
+        "503":
+          $ref: "./order-processing-v1.yaml#/components/responses/ServiceUnavailable"
+components:
+  parameters:
+    OrderId:
+      name: orderId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  responses:
+    NotFound:
+      description: No such order.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:order-not-found
+            title: Order not found
+            status: 404
+            code: ORDER_NOT_FOUND
+  schemas:
+    Money:
+      $ref: "./order-processing-v1.yaml#/components/schemas/Money"
+    Problem:
+      $ref: "./order-processing-v1.yaml#/components/schemas/Problem"
+    DevProduct:
+      type: object
+      additionalProperties: false
+      required: [sku, name, unitPrice, available]
+      properties:
+        sku:
+          type: string
+        name:
+          type: string
+        unitPrice:
+          $ref: "#/components/schemas/Money"
+        available:
+          type: integer
+          minimum: 0
+          description: on_hand - reserved. Advisory only.
+    DevOrder:
+      type: object
+      additionalProperties: false
+      required: [order, attempts, refunds, journal]
+      properties:
+        order:
+          $ref: "./order-processing-v1.yaml#/components/schemas/Order"
+        attempts:
+          type: array
+          maxItems: 1
+          description: At most one attempt per order in the I1 core.
+          items:
+            $ref: "#/components/schemas/DevPaymentAttempt"
+        refunds:
+          type: array
+          maxItems: 1
+          items:
+            $ref: "#/components/schemas/DevRefund"
+        journal:
+          type: array
+          description: >-
+            stripe-mock journal entries for the order's scenario label, in order, as
+            GET /_control/scenarios/{scenario}/journal returns them.
+          items:
+            type: object
+            additionalProperties: true
+    DevPaymentAttempt:
+      type: object
+      additionalProperties: false
+      required: [paymentAttemptId, status, live, intentClosed, declineCode, createRefusedCode, providerPaymentId, createdAt]
+      properties:
+        paymentAttemptId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [CREATED, SUCCEEDED, DECLINED, NOT_CHARGED, UNKNOWN]
+        live:
+          type: boolean
+        intentClosed:
+          type: boolean
+        declineCode:
+          type: [string, "null"]
+          description: The provider's raw decline code.
+        createRefusedCode:
+          type: [string, "null"]
+        providerPaymentId:
+          type: [string, "null"]
+        createdAt:
+          type: string
+          format: date-time
+    DevRefund:
+      type: object
+      additionalProperties: false
+      required: [refundId, amount, status, providerRefundId, failureHandledAt]
+      properties:
+        refundId:
+          type: string
+          format: uuid
+        amount:
+          $ref: "#/components/schemas/Money"
+        status:
+          type: string
+          enum: [PENDING, SUCCEEDED, FAILED]
+        providerRefundId:
+          type: [string, "null"]
+        failureHandledAt:
+          type: [string, "null"]
+          format: date-time
+    FaultRule:
+      type: object
+      additionalProperties: false
+      required: [operation, action, times]
+      description: A stripe-mock fault rule without its scenario label (ORD-I1-DEC-007).
+      properties:
+        operation:
+          type: string
+          examples: [payment_intent.create, payment_intent.confirm, refund.create, webhook.payment_intent.succeeded]
+        action:
+          type: object
+          required: [type]
+          properties:
+            type:
+              type: string
+              enum: [delay, error, drop, duplicate]
+          additionalProperties: true
+        times:
+          type: integer
+          minimum: 1
+          maximum: 10
