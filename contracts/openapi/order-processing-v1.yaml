@@ -443,7 +443,6 @@ paths:
           description: "t=<unix seconds>,v1=<hex HMAC-SHA256>. Older than 5 minutes is refused."
           schema:
             type: string
-            maxLength: 1024
       requestBody:
         required: true
         description: A Stripe event, at most 256 KiB. Read as raw bytes.
@@ -496,12 +495,13 @@ components:
       in: header
       required: true
       description: >-
-        Made by the UI with crypto.randomUUID(). A checkout key belongs to one customer and
-        must come with the same body; a Pay key belongs to one order. Missing or malformed
-        is 400 invalid-request.
+        Made by the UI with crypto.randomUUID() (36 characters). A checkout key belongs to one
+        customer and must come with the same body; a Pay key belongs to one order. 16 to 64
+        characters, the length the schema stores (checkout_request.checkout_key and
+        payment_attempt.pay_key). Missing or malformed is 400 invalid-request.
       schema:
         type: string
-        pattern: "^[A-Za-z0-9_-]{16,128}$"
+        pattern: "^[A-Za-z0-9_-]{16,64}$"
     OrderId:
       name: orderId
       in: path
@@ -682,7 +682,9 @@ components:
       properties:
         paymentToken:
           type: string
-          description: A Stripe confirmation token (ctoken_) or a test PaymentMethod (pm_). Never stored or logged.
+          description: >-
+            A Stripe confirmation token (ctoken_) or a test PaymentMethod (pm_). Never stored or
+            logged. 255 is Stripe's maximum object ID length.
           pattern: "^(ctoken_|pm_)[A-Za-z0-9_]+$"
           maxLength: 255
     OrderStatus:
@@ -749,8 +751,9 @@ components:
             $ref: "#/components/schemas/OrderLine"
         refunds:
           type: array
-          maxItems: 1
-          description: At most one refund in I1.
+          description: >-
+            Every refund of the order, oldest first. The I1 core creates at most one, but the
+            schema allows more (partial refunds in I3; the manual remedy for a FAILED refund).
           items:
             $ref: "#/components/schemas/Refund"
     OrderLine:
@@ -824,6 +827,7 @@ components:
           items:
             $ref: "#/components/schemas/PreviewLine"
         refundStatus:
+          description: The status of the order's newest refund, or null when it has none.
           oneOf:
             - $ref: "#/components/schemas/RefundStatus"
             - type: "null"

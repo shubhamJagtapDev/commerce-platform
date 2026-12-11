@@ -15,6 +15,7 @@ This record keeps the options, worked examples and references behind each choice
 - Round 3, edges: [A15](#a15-the-webhook-raw-body-trap) · [A16](#a16-dev-surfaces) · [A17](#a17-database-down) · [A18](#a18-why-no-etag-in-i1) · [A19](#a19-bodies-location-and-problem-types)
 - [A20: how to write the contract](#a20-how-to-write-the-contract)
 - [A21: the product name on the order line](#a21-the-product-name-on-the-order-line)
+- [PR #21 review: limits checked against their sources](#pr-21-review-limits-checked-against-their-sources)
 - [Documents amended](#documents-amended)
 - [Checks](#checks)
 
@@ -72,7 +73,7 @@ References: [RFC 9110 §15.5.10 (409)](https://www.rfc-editor.org/rfc/rfc9110#na
 
 ### A3. How keys are sent
 
-**Answer.** An `Idempotency-Key` header with catalog's pattern, required on checkout and Pay, `400` when missing. The UI makes keys with `crypto.randomUUID()`. Cancel takes no key (C10). The Pay key has the same transport and the C12b lifecycle (once per order, never replaced in the I1 core).
+**Answer.** An `Idempotency-Key` header, 16–64 characters (`^[A-Za-z0-9_-]{16,64}$`, the length the schema stores; corrected after the PR #21 review), required on checkout and Pay, `400` when missing. The UI makes keys with `crypto.randomUUID()`. Cancel takes no key (C10). The Pay key has the same transport and the C12b lifecycle (once per order, never replaced in the I1 core).
 
 **Why a header.** The key describes the **request** ("this is the same click"), not the **purchase**. The server hashes the checkout body to detect a reused key (O2); with the key in the body, the hash would need a special case. Stripe, catalog and the IETF draft use a header. A v4 UUID is right for a client key: it only needs to be unique and hard to guess. The UUIDv7 rule is for IDs that the server stores and sorts.
 
@@ -308,6 +309,21 @@ A rename is rare, but a product leaving the catalog is common. Names that were n
 
 References: [Fowler: temporal property](https://martinfowler.com/eaaDev/TemporalProperty.html) · [Microsoft: denormalisation in data modelling](https://learn.microsoft.com/en-us/azure/cosmos-db/nosql/modeling-data#denormalization)
 
+## PR #21 review: limits checked against their sources
+
+The review found two limits that were taken from elsewhere without a check against this design's own sources. A full audit of every number in both contracts then found two more.
+
+| # | Found by | Limit as written | Its source says | Fix |
+| --- | --- | --- | --- | --- |
+| 1 | Review | `Idempotency-Key` up to 128 characters, copied from catalog | `schema.md`: `checkout_key` and `pay_key` are `varchar(64)`, `CHECK (length BETWEEN 16 AND 64)`. A 65–128 character key would pass the contract and fail the insert | Pattern `^[A-Za-z0-9_-]{16,64}$`. The catalog follow-up now names both differences |
+| 2 | Review | Dev fault rule `times` at most 10 | `fault-testing.md` F12: `retrieve → error 500`, 20 times; F08 (b): more times than the SDK retries. DEC-007: "`times` is 1 or more" | No upper limit, as in stripe-mock |
+| 3 | Audit | `refunds` at most 1 per order; history row "the order's refund" | The schema has no "one refund per order" rule: partial refunds (I3) and the manual remedy for a `FAILED` refund can add more | No `maxItems`; `refundStatus` is the newest refund's status (query: `DISTINCT ON`, newest `created_at`) |
+| 4 | Audit | Dev lists at most 100 rows | The seed data is map fog | Limit removed |
+
+Checked and kept, with their source: `sku` ≤ 64 and `product_name` ≤ 200 (schema columns); `orderNumber` pattern (schema check); one attempt per order (`UNIQUE (order_id)`); lines 1–50 and quantity 1–99 (A14; scenarios use at most 2 units per line); `expiresInSeconds` ≤ 600 (it shortens a hold, and the TTL is 10 minutes); `paymentToken` ≤ 255 (Stripe's maximum object ID length). The `Stripe-Signature` length limit (1024) had no source and was removed; the 256 KiB body limit already bounds the request.
+
+**Lesson for later tickets:** a limit in a contract comes from the schema, a decision or a scenario, and the contract says which one. A pattern from another service is a starting point, not a source.
+
 ## Documents amended
 
 | Document | Change |
@@ -332,4 +348,5 @@ Earlier discussion records are history and were not changed; where they say `422
 | The history preview query on PostgreSQL 18.4 (orders with 1, 3 and 5 lines) | Pass: at most 3 rows per order; `line_count` and `item_count` are the totals of the whole order |
 | `order_line` with `product_name` on PostgreSQL 18.4: a blank or missing name is refused; the preview query returns the stored names | Pass |
 | Redocly CLI 2.90.0 `lint` (recommended rules) on `order-processing-v1.yaml`, run by the product owner | Valid. 2 warnings, accepted: no `info.license` and a `localhost` server URL, the same as `catalog-v1.yaml` |
+| PostgreSQL 18.4: the newest-refund query (one order with a `FAILED` then a `SUCCEEDED` refund, one with none) | Pass: `SUCCEEDED` for the first, no row (`null`) for the second |
 | Redocly CLI `lint` on `order-processing-dev-v1.yaml`, run by the product owner | First run: 8 errors (`security-defined`) and 9 warnings. Fixed: explicit `security: []` on every dev operation, tag descriptions, and `503` on every dev operation. Accepted: `info-license`, and `operation-4xx-response` on the four operations that have no client error (three lists and `recovery-runs`) |

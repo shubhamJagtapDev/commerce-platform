@@ -32,12 +32,11 @@ paths:
       description: Availability is advisory only; only the reservation at checkout decides.
       responses:
         "200":
-          description: Every seeded product.
+          description: Every seeded product (the seed data is map fog).
           content:
             application/json:
               schema:
                 type: array
-                maxItems: 100
                 items:
                   $ref: "#/components/schemas/DevProduct"
         "503":
@@ -51,12 +50,11 @@ paths:
       description: The UI picks one and sends its ID as X-Customer-Id.
       responses:
         "200":
-          description: Every seeded customer.
+          description: Every seeded customer (the seed data is map fog).
           content:
             application/json:
               schema:
                 type: array
-                maxItems: 100
                 items:
                   type: object
                   additionalProperties: false
@@ -82,7 +80,6 @@ paths:
             application/json:
               schema:
                 type: array
-                maxItems: 100
                 items:
                   type: object
                   additionalProperties: false
@@ -321,7 +318,6 @@ components:
             $ref: "#/components/schemas/DevPaymentAttempt"
         refunds:
           type: array
-          maxItems: 1
           items:
             $ref: "#/components/schemas/DevRefund"
         journal:
@@ -395,4 +391,7 @@ components:
         times:
           type: integer
           minimum: 1
-          maximum: 10
+          description: >-
+            How many matching calls the rule applies to. 1 or more, as stripe-mock accepts
+            (ORD-I1-DEC-007); no upper limit here, because scenarios need more than a few
+            (F12: retrieve → error 500, 20 times; F08 (b): more times than the SDK retries).

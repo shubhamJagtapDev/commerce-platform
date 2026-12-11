@@ -157,7 +157,7 @@ sequenceDiagram
 
 ### 2.3 Idempotency keys
 
-**Header.** `Idempotency-Key`, pattern `^[A-Za-z0-9_-]{16,128}$` (catalog's `CommandIdempotencyKey`). Required on checkout and Pay. Missing or malformed → `400 invalid-request`. Cancel and "mark as read" take no key: a repeat changes nothing (C10).
+**Header.** `Idempotency-Key`, pattern `^[A-Za-z0-9_-]{16,64}$`: 16 to 64 characters, the length that the schema stores for both keys (`checkout_request.checkout_key`, `payment_attempt.pay_key`). A `crypto.randomUUID()` key has 36. Catalog allows up to 128; this contract follows its own schema. Required on checkout and Pay. Missing or malformed → `400 invalid-request`. Cancel and "mark as read" take no key: a repeat changes nothing (C10).
 
 | Key | Made by | When | Kept | Scope | Identifies |
 | --- | --- | --- | --- | --- | --- |
@@ -371,7 +371,7 @@ The order view. The same `Order` shape is the body of every order reply: checkou
 | `expiresAt`, `serverTime` | The countdown. `serverTime` corrects a wrong clock on the shopper's computer |
 | `lines[].unitPrice` | The price snapshot taken at checkout |
 | `lines[].name` | The product name **at checkout**: a snapshot, like `unitPrice` (A21). A later rename or a product removed from sale does not change it |
-| `refunds[]` | `{amount, status}`, status `PENDING`, `SUCCEEDED`, `FAILED`. I1 has at most one |
+| `refunds[]` | `{amount, status}`, status `PENDING`, `SUCCEEDED`, `FAILED`, oldest first. The I1 core creates at most one, but the schema allows more (partial refunds in I3; the manual remedy for a `FAILED` refund) |
 
 **Facts, not words.** The server sends facts. The UI chooses the words:
 
@@ -516,7 +516,7 @@ The customer's order history, newest first ([2.6](#26-pages)). Each row is an `O
 | `itemCount` | Units in the order (2 mugs + 1 tee = 3) |
 | `lineCount` | Lines in the order. The UI shows "+N more" as `lineCount − previewLines.length` |
 | `previewLines` | The first three lines in SKU order, with the names stored at checkout. One batch query loads them for the whole page |
-| `refundStatus` | The status of the order's refund, or `null` |
+| `refundStatus` | The status of the order's newest refund, or `null` |
 
 Statuses: `200`, `400` (bad `after`, `limit` or customer), `503`.
 
@@ -573,11 +573,11 @@ All are in [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-pro
 
 | Endpoint | Reply | Slice | Notes |
 | --- | --- | --- | --- |
-| `GET /dev/products` | `200 [{sku, name, unitPrice, available}]` | S2 | Dev catalog with advisory availability (DEC-002 rule 7). At most 100 seeded rows |
-| `GET /dev/customers` | `200 [{customerId, name}]` | S2 | Dev customer directory. At most 100 seeded rows |
+| `GET /dev/products` | `200 [{sku, name, unitPrice, available}]` | S2 | Dev catalog with advisory availability (DEC-002 rule 7). Every seeded row; the seed data is map fog |
+| `GET /dev/customers` | `200 [{customerId, name}]` | S2 | Dev customer directory. Every seeded row |
 | `GET /dev/stock` | `200 [{sku, onHand, reserved, available}]` | S2 | Stock counters |
 | `GET /dev/orders/{orderId}` | `200 {order, attempts, refunds, journal}` | S4 | Attempt status, `live`, `intentClosed`, raw `declineCode`, `createRefusedCode`, provider IDs; refunds with provider IDs; the stripe-mock journal for the order's scenario label |
-| `POST /dev/orders/{orderId}/faults` | `204` | S10 | Body `{operation, action, times}`. The service adds the order's scenario label and forwards the rule to stripe-mock `POST /_control/faults`. The browser never calls stripe-mock |
+| `POST /dev/orders/{orderId}/faults` | `204` | S10 | Body `{operation, action, times}`; `times` is 1 or more with no upper limit, as in stripe-mock (F12 needs 20). The service adds the order's scenario label and forwards the rule to stripe-mock `POST /_control/faults`. The browser never calls stripe-mock |
 | `POST /dev/orders/{orderId}/expiry` | `204`, `409 expiry-change-not-allowed` | S5 | Body `{expiresInSeconds}` (1–600). `409` when the order is not `AWAITING_PAYMENT` or has a live attempt (EC76) |
 | `POST /dev/fault-points/{name}/arm` | `204`, `404 fault-point-not-found` | S10 | Needs `dev-ui` **and** `fault-injection`. Arms the point once; in the demo it calls `Runtime.halt` |
 | `POST /dev/recovery-runs` | `200 {claimed, settled}` | S5 | Runs `recoveryJob.runOnce()` now, with the same lease and grace rules. Postman uses it instead of waiting for the 30-second schedule (fault guide 8.1) |
@@ -637,7 +637,7 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 | --- | --- |
 | A1 | Three areas: `/api/v1` (shopper), `/webhooks/stripe` (provider), `/dev` (dev only) |
 | A2 | `409` for `insufficient-stock` **and** `price-changed`. Test: would the same request succeed if the state changed? |
-| A3 | Keys in the `Idempotency-Key` header, catalog's pattern, required on checkout and Pay; the UI uses `crypto.randomUUID()` |
+| A3 | Keys in the `Idempotency-Key` header, 16–64 characters as the schema stores them, required on checkout and Pay; the UI uses `crypto.randomUUID()` |
 | A4 | `409 idempotency-key-in-progress` + `Retry-After: 1`; `422 idempotency-key-reused-with-different-request` (IETF draft). `422` has no other use |
 | A5 | A replay keeps its status and adds `Idempotency-Replayed: true`, also on same-key Pay answers |
 | A6 | `CustomerIdResolver`: `X-Customer-Id` in I1, the relayed bearer token in I6. Ownership is checked from I1; another customer's resource is `404` |
@@ -664,7 +664,7 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 | Point | Owner |
 | --- | --- |
 | **Contract drift test.** Today nothing compares code with the YAML: `scripts/verify-contracts.sh` only checks the file header. Choose a tool: compare springdoc's `/v3/api-docs` with the YAML, or validate MockMvc replies against the YAML. Each slice then adds its operations to the test | COM-106 (LLD), built in S1 |
-| **Catalog's idempotency statuses.** Catalog replies `409` for a key reused with a different body; order processing replies `422` (A4). Align catalog in a later catalog ticket | Catalog backlog |
+| **Catalog's idempotency rules.** Catalog replies `409` for a key reused with a different body and accepts keys up to 128 characters; order processing replies `422` (A4) and accepts up to 64, the length its schema stores. Align them in a later catalog ticket | Catalog backlog |
 | **Scenario label for one order** (`/dev/orders/{orderId}/faults`, `journal`) | Map fog (DEC-007 open point) |
 | **Notifications for a cancelled or refunded order** (F30) | Map fog |
 | **E1 replies** (retry after a decline): a new key after a final non-success, an attempt limit and its problem type | E1 |
