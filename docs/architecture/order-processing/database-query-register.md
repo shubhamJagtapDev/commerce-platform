@@ -1,0 +1,122 @@
+# Order processing — Database query register
+
+> **Status:** Draft, 2026-12-10 ([COM-104](https://shubhamjagtap.atlassian.net/browse/COM-104)). The rows describe the designed queries. Each build slice confirms its rows against the real JPA or JDBC code, and fills in the "JPA operation" column.
+> **Policy:** Same as [`docs/development/database-query-register.md`](../../development/database-query-register.md): one row for every use case that reads or writes the `order_processing` database. Order processing keeps its own register, grouped by flow, because it has many use cases across four modules.
+> **Schema:** [`schema.md`](schema.md). Index names refer to [`schema.md`, section 6](schema.md#6-indexes-and-the-queries-they-serve).
+
+All writes run under `READ COMMITTED` (DEC-004 rule 10). "Order lock" means `SELECT … FROM ordering.orders WHERE id = ? FOR NO KEY UPDATE`, taken first in the transaction (S7, O8). No transaction spans a provider call (S6).
+
+## Contents
+
+1. [Checkout (T1)](#1-checkout-t1)
+2. [Pay (T2, T3, T4)](#2-pay-t2-t3-t4)
+3. [Cancel](#3-cancel)
+4. [Recovery](#4-recovery)
+5. [Webhook doorbell](#5-webhook-doorbell)
+6. [Reads](#6-reads)
+7. [Gauges and alerts](#7-gauges-and-alerts)
+8. [Cleanup](#8-cleanup)
+9. [Test and verification only](#9-test-and-verification-only)
+10. [Platform](#10-platform)
+
+## 1. Checkout (T1)
+
+One transaction for the whole table. Statement order: claim, price check, savepoint, order, lines, reserve per SKU, outcome ([`schema.md`, section 7.1](schema.md#71-t1-checkout-claim-the-key-then-reserve-under-a-savepoint-q4)).
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Claim the checkout key | Ordering / checkout | T1, first statement; `SET LOCAL lock_timeout` only around it | To decide (S2) | `INSERT INTO ordering.checkout_request (customer_id, checkout_key, request_hash, created_at) VALUES (?, ?, ?, ?) ON CONFLICT (customer_id, checkout_key) DO NOTHING` | 0 or 1 row; `checkout_request_pkey` | A same-key request waits on the unique index until T1 ends. `55P03` after the timeout → `409 idempotency-key-in-progress` | F02; a concurrent double-click test; the lock-timeout test |
+| Read the claimed key (replay) | Ordering / checkout | T1, after a 0-row claim; read only | To decide | `SELECT request_hash, outcome, order_id, rejected_sku FROM ordering.checkout_request WHERE customer_id = ? AND checkout_key = ?` | 1 row; `checkout_request_pkey` | None; the row is committed | F02, F03 (hash differs → `422`) |
+| Insert the order with a number retry | Ordering / checkout | T1, after the savepoint | To decide | `INSERT INTO ordering.orders (...) VALUES (...) ON CONFLICT (order_number) DO NOTHING RETURNING id` | 0 or 1 row; `orders_order_number_key` | 0 rows → one retry with a new number; a second miss → roll back, `500` | A forced-collision test with a fixed generator |
+| Insert the order lines | Ordering / checkout | T1 | To decide | `INSERT INTO ordering.order_line (order_id, sku, quantity, unit_price_amount) VALUES ...` | 1 to N rows; `order_line_pkey` | FK check takes `FOR KEY SHARE` on the new order (same transaction) | C7 duplicate-SKU test |
+| Reserve one line | Inventory / reserve | T1, one statement per SKU in SKU order | To decide | `UPDATE inventory.stock_item SET reserved = reserved + ? WHERE sku = ? AND on_hand - reserved >= ?` | 0 or 1 row; `stock_item_pkey` | Row lock on the SKU until T1 ends. Re-checks the `WHERE` after a wait (READ COMMITTED). 0 rows → not enough stock | F01 with concurrent buyers; EC6 opposite line orders |
+| Insert one reservation | Inventory / reserve | T1 | To decide | `INSERT INTO inventory.stock_reservation (...) VALUES (..., 'ACTIVE', ...)` | 1 row; `stock_reservation_pkey` | FK check on `stock_item` (`FOR KEY SHARE`) | F01 |
+| Undo the lines on a stock failure | Ordering / checkout | T1 | Savepoint mechanism: COM-106 | `ROLLBACK TO SAVEPOINT reserve_lines` | — | Undoes the order, lines and reservations; keeps the claim | The savepoint test in `schema.md`, section 12 |
+| Store the outcome | Ordering / checkout | T1, last statement | To decide | `UPDATE ordering.checkout_request SET outcome = ?, order_id = ?, rejected_sku = ? WHERE customer_id = ? AND checkout_key = ?` | 1 row; `checkout_request_pkey` | The deferred trigger `checkout_request_has_outcome` checks it at `COMMIT` | Commit-without-outcome test |
+
+## 2. Pay (T2, T3, T4)
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Lock the order | Ordering / pay, cancel, recover | First statement of T2, T3, T4, cancel and every `recover` apply | To decide | `SELECT status, expires_at, cancel_requested_at, next_check_at, total_amount FROM ordering.orders WHERE id = ? FOR NO KEY UPDATE` | 0 or 1 row; `orders_pkey` | Order lock. 0 rows → `404`. The clock is read after it (O8) | F18 lock-order race |
+| Find the attempt of an order | Payment / attempts | T2 (replay, C8, C8a); release rule; cancel reply | To decide | `SELECT id, pay_key, status, live, provider_payment_id FROM payment.payment_attempt WHERE order_id = ?` | 0 or 1 row (I1 core); `payment_attempt_one_per_order`. Same `pay_key` → C8a replay, token ignored; other key → `409` | Under the order lock | F33; EC13; a reload with a new `ctoken_` gets `202`, not `422` |
+| Insert the attempt | Payment / attempts | T2, before any provider call (M2) | To decide | `INSERT INTO payment.payment_attempt (..., status, ...) VALUES (..., 'CREATED', ...)` | 1 row; `payment_attempt_one_per_order` | A second attempt for one order fails on the unique index (M1 backstop) | F33 concurrent Pay; F24 |
+| Make the order due after T2 | Ordering / pay | T2 | To decide | `UPDATE ordering.orders SET next_check_at = ?, updated_at = ? WHERE id = ?` | 1 row; `orders_pkey` | Under the order lock | F24 |
+| Save the PaymentIntent ID | Payment / attempts | T3 | To decide | `UPDATE payment.payment_attempt SET provider_payment_id = ?, updated_at = ? WHERE id = ? AND provider_payment_id IS NULL` | 0 or 1 row; `payment_attempt_pkey` | Under the order lock; reads `cancel_requested_at` in the same transaction (C14) | F20 (d); EC80 |
+| Guarded attempt change | Payment / attempts | T4 and every `recover` apply | To decide | `UPDATE payment.payment_attempt SET status = ?, decline_code = ?, create_refused_code = ?, intent_closed_at = ?, updated_at = ? WHERE id = ? AND status = ?` | 0 or 1 row; `payment_attempt_pkey` | 0 rows → already settled; answer from the current state (C9) | EC26, EC27; F13, F28 |
+| Confirm the order | Ordering / pay, recover | T4 (success rule) | To decide | `UPDATE ordering.orders SET status = 'CONFIRMED', next_check_at = NULL, updated_at = ? WHERE id = ? AND status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN')` | 0 or 1 row; `orders_pkey` | Guarded | F00; F28 |
+| Cancel the order | Ordering / pay, cancel, recover | T4, cancel, `recover` | To decide | `UPDATE ordering.orders SET status = 'CANCELLED', cancel_reason = ?, next_check_at = ?, updated_at = ? WHERE id = ? AND status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN')` | 0 or 1 row; `orders_pkey` | Guarded | F07, F10, F04 |
+| Read the active reservations of an order | Inventory / allocate, release | T4, cancel, `recover`, after the order lock | To decide | `SELECT sku, quantity FROM inventory.stock_reservation WHERE order_id = ? AND status = 'ACTIVE' ORDER BY sku` | 1 to N rows; `stock_reservation_pkey` | None needed: reservations change only under the order lock | F26 |
+| Allocate one SKU | Inventory / allocate | T4 confirm, one statement per SKU in SKU order | To decide | `UPDATE inventory.stock_item SET on_hand = on_hand - ?, reserved = reserved - ? WHERE sku = ?` | 1 row; `stock_item_pkey` | Row lock per SKU, in SKU order (S7) | F26; global invariant 1 |
+| Release one SKU | Inventory / release | Cancel, expiry, decline, one statement per SKU in SKU order | To decide | `UPDATE inventory.stock_item SET reserved = reserved - ? WHERE sku = ?` | 1 row; `stock_item_pkey` | Same | F04, F10; global invariant 5 |
+| Close the reservations | Inventory / allocate, release | Same transaction as the counters | To decide | `UPDATE inventory.stock_reservation SET status = ?, updated_at = ? WHERE order_id = ? AND status = 'ACTIVE'` | 1 to N rows; `stock_reservation_pkey` | Guarded. Fewer rows than read → a bug: throw and roll back (S4) | F28 |
+| Write "order confirmed" | Notification / write | T4 confirm | To decide | `INSERT INTO notification.notification (id, customer_id, order_id, type, created_at) VALUES (?, ?, ?, 'ORDER_CONFIRMED', ?)` | 1 row; `notification_one_per_order_and_type` | A duplicate is an error (O6) | F26; global invariant 6 |
+| Create a refund | Payment / refunds | Success-rule transaction (cancel requested, late success, no stock) | To decide | `INSERT INTO payment.refund (..., status, reason, amount, ...) VALUES (..., 'PENDING', ?, ?, ...)` | 1 row; `refund_pkey` | The M10 trigger locks the attempt (`FOR NO KEY UPDATE`) and sums its refunds. It refuses a refund unless the attempt is already `SUCCEEDED`, so the guarded change to `SUCCEEDED` runs first in the same transaction | F17, F30; the two-agent concurrency test |
+
+## 3. Cancel
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Record a cancel request | Ordering / cancel | Cancel, after the order lock; only when an attempt is live | To decide | `UPDATE ordering.orders SET cancel_requested_at = coalesce(cancel_requested_at, ?), next_check_at = ?, updated_at = ? WHERE id = ? AND status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN')` | 0 or 1 row; `orders_pkey` | Under the order lock. `coalesce` keeps the first value (C10) | F20 (a), (b), (d); EC46 |
+| Cancel at once | Ordering / cancel | Cancel with no live attempt | — | "Cancel the order" and "Release one SKU" rows above | — | — | EC42 |
+
+## 4. Recovery
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Claim due orders (lease) | Ordering / recovery job | Its own short transaction per run | To decide | `UPDATE ordering.orders SET next_check_at = ? WHERE id IN (SELECT id FROM ordering.orders WHERE next_check_at <= ? ORDER BY next_check_at LIMIT 50 FOR NO KEY UPDATE SKIP LOCKED) RETURNING id, next_check_at` | Up to 50 rows; `orders_due` (partial) | `SKIP LOCKED`: two instances get different orders | F27; EC39; `EXPLAIN` in `schema.md`, section 12 |
+| Claim one order (immediate path) | Ordering / doorbell | Its own short transaction | To decide | `UPDATE ordering.orders SET next_check_at = ? WHERE id = ? AND next_check_at <= ? RETURNING id, next_check_at` | 0 or 1 row; `orders_pkey` | 0 rows → another worker holds the lease | F28 |
+| Load an order for `recover` | Ordering / recovery | Read before the provider call; no lock | To decide | `SELECT ... FROM ordering.orders WHERE id = ?`; attempt by `order_id`; refunds by `payment_attempt_id` | A few rows; primary keys, `refund_payment_attempt` | None: the apply step locks and re-checks | F24, F25 |
+| Set the next backoff step | Ordering / recovery | `recover` apply; also any `recover` change that writes a future `next_check_at` | To decide | `UPDATE ordering.orders SET next_check_at = CASE WHEN next_check_at = :claimedLease THEN :backoff ELSE next_check_at END, updated_at = ? WHERE id = ?` | 1 row; `orders_pkey` | Under the order lock. If the doorbell set "now" during the provider call, the value is no longer the lease, and it is kept, so the order stays due (PR #20 review) | F12; F28 |
+| Settle a refund | Payment / refunds | `recover` apply | To decide | `UPDATE payment.refund SET status = ?, provider_refund_id = coalesce(provider_refund_id, ?), failed_at = ?, failure_reason = ?, create_refused_code = ?, updated_at = ? WHERE id = ? AND status = ?` | 0 or 1 row; `refund_pkey` | Guarded; the M10 trigger runs on a status change | F21, F22, F23 |
+
+## 5. Webhook doorbell
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Find the order of a PaymentIntent | Payment / events | Doorbell, before the insert | To decide | `SELECT order_id FROM payment.payment_attempt WHERE provider_payment_id = ?` | 0 or 1 row; `payment_attempt_provider_payment_id_key` | None | EC60 (refund events have no `order_id`) |
+| Store the event | Payment / events | Doorbell transaction | To decide | `INSERT INTO payment.provider_event (...) VALUES (...) ON CONFLICT (event_id) DO NOTHING RETURNING event_id` | 0 or 1 row; `provider_event_pkey` | 0 rows → duplicate: `2xx`, no-op (W2) | F13 |
+| Make the order due | Ordering / doorbell | Same transaction as the event | To decide | `UPDATE ordering.orders SET next_check_at = ?, updated_at = ? WHERE id = ? AND status <> 'CONFIRMED'` (payment events); without the status test for refund events | 0 or 1 row; `orders_pkey` | No order lock; the job's lease and the guarded changes keep it safe | F15; EC68 |
+
+## 6. Reads
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Read one order | Ordering / reads | Read-only, REPEATABLE READ: one snapshot | To decide | `SELECT ... FROM ordering.orders WHERE id = ?`; `SELECT ... FROM ordering.order_line WHERE order_id = ? ORDER BY sku`; refunds through `payment` | A few rows; primary keys | No lock | `503` when the database is down (EC82) |
+| Order history | Ordering / reads | Read-only | To decide | `SELECT id, order_number, status, total_amount, created_at FROM ordering.orders WHERE customer_id = ? [AND id < ?] ORDER BY id DESC LIMIT ?` | Up to page + 1 rows; `orders_customer_history` | No lock | `EXPLAIN` with many customers |
+| Notifications of a customer | Notification / reads | Read-only | To decide | `SELECT ... FROM notification.notification WHERE customer_id = ? [AND id < ?] ORDER BY id DESC LIMIT ?` | Up to page + 1 rows; `notification_customer` | No lock | — |
+| Mark a notification read | Notification / write | Read-write | To decide | `UPDATE notification.notification SET read_at = ? WHERE id = ? AND read_at IS NULL` | 0 or 1 row; `notification_pkey` | Guarded | — |
+| Advisory availability of SKUs | Inventory / availability | Read-only | To decide | `SELECT sku, on_hand - reserved AS available FROM inventory.stock_item WHERE sku = ANY (?)` | One row per SKU; `stock_item_pkey` | No lock; advisory only | — |
+| Dev stock view | Inventory / dev-ui | Read-only | To decide | `SELECT sku, coalesce(sum(quantity), 0) FROM inventory.stock_reservation WHERE status = 'ACTIVE' AND sku = ? GROUP BY sku` | One row; `stock_reservation_active_sku` (index-only) | No lock | — |
+
+## 7. Gauges and alerts
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Oldest non-final order | Ordering / metrics | Read-only | To decide | `SELECT min(created_at) FROM ordering.orders WHERE status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN')` | 1 row; `orders_open_created_at` (partial, index-only) | No lock | `EXPLAIN` in `schema.md`, section 12 |
+| Oldest live attempt; "Payment unresolved" | Payment / metrics | Read-only | To decide | `SELECT min(created_at) FROM payment.payment_attempt WHERE live` | 1 row; `payment_attempt_live_created_at` (partial, index-only) | No lock. Write `live` as a literal, not a bind parameter | F11, F12 |
+| "Refund unresolved" | Payment / metrics | Read-only | To decide | `SELECT min(created_at) FROM payment.refund WHERE status = 'PENDING'` | 1 row; `refund_pending_created_at` | No lock | EC59 |
+| Failed refunds not handled | Payment / metrics | Read-only | To decide | `SELECT count(*) FROM payment.refund WHERE status = 'FAILED' AND failure_handled_at IS NULL` | Few rows; table scan is fine while refunds are few | No lock | F22 |
+
+## 8. Cleanup
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Delete old checkout records | Ordering / cleanup job | One short transaction per batch | To decide | `DELETE FROM ordering.checkout_request WHERE (customer_id, checkout_key) IN (SELECT customer_id, checkout_key FROM ordering.checkout_request WHERE created_at < ? ORDER BY created_at LIMIT 500)` | Up to 500 rows; `checkout_request_created_at`, then the primary key | Row locks for one batch only | Batch test with 24-hour-old rows |
+| Delete old provider events | Payment / cleanup job | Same pattern | To decide | `DELETE FROM payment.provider_event WHERE event_id IN (SELECT event_id FROM payment.provider_event WHERE received_at < ? ORDER BY received_at LIMIT 500)` | Up to 500 rows; `provider_event_received_at` | Same | Same |
+
+## 9. Test and verification only
+
+These read across schemas, so the application never runs them.
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Schema boundary check | Tests (S1) | Read-only | JDBC | `SELECT ... FROM pg_constraint c JOIN pg_class f ON f.oid = c.conrelid JOIN pg_class t ON t.oid = c.confrelid WHERE c.contype = 'f' AND f.relnamespace <> t.relnamespace` | Expect 0 rows | No lock | Every build |
+| Orphan check | Tests, `./dev verify` | Read-only | JDBC | See [`schema.md`, section 3](schema.md#what-we-give-up-and-how-it-is-covered) | Expect 0 rows | No lock | After every fault scenario |
+| Reserved counter audit | Allowed-combinations helper | Read-only | JDBC | `SELECT s.sku FROM inventory.stock_item s LEFT JOIN (SELECT sku, sum(quantity) q FROM inventory.stock_reservation WHERE status = 'ACTIVE' GROUP BY sku) r USING (sku) WHERE s.reserved <> coalesce(r.q, 0)` | Expect 0 rows; `stock_reservation_active_sku` | No lock | After every fault scenario |
+
+## 10. Platform
+
+| Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
+|---|---|---|---|---|---|---|---|
+| Readiness database probe | Order processing / platform | Driver-managed read-only probe | Actuator datasource health indicator | `SELECT 1` | One row; no application index | No application lock | Fail readiness when `order_processing` is unavailable (HLD section 7) |

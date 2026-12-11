@@ -109,7 +109,7 @@ classDiagram
 | **Settled attempt** | `SUCCEEDED`, `NOT_CHARGED`, or `DECLINED` with its PaymentIntent cancelled. |
 | **Due order** | An order with `next_check_at <= now`. The job claims it. |
 | **Settled order** | `CONFIRMED` or `CANCELLED`, and no `PENDING` refund. Its `next_check_at` is `null`. |
-| **Lease** | The claim of a due order by a worker: `next_check_at` moves 2 minutes forward. It expires by itself. |
+| **Lease** | The claim of a due order by a worker: `next_check_at` moves 2 minutes forward. It expires by itself. `recover` replaces only its own lease value, so a doorbell during the provider call is not lost. |
 | **Guarded change** | An update that applies only if the row is still in the expected state, for example `WHERE status = 'CREATED'`. A second try changes nothing. |
 | **Grace period** | About twice the total provider call time, including every SDK retry. `recover` ignores a `CREATED` attempt younger than this. The value is set in COM-106. |
 | **Success rule** | The one rule for a known success (DEC-005 rule 12): confirm, or cancel and refund. See [section 3](#success-rule). |
@@ -226,6 +226,7 @@ stateDiagram-v2
 | Confirm `402 card_declined` | Declined | Cancel the PaymentIntent | `DECLINED` |
 | Confirm other `4xx` (for example, a rejected token) | Nothing happened | The request cancels the PaymentIntent (C5). If that cancel fails, the attempt stays `CREATED` and `recover` cancels after the grace period | `NOT_CHARGED` |
 | Create or confirm: timeout, `5xx`, `429` after SDK retries | Unknown | Mark unknown; `recover` later | `UNKNOWN` |
+| Create refused: `4xx` other than `409`, `429` and `idempotency_error` (Q15) | No PaymentIntent exists; nothing can be charged | Store the code; release; `ERROR` log, because it usually means a bug in our request | `NOT_CHARGED`, no PaymentIntent ID, `create_refused_code` set |
 | Retrieve `succeeded` | Charged | Success rule | `SUCCEEDED` |
 | Retrieve `requires_payment_method` with `last_payment_error` | Declined | Cancel the PaymentIntent | `DECLINED` |
 | Retrieve `requires_payment_method`, no error | Never charged | Cancel the PaymentIntent | `NOT_CHARGED` |
@@ -245,7 +246,7 @@ stateDiagram-v2
     [*] --> PENDING: created in a guarded change<br/>(cancel request, late success,<br/>or stock unavailable)
     PENDING --> PENDING: timeout, 5xx, 429,<br/>or provider says pending
     PENDING --> SUCCEEDED: provider says succeeded
-    PENDING --> FAILED: provider says failed
+    PENDING --> FAILED: provider says failed,<br/>or refuses the create (4xx, Q15)
     SUCCEEDED --> FAILED: provider reports failed later<br/>(found after a refund webhook)
     SUCCEEDED --> [*]
     FAILED --> [*]

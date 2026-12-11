@@ -33,7 +33,7 @@ These are drafts. The API design (COM-105) fixes the final codes and problem typ
 | `400 Bad Request` | The request itself is malformed | Bad payment token format (C5); the same SKU on two lines (C7); bad webhook signature (status in COM-105) |
 | `402 Payment Required` | The payment did not go through | The card was declined |
 | `409 Conflict` | The request clashes with the current state of the resource | Pay after expiry; Pay on an order that is not payable; a second Pay with a new key (`payment-already-attempted`, C8); cancel after `CONFIRMED`; a checkout key still in progress; maybe insufficient stock |
-| `422 Unprocessable Content` | The request is well formed, but its content breaks a business rule | Price changed; maybe insufficient stock; key reused with a different request (checkout or Pay) |
+| `422 Unprocessable Content` | The request is well formed, but its content breaks a business rule | Price changed; maybe insufficient stock; a checkout key reused with a different request (O2). A repeated Pay key never gets `422`: the token is ignored (C8a) |
 | `503 Service Unavailable` | We cannot serve now; the failure is temporary. Comes with `Retry-After` | The database is unavailable (C11b). The caller retries with the same key; the provider redelivers a webhook |
 
 ## 1. Checkout
@@ -115,7 +115,7 @@ sequenceDiagram
 - No database lock is held during a provider call (S6). T4 takes the order lock again.
 - The charge amount is the order's saved total (M6).
 - In the I1 core an order has one attempt. A second Pay gets `409`, unless it replays the same key (EC13, C8). T2 locks the order, checks for an attempt and inserts it in one transaction, so two Pay requests at the same moment cannot both create one (F33).
-- **A Pay replay never calls the provider (C8a).** It answers from the attempt and the order: `CREATED` or `UNKNOWN` gets `202` with the current order; `DECLINED` gets `402`, as the first reply did; `NOT_CHARGED` gets the cancelled order; `SUCCEEDED` gets `201` for `CONFIRMED`, else the cancelled order (C9). The same key with a different body gets `422`. The UI then shows the order status, not "Payment failed".
+- **A Pay replay never calls the provider (C8a).** It answers from the attempt and the order: `CREATED` or `UNKNOWN` gets `202` with the current order; `DECLINED` gets `402`, as the first reply did; `NOT_CHARGED` gets the cancelled order; `SUCCEEDED` gets `201` for `CONFIRMED`, else the cancelled order (C9). The token in a repeated request is ignored: after a reload, Stripe.js makes a new `ctoken_`, and the request is still the same payment (COM-104, Q10). The UI then shows the order status, not "Payment failed".
 - The checks in T2, in order: token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409 order-not-payable`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`). So a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`.
 - **Cancel before confirm (C14).** If T3 finds `cancel_requested_at` set, the request sends no confirm. It cancels the PaymentIntent and closes the attempt as `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)`. If that cancel fails, the attempt stays `CREATED`, the reply is `202`, and `recover` settles it after the grace period. See [section 8](#8-customer-cancel).
 - Only this request confirms (M15). The UI makes the Pay key once per order and keeps it (C12b).
