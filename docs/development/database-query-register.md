@@ -1,6 +1,8 @@
 # Database Query Register
 
 > **Policy:** Required for every use case that reads or writes an application database.
+>
+> Order processing keeps its rows in its own register: [`docs/architecture/order-processing/database-query-register.md`](../architecture/order-processing/database-query-register.md).
 
 | Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
 |---|---|---|---|---|---|---|---|
