@@ -331,7 +331,7 @@ flowchart LR
 
 ### What `recover` does
 
-`recover` loads the order, decides one provider step, calls the provider outside any transaction, then applies the answer under the order lock. It repeats until no provider step is left or the provider gives no answer.
+`recover` loads the order, decides one provider step, calls the provider outside any transaction, then applies the answer under the order lock. It repeats until no provider step is left or the provider gives no answer. When it writes a future `next_check_at`, it writes only over its own lease value: if the doorbell set "now" during the provider call, that value is kept, so the order stays due ([`schema.md`, section 7.5](schema.md#75-lease-claim)).
 
 ```mermaid
 flowchart TD

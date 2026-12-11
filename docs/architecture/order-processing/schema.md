@@ -851,6 +851,19 @@ RETURNING id;
 
 `SKIP LOCKED` passes over orders that another worker or a request holds. Two instances get different orders (EC39). 💡 [Concept →](postgres-concepts.md#12-skip-locked-leases)
 
+**Applying the result: keep a doorbell that rang during the call.** `recover` calls the provider with no transaction open. A webhook can arrive during that call, and the doorbell then sets `next_check_at = now`. A plain `SET next_check_at = :backoff` would overwrite that "now", and the immediate path's claim would then find 0 rows. The order would wait for the next backoff step, up to an hour, although the success webhook already came. So every `recover` write of a *future* time keeps a changed value:
+
+```sql
+UPDATE ordering.orders
+   SET next_check_at = CASE WHEN next_check_at = :claimedLease   -- unchanged since our claim
+                            THEN :backoff
+                            ELSE next_check_at END,              -- the doorbell rang: stay due
+       updated_at = :now
+ WHERE id = :orderId;                                            -- under the order lock
+```
+
+The test is in the `SET`, not in the `WHERE`, because the same statement can also change the status (for example to `PAYMENT_UNKNOWN`), and that change must still happen. A write of `NULL` (the order is settled) needs no test. The doorbell's own `UPDATE` takes the row lock, so under `READ COMMITTED` the `CASE` reads the newest value. `:claimedLease` is the value that the claim wrote, and the job and the immediate path pass it to `recover`.
+
 ### 7.6 Allocate and release (lock order S7)
 
 The order lock is held first. Reservations change only under that lock, so reading them needs no lock of their own. The stock rows are then updated **one statement per SKU, in SKU order**. A single multi-row `UPDATE … FROM` does not promise an order, and two transactions could lock the same SKUs in opposite orders and deadlock.
@@ -1013,6 +1026,7 @@ Run on 2026-12-10 against a throwaway `postgres:18.4` container.
 | C2 (re-run 2026-12-11, PR #20 review): `CONFIRMED` with `cancel_requested_at` set | The first `OR` form **accepted** the row (`false OR false OR NULL`). The `CASE` form refused it |
 | C2: `CANCELLED (PAYMENT_DECLINED)` with a cancel request | Refused by both forms |
 | C2: `CANCELLED (CUSTOMER_CANCELLED)`, or `PAYMENT_UNKNOWN`, with a cancel request | Accepted, as intended |
+| Lease-guarded backoff (2026-12-11): claim 2 orders, the doorbell sets "now" on one, then one `UPDATE` sets `PAYMENT_UNKNOWN` and the backoff on both | Both became `PAYMENT_UNKNOWN`. The rung order kept the doorbell time; the other got the backoff |
 | F33: a 2nd attempt for one order | Refused by `payment_attempt_one_per_order` |
 | `CREATE UNIQUE INDEX CONCURRENTLY … WHERE live` | Built outside a transaction; refused inside one |
 | `EXPLAIN ANALYZE` of 10 key queries on 200,000 orders | Every query used the index named in section 6 |

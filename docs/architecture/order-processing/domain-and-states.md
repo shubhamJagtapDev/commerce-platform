@@ -109,7 +109,7 @@ classDiagram
 | **Settled attempt** | `SUCCEEDED`, `NOT_CHARGED`, or `DECLINED` with its PaymentIntent cancelled. |
 | **Due order** | An order with `next_check_at <= now`. The job claims it. |
 | **Settled order** | `CONFIRMED` or `CANCELLED`, and no `PENDING` refund. Its `next_check_at` is `null`. |
-| **Lease** | The claim of a due order by a worker: `next_check_at` moves 2 minutes forward. It expires by itself. |
+| **Lease** | The claim of a due order by a worker: `next_check_at` moves 2 minutes forward. It expires by itself. `recover` replaces only its own lease value, so a doorbell during the provider call is not lost. |
 | **Guarded change** | An update that applies only if the row is still in the expected state, for example `WHERE status = 'CREATED'`. A second try changes nothing. |
 | **Grace period** | About twice the total provider call time, including every SDK retry. `recover` ignores a `CREATED` attempt younger than this. The value is set in COM-106. |
 | **Success rule** | The one rule for a known success (DEC-005 rule 12): confirm, or cancel and refund. See [section 3](#success-rule). |

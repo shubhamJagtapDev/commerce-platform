@@ -508,6 +508,7 @@ All on `postgres:18.4` (the image in `deployment/local/compose.yaml`), 2026-12-1
 | 7 | `checkout_request` "if and only if" checks written with `=` | The assistant, then proven by test | `CASE` form, because a `NULL` outcome would pass the `=` form |
 | 8 | `orders_cancel_request_outcome` as `… OR cancel_reason = 'CUSTOMER_CANCELLED'` | The Codex review on PR #20, then proven by test | `CASE` form. A `CONFIRMED` order has no reason, so the last term was `NULL` and the `CHECK` passed: the one case the rule exists for. The same trap as correction 7, missed because Q14 had no test |
 | 9 | Smaller fixes from the PR #20 review | An Opus review agent | Named conflict target on the checkout claim; T2 lock reads `total_amount`; the M10 lock sentence in `postgres-concepts.md` chapter 11; the refund insert runs after the change to `SUCCEEDED`; the `422` row in `flows.md` is checkout only |
+| 10 | `recover` set the next backoff time with no condition (register row "Set the next backoff step") | An Opus review agent (PR #20) | A doorbell during the provider call was overwritten, so a success webhook could wait up to an hour. The write now keeps any value that is not the claimed lease (`schema.md` section 7.5). Tested on PG 18.4 |
 
 ## 16. Deferred
 
