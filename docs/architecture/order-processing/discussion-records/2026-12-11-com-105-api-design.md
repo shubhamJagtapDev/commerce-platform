@@ -345,7 +345,9 @@ An Opus sub-agent ran `/code-review` on the PR. It checked the PR against the co
 
 Optional fixes taken: the Pay `200` text covers EC50; `Cache-Control: no-store` is declared on the `413`, `415` and `500` replies and on every dev reply; `DevRefund` shows `reason`, `failureReason` and `createRefusedCode` (F17, F34 (b)); the fault-point name is an `enum` of the four names in `fault-testing.md` section 5, so the `{1,64}` limit without a source is gone. The `orderNumber` pattern is also on `OrderSummary`.
 
-Not taken (optional): `400` on dev operations; a stated exception for the unbounded dev lists (the register rows say "dev only"); slice cards that list `413`, `415` and `500`; the "as in catalog" wording for `violations`.
+Taken later, on the product owner's request (2026-12-12): every slice card has a **Common** row that lists the shared replies (`400`, `404`, `413`, `415`, `500`, `503`) exactly as the YAML declares them, and section 1 has a table that says when each one is sent and which shared code makes it. The S4 card now names the A23 check order and the Pay replay rule.
+
+Not taken (optional): `400` on dev operations (now an open point for COM-106, with the drift test); a stated exception for the unbounded dev lists (the register rows say "dev only"); the "as in catalog" wording for `violations`.
 
 ## A22. The order number on the notification
 

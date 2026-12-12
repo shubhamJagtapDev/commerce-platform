@@ -30,13 +30,28 @@ This document fixes the wire contract of the order service: paths, headers, bodi
 
 One card for each build slice that adds endpoints. A delivery ticket links its card. Each card ends with the tests that prove it; each slice also adds a contract test for its operations (tool: [section 7](#7-open-points)).
 
+Each card lists its replies in two rows. **Out** lists the replies that belong to this slice's own logic. **Common** lists the shared replies that the operations of this slice can also send, exactly as the YAML declares them. A card is complete when both rows match the YAML for its operations.
+
+The common replies come from shared code. The first slice that adds an endpoint builds this code, and later slices reuse it. A slice does not write its own `413` or `500` logic, but its contract test checks that its operations send them.
+
+| Reply | When | Made by | Sent by |
+| --- | --- | --- | --- |
+| `400 invalid-request` | A path ID is not a UUID, a query parameter is out of range, or a body field breaks a rule ([2.4](#24-errors), [2.9](#29-limits)) | Bean Validation and the shared `@RestControllerAdvice` | Every shopper operation with a path ID, a query or a body. The webhook uses `400 webhook-signature-invalid` instead. Dev operations do not declare it yet ([7](#7-open-points)) |
+| `404 order-not-found` | No such order, or another customer's order ([2.2](#22-customer-identity)) | The use case; 0 rows from a query scoped by `customer_id` | Every operation with `{orderId}` |
+| `413 request-too-large` | The body is above 16 KiB (shopper) or 256 KiB (webhook) | A body size limit before the controller | Operations with a body: checkout, Pay, webhook |
+| `415 unsupported-media-type` | The body is not `application/json` | Spring content negotiation, mapped by the shared advice | Checkout and Pay |
+| `500 internal-error` | A defect. Not final for a checkout or Pay key: the UI keeps the key | The shared advice, the fallback for any unexpected exception | Checkout and Pay (the YAML declares it where the UI must keep the key) |
+| `503 service-unavailable` + `Retry-After: 5` | The database is down ([2.7](#27-database-down)) | The shared advice, from the database connection exceptions | Every operation, also dev |
+
+
 ### S2 — Checkout
 
 | | |
 | --- | --- |
 | **Endpoints** | `POST /api/v1/checkouts` · `GET /api/v1/orders/{orderId}` · `GET /dev/products` · `GET /dev/customers` · `GET /dev/stock` |
 | **In** | `Idempotency-Key`, `X-Customer-Id`; body `{lines[{sku, quantity}], expectedTotal}` |
-| **Out** | `201` + `Location` + Order · `409 insufficient-stock` (`rejectedSku`) · `409 price-changed` (`expectedTotal`, `currentTotal`, `lines`) · `409 idempotency-key-in-progress` + `Retry-After: 1` · `422 idempotency-key-reused-with-different-request` · `400 invalid-request` · `413` · `415` · `503` + `Retry-After: 5`. A replay keeps its status and adds `Idempotency-Replayed: true` |
+| **Out** | `201` + `Location` + Order · `409 insufficient-stock` (`rejectedSku`) · `409 price-changed` (`expectedTotal`, `currentTotal`, `lines`) · `409 idempotency-key-in-progress` + `Retry-After: 1` · `422 idempotency-key-reused-with-different-request`. A replay keeps its status and adds `Idempotency-Replayed: true`. `GET /api/v1/orders/{orderId}`: `200` + Order. `GET /dev/products`, `/dev/customers`, `/dev/stock`: `200` |
+| **Common** | `400 invalid-request` (`violations`; also a missing key) · `404 order-not-found` (GET order) · `413` · `415` · `500` (checkout; not final: the UI keeps the key) · `503` + `Retry-After: 5` |
 | **Read** | [3.1](#31-post-apiv1checkouts), [3.2](#32-get-apiv1ordersorderid), [2.3](#23-idempotency-keys), [3.8](#38-dev-endpoints) |
 | **Proves** | EC1–EC7, EC3a, EC78, EC88; F01, F02, F03 |
 
@@ -46,7 +61,8 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | --- | --- |
 | **Endpoints** | `POST /api/v1/orders/{orderId}/payment-attempts` · `GET /dev/orders/{orderId}` |
 | **In** | `Idempotency-Key` (the Pay key), `X-Customer-Id`; body `{paymentToken}` |
-| **Out** | `201` + `Location` + Order (charged) · `202` + Order (not known yet) · `402 payment-declined` (`reason`, `order`) · `402 payment-not-completed` (`order`) · `200` + Order (cancelled for another reason) · `409 reservation-expired` · `409 order-not-payable` · `409 payment-already-attempted` · `404 order-not-found` · `400` · `503` |
+| **Out** | `201` + `Location` + Order (charged) · `202` + Order (not known yet) · `402 payment-declined` (`reason`, `order`) · `402 payment-not-completed` (`order`) · `200` + Order (cancelled, card not declined) · `409 reservation-expired` · `409 order-not-payable` · `409 payment-already-attempted`, in the check order of [3.3](#33-post-apiv1ordersorderidpayment-attempts) (A23). A replay takes its status from the current attempt and order and adds `Idempotency-Replayed: true`. `GET /dev/orders/{orderId}`: `200` |
+| **Common** | `400 invalid-request` (also a bad token format) · `404 order-not-found` · `413` · `415` · `500` (not final: the UI keeps the Pay key) · `503` + `Retry-After: 5` |
 | **Read** | [3.3](#33-post-apiv1ordersorderidpayment-attempts), [3.8](#38-dev-endpoints) |
 | **Proves** | EC11–EC33, EC79–EC81, EC87; F05–F12, F19, F33, F34 (a) |
 
@@ -56,6 +72,7 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | --- | --- |
 | **Endpoints** | `POST /dev/recovery-runs` · `POST /dev/orders/{orderId}/expiry` |
 | **Out** | `200 {claimed, settled}` · `204` · `409 expiry-change-not-allowed` |
+| **Common** | `404 order-not-found` (expiry) · `503` + `Retry-After: 5` |
 | **Read** | [3.8](#38-dev-endpoints) |
 | **Proves** | EC8, EC76; F04, F18 (Postman variants) |
 
@@ -65,7 +82,8 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | --- | --- |
 | **Endpoints** | `POST /webhooks/stripe` |
 | **In** | `Stripe-Signature`; the raw body bytes |
-| **Out** | `200` (stored or ignored) · `400 webhook-signature-invalid` · `413` · `503` |
+| **Out** | `200` (stored or ignored) · `400 webhook-signature-invalid` |
+| **Common** | `413` (above 256 KiB) · `503` + `Retry-After: 5` |
 | **Read** | [3.7](#37-post-webhooksstripe) — the raw-body rule first |
 | **Proves** | EC64–EC72, EC83; F13–F16 |
 
@@ -75,7 +93,8 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | --- | --- |
 | **Endpoints** | `POST /api/v1/orders/{orderId}/cancellation` |
 | **In** | `X-Customer-Id`; no body, no key |
-| **Out** | `200` + Order (cancelled now, or already cancelled) · `202` + Order (waits for the money) · `409 order-not-cancellable` · `404` · `503` |
+| **Out** | `200` + Order (cancelled now, or already cancelled) · `202` + Order (waits for the money) · `409 order-not-cancellable` |
+| **Common** | `400 invalid-request` (a path ID that is not a UUID) · `404 order-not-found` · `503` + `Retry-After: 5` |
 | **Read** | [3.4](#34-post-apiv1ordersorderidcancellation) |
 | **Proves** | EC36–EC37, EC42–EC48; F20 (a)–(d), F21–F23 |
 
@@ -85,6 +104,7 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | --- | --- |
 | **Endpoints** | `GET /api/v1/notifications` · `POST /api/v1/notifications/{notificationId}/read` |
 | **Out** | `200 {unreadCount, items, hasMore, nextAfter}` · `204` · `404 notification-not-found` |
+| **Common** | `400 invalid-request` (`after`, `limit`, or a path ID that is not a UUID) · `503` + `Retry-After: 5` |
 | **Read** | [3.6](#36-notifications) |
 
 ### S10 — Postman and fault flows
@@ -92,7 +112,8 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | | |
 | --- | --- |
 | **Endpoints** | `POST /dev/orders/{orderId}/faults` · `POST /dev/fault-points/{name}/arm` |
-| **Out** | `204` · `404` |
+| **Out** | `204` · `404 fault-point-not-found` (arm) |
+| **Common** | `404 order-not-found` (faults) · `503` + `Retry-After: 5` |
 | **Read** | [3.8](#38-dev-endpoints) |
 
 ### S11 — Prototype UI
@@ -101,6 +122,7 @@ One card for each build slice that adds endpoints. A delivery ticket links its c
 | --- | --- |
 | **Endpoints** | `GET /api/v1/orders` (history) |
 | **Out** | `200 {items[OrderSummary], hasMore, nextAfter}` |
+| **Common** | `400 invalid-request` (`after` or `limit`) · `503` + `Retry-After: 5` |
 | **Read** | [3.5](#35-get-apiv1orders), and the UI rules in [2.3](#23-idempotency-keys) and [2.7](#27-database-down) |
 
 ## 2. Rules for every endpoint
@@ -688,6 +710,7 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 | --- | --- |
 | **Contract drift test.** Today nothing compares code with the YAML: `scripts/verify-contracts.sh` only checks the file header. Choose a tool: compare springdoc's `/v3/api-docs` with the YAML, or validate MockMvc replies against the YAML. Each slice then adds its operations to the test | COM-106 (LLD), built in S1 |
 | **Catalog's idempotency rules.** Catalog replies `409` for a key reused with a different body and accepts keys up to 128 characters; order processing replies `422` (A4) and accepts up to 64, the length its schema stores. Align them in a later catalog ticket | Catalog backlog |
+| **`400` on dev operations.** Spring answers `400` for a path ID that is not a UUID or a bad body, but the dev contract does not declare it. A drift test that checks replies against the YAML would flag it | COM-106, with the drift test tool |
 | **Scenario label for one order** (`/dev/orders/{orderId}/faults`, `journal`) | Map fog (DEC-007 open point) |
 | **Notifications for a cancelled or refunded order** (F30) | Map fog |
 | **E1 replies** (retry after a decline): a new key after a final non-success, an attempt limit and its problem type | E1 |
