@@ -2,6 +2,7 @@
 
 > **Status:** Proposed, 2026-12-08 ([COM-103](https://shubhamjagtap.atlassian.net/browse/COM-103))
 > **Amended:** 2026-12-11 (COM-105): section 0 holds the final statuses; the checkout flow uses `409` for a changed price and for insufficient stock, and `422` only for a reused checkout key; the webhook path is `/webhooks/stripe`; EC47 is `200`; section 2 gives the Pay check order (A23): a `CANCELLED (RESERVATION_EXPIRED)` order answers `409 reservation-expired`. See [`api.md`](api.md).
+> **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): the job claims one order at a time (section 5); a webhook can settle a young payment when the provider says `succeeded` (sections 4, 6 and 10, L11); F30 sends `ORDER_STOCK_UNAVAILABLE` (section 11, L12).
 > **Companion documents:** [`hld.md`](hld.md) (invariants, modules, recovery, edge cases), [`domain-and-states.md`](domain-and-states.md) (states and allowed combinations)
 
 Each flow is a diagram plus short text. `EC` numbers are edge cases in [`hld.md`, section 11](hld.md#11-edge-cases). `F` numbers are fault scenarios in [`fault-testing.md`](fault-testing.md). `C` numbers are choices in [`hld.md`, section 12](hld.md#12-choices-this-design-makes).
@@ -57,16 +58,18 @@ sequenceDiagram
         O-->>S: 422 idempotency-key-reused-with-different-request
     else new key
         O->>PR: price each line
+        Note over O,DB: T1 begins: claim the key (another request can win here: replay)
         alt total differs from expectedTotal
+            O->>DB: save the outcome for the key, commit
             O-->>S: 409 price-changed, no order
         else total matches
-            O->>DB: begin, insert order AWAITING_PAYMENT + lines
+            O->>DB: insert order AWAITING_PAYMENT + lines
             loop each line, in SKU order
                 O->>I: reserve(sku, quantity)
                 I->>DB: UPDATE stock_item SET reserved = reserved + q WHERE on_hand - reserved >= q
             end
             alt a line changed 0 rows
-                O->>DB: rollback, then save the failure result for the key
+                O->>DB: roll back to the savepoint, save the failure result for the key, commit
                 O-->>S: 409 insufficient-stock, no order
             else all lines reserved
                 O->>DB: insert reservations ACTIVE, save the result for the key, commit
@@ -187,7 +190,8 @@ sequenceDiagram
 
 - We never send a confirm again. A lost confirm is settled by retrieve (M3).
 - A replayed create moves no money (M4). The never-charged PaymentIntent is then cancelled, so the shopper must check out again in the I1 core. E1 changes this.
-- **`recover` can settle first, but only in two cases.** A young `CREATED` attempt belongs to its request, so a webhook alone cannot make `recover` act inside the grace period (C9b). `recover` settles first only when the request is slower than the grace period (a long pause, a lock or connection wait), or after the request already replied `202`. The request then changes nothing (its change is guarded on `CREATED`) and answers from the current order: `201` for `CONFIRMED` (EC26, EC27, C9).
+- **`recover` can settle first (C9b, amended by L11).** A webhook or a cancel can wake the order while the request still waits. `recover` then retrieves the PaymentIntent and applies `succeeded` at once. Any other answer changes nothing inside the grace period, because the confirm can still be on its way. `recover` can also settle first when the request is slower than the grace period, or after the request already replied `202`. In every case the request then changes nothing (its change is guarded on `CREATED`) and answers from the current order: `201` for `CONFIRMED` (EC26, EC27, C9).
+- **The request does not delete a signal.** When it saves `UNKNOWN`, it keeps the earlier `next_check_at`, so a webhook or a cancel that came during the call still makes the order due ([`lld.md`, 6.2](lld.md#62-pay)).
 - If the request stalls before its confirm reaches the provider, `recover` cancels the never-charged PaymentIntent, and the late confirm fails (EC27a). `recover` never confirms (M15).
 - If the provider never answers, the order stays `PAYMENT_UNKNOWN` and the stock stays reserved, also after `expiresAt` (EC23, F12).
 
@@ -200,8 +204,8 @@ sequenceDiagram
     participant P as payment
     participant M as Provider
     participant DB as PostgreSQL
-    J->>DB: claim up to 50 due orders (FOR UPDATE SKIP LOCKED),<br/>next_check_at = now + 2 min lease, commit
-    loop each claimed order
+    loop until nothing is due, or 5 minutes
+        J->>DB: claim the next due order (FOR UPDATE SKIP LOCKED),<br/>next_check_at = now + 2 min lease, commit
         J->>R: recover(orderId)
         loop until no provider step is left, or no answer
             R->>DB: read order, attempt, reservations, refunds (no lock)
@@ -216,7 +220,7 @@ sequenceDiagram
     end
 ```
 
-- The decision tree is in [`hld.md`, section 7](hld.md#what-recover-does). The step limit and timeouts are set in COM-106.
+- The decision tree is in [`hld.md`, section 7](hld.md#what-recover-does). The same rules as a table, the limit of 8 steps and the timeouts: [`lld.md`, sections 7 and 8](lld.md#7-recovery).
 - After the lock, `recover` reads again. If another worker or the request changed the order, the guarded change does nothing and `recover` decides again (O9).
 - A worker that dies holds only a lease. It runs out after 2 minutes (EC40, F27).
 
@@ -265,6 +269,7 @@ sequenceDiagram
 - The answer is `2xx` only after the commit. If our commit fails, the provider sends the event again (W4).
 - The event content is never used for a decision. `recover` retrieves the current state (W3). Late and out-of-order events change nothing (F15).
 - If no event comes, the job settles the order at its `next_check_at` (F14).
+- The event can arrive while the Pay request still waits for its reply. `recover` then applies a success at once and leaves every other answer to the request (L11).
 - If the database is down, the endpoint still checks the signature, then answers `503`. The provider sends the event again (EC83).
 
 ## 7. Expiry of an unpaid order
@@ -390,7 +395,7 @@ sequenceDiagram
     S->>DB: lock (waits)
     P->>DB: insert attempt CREATED, commit
     DB-->>S: lock granted. Sees attempt CREATED
-    S->>S: do not release. Young attempt: skip (grace). Older: settle money first
+    S->>S: do not release. Young attempt: apply only a success (L11). Older: settle money first
     P->>P: call the provider, outside the lock
     Note over P,S: Case 2: sweep locks first (F18 b)
     S->>DB: lock. Expired, no attempt
@@ -402,7 +407,7 @@ sequenceDiagram
 
 - **Commit before the call.** Without the committed `CREATED` row, the sweep could see no attempt during the call and release the stock.
 - **Clock after the lock.** A time read before waiting for the lock is old (EC74).
-- **Grace period.** P can pass with 1 second left. The sweep skips an attempt younger than the grace period, so it does not cancel a PaymentIntent while P's call is still running (F18 c).
+- **Grace period.** P can pass with 1 second left. For an attempt younger than the grace period, the sweep applies only a success. It never cancels a PaymentIntent while P's call can still run (F18 c).
 - **Row lock order.** Every transaction locks the order row first, then stock rows in SKU order, then reservations, attempts and refunds (S7). Two transactions then never wait for each other in a cycle.
 
 ## 11. Paid, but no stock, and late success
@@ -417,7 +422,7 @@ flowchart LR
 ```
 
 - The order never returns to a pending state: an order with no stock behind it is a promise we cannot keep (DEC-004 rule 18).
-- The notification text for F30 is map fog. The test checks only that one notification exists.
+- The customer gets one notification of the type `ORDER_STOCK_UNAVAILABLE` (L12). The UI chooses the words.
 
 ## 12. Crash and restart
 

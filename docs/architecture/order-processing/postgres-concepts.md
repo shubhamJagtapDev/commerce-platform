@@ -287,7 +287,7 @@ The duplicate request waited on `K1` the whole time, and then replayed "insuffic
 
 - **Subtransactions have a cost.** Each backend caches 64 open subtransaction IDs. Beyond that, PostgreSQL must look them up on disk, and replicas can slow down badly. GitLab removed subtransactions from their hot paths for this reason. We use **one** savepoint per checkout, far below the limit.
 - **Hidden savepoints.** A PL/pgSQL block with an `EXCEPTION` clause starts a subtransaction each time it runs. Our triggers have no `EXCEPTION` blocks.
-- **The ORM does not roll back with you.** `ROLLBACK TO SAVEPOINT` undoes rows in the database, but JPA's persistence context still holds the entity objects. COM-106 must choose how T1 handles that.
+- **The ORM does not roll back with you.** `ROLLBACK TO SAVEPOINT` undoes rows in the database, but JPA's persistence context still holds the entity objects. T1 uses only `JdbcClient`, so it has no such objects ([`lld.md`, 5.3](lld.md#53-the-savepoint-in-t1)).
 
 **Read more.** [`SAVEPOINT`](https://www.postgresql.org/docs/current/sql-savepoint.html) · [`ROLLBACK TO SAVEPOINT`](https://www.postgresql.org/docs/current/sql-rollback-to.html) · [Subtransactions](https://www.postgresql.org/docs/current/subxacts.html) · Nikolay Samokhvalov (postgres.ai), [*PostgreSQL subtransactions considered harmful*](https://postgres.ai/blog/20210831-postgresql-subtransactions-considered-harmful) · GitLab, [*Why we spent the last month eliminating PostgreSQL subtransactions*](https://about.gitlab.com/blog/2021/09/29/why-we-spent-the-last-month-eliminating-postgresql-subtransactions/)
 
@@ -411,9 +411,9 @@ The same rule makes the reserve statement safe with no retry loop (DEC-004 rule 
 
 ## 12. SKIP LOCKED leases
 
-**The problem.** The recovery job claims up to 50 due orders every 30 seconds. Two application instances run it at the same time (EC39), and the webhook's immediate path claims single orders too. No order may be handled by two workers, and no worker may wait for another.
+**The problem.** The recovery job runs every 30 seconds and claims due orders, one at a time. Two application instances run it at the same time (EC39), and the webhook's immediate path claims single orders too. No order may be handled by two workers, and no worker may wait for another.
 
-**What PostgreSQL does.** `FOR … SKIP LOCKED` tries to lock each candidate row. If a row is already locked, it is **left out** of the result, instead of the query waiting (the default) or failing (`NOWAIT`). Each worker gets a different set of rows.
+**What PostgreSQL does.** `FOR … SKIP LOCKED` tries to lock each candidate row. If a row is already locked, it is **left out** of the result, instead of the query waiting (the default) or failing (`NOWAIT`). Each worker gets a different row.
 
 **How we use it.**
 
@@ -422,17 +422,17 @@ UPDATE ordering.orders SET next_check_at = :now + interval '2 minutes'
  WHERE id IN (SELECT id FROM ordering.orders
                WHERE next_check_at <= :now
                ORDER BY next_check_at
-               LIMIT 50
+               LIMIT 1
                FOR NO KEY UPDATE SKIP LOCKED)
 RETURNING id;
 ```
 
-The row lock lasts only for this short transaction. The **lease** is the new `next_check_at`, two minutes in the future: after the commit, other workers do not see the order as due. If the worker dies, nothing needs to clean up. The lease simply runs out, and the order is due again (DEC-005 rule 3). In the plan (chapter 18), the subquery reads 50 entries from the 16 kB partial index `orders_due`.
+The row lock lasts only for this short transaction. The **lease** is the new `next_check_at`, two minutes in the future: after the commit, other workers do not see the order as due. If the worker dies, nothing needs to clean up. The lease simply runs out, and the order is due again (DEC-005 rule 3). The plan in chapter 18 was made with `LIMIT 50`, before COM-106 changed the claim to one order. The index and the shape of the plan are the same: the subquery reads the first entries of the 16 kB partial index `orders_due`.
 
 **Traps.**
 
 - `SKIP LOCKED` gives an *inconsistent* view on purpose. It is right for a work queue and wrong for a report.
-- The lease must be longer than one `recover` run. Otherwise a slow worker's order is claimed again while it still works. Guarded updates keep that safe, but it wastes provider calls. COM-106 checks the bound.
+- The lease must be longer than one `recover` run. Otherwise a slow worker's order is claimed again while it still works. Guarded updates keep that safe, but it wastes provider calls. This is why the job claims one order at a time: the lease is 2 minutes, and one run takes 33 s at worst ([`lld.md`, 8.1](lld.md#81-provider-calls)). With 50 orders under one lease, the last orders lost their lease before their turn.
 - A request that holds the order lock makes the job skip that order, which is correct.
 
 **Read more.** [The locking clause of `SELECT` (`SKIP LOCKED`)](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE) · Hubert Lubaczewski (depesz), [*Waiting for 9.5 – Implement SKIP LOCKED for row-level locks*](https://www.depesz.com/2014/10/10/waiting-for-9-5-implement-skip-locked-for-row-level-locks/) · Michael Paquier, [*Postgres 9.5 feature highlight: SKIP LOCKED*](https://paquier.xyz/postgresql-2/postgres-9-5-feature-highlight-skip-locked-row-level/) · Encore, [*Postgres job queue with SKIP LOCKED*](https://encore.dev/articles/postgres-job-queue-skip-locked) (leases, retries, cleanup)
@@ -530,7 +530,7 @@ ALTER TABLE payment.payment_attempt DROP CONSTRAINT payment_attempt_one_per_orde
 ```sql
 SET LOCAL lock_timeout = '2s';
 INSERT INTO ordering.checkout_request ... ON CONFLICT (customer_id, checkout_key) DO NOTHING;
-SET LOCAL lock_timeout = DEFAULT;
+SET LOCAL lock_timeout = DEFAULT;   -- back to the value from the connection options
 ```
 
 The test: `ERROR: canceling statement due to lock timeout` after 1 second, with the context *while inserting index tuple … in relation "checkout_request"*. T1 maps it to `409 idempotency-key-in-progress`. The reset matters: later in T1, a wait on a busy SKU row (EC10) is normal queueing, not "another request with your key".

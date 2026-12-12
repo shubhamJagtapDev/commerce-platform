@@ -35,7 +35,7 @@ paths:
           headers:
             Cache-Control:
               $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
-          description: Every seeded product (the seed data is map fog).
+          description: Every seeded product.
           content:
             application/json:
               schema:
@@ -56,7 +56,7 @@ paths:
           headers:
             Cache-Control:
               $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
-          description: Every seeded customer (the seed data is map fog).
+          description: Every seeded customer.
           content:
             application/json:
               schema:
@@ -125,6 +125,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DevOrder"
+        "400":
+          $ref: "./order-processing-v1.yaml#/components/responses/InvalidRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         "503":
@@ -136,9 +138,9 @@ paths:
       security: []
       summary: Add a stripe-mock fault rule for this order.
       description: >-
-        The service adds the order's scenario label and forwards the rule to stripe-mock
-        POST /_control/faults. The browser never calls stripe-mock. How the label reaches
-        the order's PaymentIntent is still open (ORD-I1-DEC-007 open point).
+        The service adds the order ID as the scenario label and forwards the rule to stripe-mock
+        POST /_control/faults. The browser never calls stripe-mock. StripeAdapter sends the same
+        order ID as metadata[order_id] when it creates the PaymentIntent (ORD-I1-DEC-007).
       parameters:
         - $ref: "#/components/parameters/OrderId"
       requestBody:
@@ -164,6 +166,8 @@ paths:
             Cache-Control:
               $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: stripe-mock stored the rule.
+        "400":
+          $ref: "./order-processing-v1.yaml#/components/responses/InvalidRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         "503":
@@ -204,6 +208,8 @@ paths:
             Cache-Control:
               $ref: "./order-processing-v1.yaml#/components/headers/NoStore"
           description: The new expiresAt is saved.
+        "400":
+          $ref: "./order-processing-v1.yaml#/components/responses/InvalidRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
