@@ -3,6 +3,7 @@
 > **Status:** Accepted by the product owner, 2026-12-05 (COM-99)
 > **Amended:** 2026-12-07 (COM-101): the example scenario ID is now `F06-lost-confirm-reply`, as in the [catalog](../fault-testing.md). No rule changed.
 > **Amended:** 2026-12-11 (COM-105): the webhook path is `POST /webhooks/stripe`. No rule changed.
+> **Amended:** 2026-12-12, decisions 19 and 20, the label table and the open point, after COM-106 (choice L13 in [`lld.md`, section 17](../lld.md#17-choices-made-in-com-106)): the order service's label is the order ID, from `metadata[order_id]`. `metadata[scenario]` stays for stripe-mock's own tests. The product owner accepted the change on 2026-12-12.
 > **Inputs:** [COM-98 spike](../spikes/stripe/README.md), [proposed subset](../spikes/stripe/fake-stripe-subset.md), [observed behaviour](../spikes/stripe/observed-behaviour.md), [ORD-I1-DEC-003](ORD-I1-DEC-003-payment-provider-and-fake-stripe.md), [ORD-I1-DEC-006](ORD-I1-DEC-006-testing-observability-ids-errors.md)
 
 **stripe-mock** is our stateful stand-in for Stripe. It is a separate Spring Boot application. Older records call it "fake-stripe"; the two names mean the same thing.
@@ -20,7 +21,7 @@ A term has the meaning given here, in the context named. These are testing terms
 | **Control API** | stripe-mock | The `/_control/**` endpoints. Tests use them to set faults and read what stripe-mock saw. Real Stripe has no such API. |
 | **Processing** | stripe-mock | stripe-mock's own work for one `/v1` call: change its state, save it in **its own** database, and queue webhook events. It never means a transaction in the order service. |
 | **Fault scenario** | Order-service tests and the fault-testing guide | One named test case from the catalog, for example `F06-lost-confirm-reply` (catalog: [`fault-testing.md`](../fault-testing.md), COM-101). It gives the meaning ("the confirm reply is lost"). |
-| **Scenario label** | stripe-mock | The text value that ties calls and rules to one test run: `<catalog id>:<run id>`, for example `F06-lost-confirm-reply:01JF…`. stripe-mock only matches it; it does not know what it means. |
+| **Scenario label** | stripe-mock | The text value that ties calls and rules to one test run. For the order service it is the order ID. stripe-mock's own tests use `<catalog id>:<run id>`, for example `F06-lost-confirm-reply:01JF…`. stripe-mock only matches it; it does not know what it means. |
 | **Fault action** | stripe-mock code | One thing that stripe-mock *can* do instead of normal behaviour: `delay`, `error`, webhook `drop`, `duplicate`, `delay`. The list is fixed in code. |
 | **Fault rule** | stripe-mock data | One instruction, sent by a test: "for this scenario label, on this operation, do this fault action, N times". Stored in stripe-mock's database. |
 | **Journal** | stripe-mock | The ordered record of what stripe-mock saw and did for one scenario label: `/v1` calls and webhook delivery attempts. |
@@ -66,7 +67,7 @@ flowchart LR
 | --- | --- |
 | 1 | stripe-mock is a Spring Boot `4.1.0`, Java 25 application in `tools/stripe-mock`, Gradle path `:tools:stripe-mock`. `tools/` shows that it is test infrastructure: it is not a bounded context and is never deployed. It joins the root `check`, the secret scan and the boundary script. The boundary script fails if any service's `build.gradle.kts` refers to `:tools:stripe-mock`. |
 | 2 | It runs from an IntelliJ run configuration or from the terminal with `./gradlew :tools:stripe-mock:bootRun`. No container now. |
-| 3 | Later, order-service JUnit tests start it as a **Testcontainers** image built from this module. This replaces "fake-stripe in-process" in DEC-006: a separate application cannot run inside another service's JVM without a Gradle dependency between modules, which AGENTS.md forbids. How the image is built for those tests is map fog. |
+| 3 | Later, order-service JUnit tests start it as a **Testcontainers** image built from this module. This replaces "fake-stripe in-process" in DEC-006: a separate application cannot run inside another service's JVM without a Gradle dependency between modules, which AGENTS.md forbids. The root build creates the image before those tests run ([`lld.md`, 15](../lld.md#15-local-stack-and-scripts)). |
 | 4 | It owns a `stripe_mock` database and a `stripe_mock_app` role on the compose PostgreSQL (`127.0.0.1:55432`). `deployment/local/postgres/init-databases.sh` creates the database and role, as for catalog and identity. Flyway migrations and the datasource configuration live in the stripe-mock project. An existing volume needs a one-time command, documented with the module; `./dev reset` is not needed. |
 | 5 | Wire IDs use Stripe prefixes: `pi_`, `ch_`, `re_`, `evt_`, then 24 random base62 characters. The wire ID is the primary key (`text`). Fault-rule IDs are UUIDv7. |
 
@@ -184,8 +185,8 @@ Ports and final property names belong to the build ticket and the `./dev` wiring
 | # | Decision |
 | --- | --- |
 | 18 | `/_control/**` is our API. It follows the repository standard: JSON, Bean Validation, RFC 9457 errors, springdoc annotations, a contract in `contracts/stripe-mock-control.openapi.yaml` and a Postman folder. |
-| 19 | Every fault rule has a scenario label. There are no global rules, so parallel tests cannot affect each other. A call with no scenario label never matches a rule. |
-| 20 | A scenario label is `<catalog id>:<run id>`, with a UUIDv7 run id. Each run sets its rules again from test code. Old rules and old journal entries can never touch a new run. |
+| 19 | Every fault rule has a scenario label. There are no global rules, so parallel tests cannot affect each other. A call with no scenario label never matches a rule. **Which label:** `metadata[scenario]` if the create has it, else `metadata[order_id]` (L13). |
+| 20 | Every label is used by one run only. An order ID is a UUIDv7, and each test makes its own order. stripe-mock's own tests use `<catalog id>:<run id>`, with a UUIDv7 run id. Each run sets its rules again from test code. Old rules and old journal entries can never touch a new run. |
 | 21 | No decline fault action. Declines come only from `pm_card_*`, so the same test also runs against real Stripe in the contract smoke slice. |
 | 22 | When several rules match one call, the oldest rule is used first. Each use lowers its `remaining` count; a rule with `remaining = 0` no longer matches. |
 
@@ -234,21 +235,23 @@ sequenceDiagram
     participant O as Order service
     participant A as StripeAdapter (production code)
     participant M as stripe-mock
-    T->>M: POST /_control/faults {scenario: F06…:01JF…, operation: payment_intent.confirm, …}
-    T->>O: checkout, then payment attempt (label passed: OPEN, see below)
+    T->>O: checkout
+    O-->>T: order 0193…a1
+    T->>M: POST /_control/faults {scenario: 0193…a1, operation: payment_intent.confirm, …}
+    T->>O: payment attempt
     O->>A: create payment attempt
-    A->>M: POST /v1/payment_intents  metadata[scenario]=F06…:01JF…
+    A->>M: POST /v1/payment_intents  metadata[order_id]=0193…a1
     M->>M: store pi_123 with its scenario label
     A->>M: POST /v1/payment_intents/pi_123/confirm  (no metadata)
     M->>M: load pi_123 → label → a rule matches → apply the fault action
     M-)O: webhook payment_intent.succeeded (data.object = pi_123 → same label)
 ```
 
-The test does not call `/v1` itself. `StripeAdapter` does. How the label travels from the test, through the order service, to `StripeAdapter` is not decided yet: see [Open point: scenario label propagation](#open-point-scenario-label-propagation). stripe-mock's own tests call `/v1` directly, so this open point does not block building stripe-mock.
+The test does not call `/v1` itself. `StripeAdapter` does, and it sends `metadata[order_id]` in production too. So the order service has no test code for the label. stripe-mock's own tests call `/v1` directly and send `metadata[scenario]`.
 
 | Call or event | The label comes from |
 | --- | --- |
-| `payment_intent.create` | `metadata[scenario]` in the request |
+| `payment_intent.create` | `metadata[scenario]` in the request; if absent, `metadata[order_id]` (L13) |
 | `payment_intent.confirm`, `.retrieve`, `.cancel` | The stored PaymentIntent |
 | `refund.create` | The refund's `metadata[scenario]`; if absent, the parent PaymentIntent |
 | `refund.retrieve`, `refund.list` | The stored refund, or the PaymentIntent named in `payment_intent=` |
@@ -274,20 +277,20 @@ The test does not call `/v1` itself. `StripeAdapter` does. How the label travels
 
 ## Open point: scenario label propagation
 
-> **Status:** Open. It is decided in the order-service low-level design (COM-91 map, "Not yet specified": "Scenario propagation in the order service").
-> **Blocks:** order-service fault tests: S4 adapter tests with faults, S10 Postman fault flows, S11 UI fault panel, S12 fault scorecard.
-> **Does not block:** S3 stripe-mock v1.
+> **Status:** Closed, 2026-12-12 (COM-106, choice L13). The heading stays, because other documents link to it.
 
-**The gap.** stripe-mock reads the scenario label only from `metadata[scenario]` on "create PaymentIntent". The production `StripeAdapter` sends that call, not the test. Nothing passes the label from the test, through the order service, to `StripeAdapter` today. If nothing passes it, no fault rule matches. Every fault test then runs as a happy path and can pass for the wrong reason.
+**The gap was:** stripe-mock read the label only from `metadata[scenario]`, and nothing passed a label from the test, through the order service, to `StripeAdapter`.
 
-**Questions the low-level design must settle**, with suggestions. These suggestions are not decisions.
+**The answer:** the label is the order ID. `StripeAdapter` already sends `metadata[order_id]` on every create.
 
-| # | Question | Why it matters | Suggestion |
-| --- | --- | --- | --- |
-| 1 | **Entry:** how does the label get into the order service? | The test starts a checkout and a payment attempt over HTTP. The label must come in with them. | A test-only request header (name to decide) on the checkout request, read only when a test profile is active. |
-| 2 | **Storage:** where does the order service keep the label? | A payment attempt can be created later than the request that started the order: E1 (retry after decline) creates a new payment attempt and a new PaymentIntent. If the label is kept only for one request, later payment attempts lose it. | Store the label on the **order**. Each new payment attempt for that order copies it. |
-| 3 | **Hand-off:** how does `StripeAdapter` add `metadata[scenario]`? | `StripeAdapter` is production code, and `PaymentGateway` is shaped by our domain (DEC-003 item 1). Test concerns must not leak into either. | Choose one: (a) a neutral "provider metadata" map on the `PaymentGateway` create call, which `StripeAdapter` copies into `metadata`; or (b) a test-profile decorator around `StripeAdapter` that adds the label. (b) keeps the port clean; (a) is simpler and visible in one place. |
-| 4 | **Safety:** what happens in production? | A label that reaches real Stripe is harmless metadata, but a production endpoint that accepts test input is a new trust seam. | Outside a test profile, the order service ignores the header and stores no label. Add a row to `security-seams.md`. |
+| Question | Answer |
+| --- | --- |
+| Entry: how does the label get into the order service? | It does not. The test reads the order ID from the checkout reply. Checkout never calls the provider, so the test can set its rule before Pay |
+| Storage | None. The order ID is stable, so a create replay sends the same body, also after a crash (F24) and for a later try (E1) |
+| Hand-off | None. `metadata[order_id]` is production data (DEC-005 rule 4) |
+| Safety | No new trust seam. No endpoint accepts test input |
+
+Rejected: a test-only header and a column for the label. They add test code to the service and a seam that production must ignore. A label kept only for one request also breaks the create replay. Full reasoning: [COM-106 discussion record, L13](../discussion-records/2026-12-12-com-106-low-level-design.md#l13-the-scenario-label).
 
 ## Rejected alternatives
 

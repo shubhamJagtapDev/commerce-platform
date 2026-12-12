@@ -2,6 +2,7 @@
 
 > **Status:** Proposed, 2026-12-11 ([COM-105](https://shubhamjagtap.atlassian.net/browse/COM-105))
 > **Map:** [Order processing I1 — wayfinder map](https://shubhamjagtap.atlassian.net/browse/COM-91)
+> **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): `type` of a notification has a second value, `ORDER_STOCK_UNAVAILABLE` (3.6, L12); dev operations declare `400` (3.8); the contract test tool and the scenario label are decided (section 7, L13 and L15).
 > **Contracts:** [`order-processing-v1.yaml`](../../../contracts/openapi/order-processing-v1.yaml) (shopper API and webhook) · [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-processing-dev-v1.yaml) (`/dev` only)
 > **Sources:** [`hld.md`](hld.md), [`flows.md`](flows.md), [`schema.md`](schema.md), [ORD-I1-DEC-004](decisions/ORD-I1-DEC-004-checkout-reservation-and-states.md), [ORD-I1-DEC-006](decisions/ORD-I1-DEC-006-testing-observability-ids-errors.md), the [COM-100 record](discussion-records/2026-12-07-com-100-ui-prototype.md)
 > **Reasons and worked examples:** [COM-105 discussion record](discussion-records/2026-12-11-com-105-api-design.md)
@@ -36,7 +37,7 @@ The common replies come from shared code. The first slice that adds an endpoint 
 
 | Reply | When | Made by | Sent by |
 | --- | --- | --- | --- |
-| `400 invalid-request` | A path ID is not a UUID, a query parameter is out of range, or a body field breaks a rule ([2.4](#24-errors), [2.9](#29-limits)) | Bean Validation and the shared `@RestControllerAdvice` | Every shopper operation with a path ID, a query or a body. The webhook uses `400 webhook-signature-invalid` instead. Dev operations do not declare it yet ([7](#7-open-points)) |
+| `400 invalid-request` | A path ID is not a UUID, a query parameter is out of range, or a body field breaks a rule ([2.4](#24-errors), [2.9](#29-limits)) | Bean Validation and the shared `@RestControllerAdvice` | Every operation with a path ID, a query or a body, also dev. The webhook uses `400 webhook-signature-invalid` instead |
 | `404 order-not-found` | No such order, or another customer's order ([2.2](#22-customer-identity)) | The use case; 0 rows from a query scoped by `customer_id` | Every operation with `{orderId}` |
 | `413 request-too-large` | The body is above 16 KiB (shopper) or 256 KiB (webhook) | A body size limit before the controller | Operations with a body: checkout, Pay, webhook |
 | `415 unsupported-media-type` | The body is not `application/json` | Spring content negotiation, mapped by the shared advice | Checkout and Pay |
@@ -72,7 +73,7 @@ The common replies come from shared code. The first slice that adds an endpoint 
 | --- | --- |
 | **Endpoints** | `POST /dev/recovery-runs` · `POST /dev/orders/{orderId}/expiry` |
 | **Out** | `200 {claimed, settled}` · `204` · `409 expiry-change-not-allowed` |
-| **Common** | `404 order-not-found` (expiry) · `503` + `Retry-After: 5` |
+| **Common** | `400 invalid-request` (expiry) · `404 order-not-found` (expiry) · `503` + `Retry-After: 5` |
 | **Read** | [3.8](#38-dev-endpoints) |
 | **Proves** | EC8, EC76; F04, F18 (Postman variants) |
 
@@ -113,7 +114,7 @@ The common replies come from shared code. The first slice that adds an endpoint 
 | --- | --- |
 | **Endpoints** | `POST /dev/orders/{orderId}/faults` · `POST /dev/fault-points/{name}/arm` |
 | **Out** | `204` · `404 fault-point-not-found` (arm) |
-| **Common** | `404 order-not-found` (faults) · `503` + `Retry-After: 5` |
+| **Common** | `400 invalid-request` · `404 order-not-found` (faults) · `503` + `Retry-After: 5` |
 | **Read** | [3.8](#38-dev-endpoints) |
 
 ### S11 — Prototype UI
@@ -580,7 +581,7 @@ Statuses: `200`, `400` (bad `after`, `limit` or customer), `503`.
 
 `orderNumber` is stored on the notification row when the confirm transaction (T4) writes it (A22). The read uses one query on the `notification` schema and never reads `ordering`. The order number never changes after checkout, so the stored copy cannot go stale. In I3, an "order confirmed" event can carry the same value to a separate notification service (event-carried state transfer), and the consumer then needs no call back to `ordering`.
 
-`POST /api/v1/notifications/{notificationId}/read` → `204`. A repeat keeps the first `readAt` and returns `204` again. Another customer's notification → `404 notification-not-found`. There is no "mark all read" in I1. `type` has one value, `ORDER_CONFIRMED`; the notification for a cancelled or refunded order is map fog (F30).
+`POST /api/v1/notifications/{notificationId}/read` → `204`. A repeat keeps the first `readAt` and returns `204` again. Another customer's notification → `404 notification-not-found`. There is no "mark all read" in I1. `type` has two values: `ORDER_CONFIRMED`, and `ORDER_STOCK_UNAVAILABLE` for a customer who paid but whose stock is gone (F30, L12). The second one means: "This item is no longer available. We are refunding your payment." The UI owns the words. No other cancelled order gets a notification.
 
 ### 3.7 `POST /webhooks/stripe`
 
@@ -616,16 +617,18 @@ All are in [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-pro
 
 | Endpoint | Reply | Slice | Notes |
 | --- | --- | --- | --- |
-| `GET /dev/products` | `200 [{sku, name, unitPrice, available}]` | S2 | Dev catalog with advisory availability (DEC-002 rule 7). Every seeded row; the seed data is map fog |
+| `GET /dev/products` | `200 [{sku, name, unitPrice, available}]` | S2 | Dev catalog with advisory availability (DEC-002 rule 7). Every seeded row ([`lld.md`, 15](lld.md#15-local-stack-and-scripts)) |
 | `GET /dev/customers` | `200 [{customerId, name}]` | S2 | Dev customer directory. Every seeded row |
 | `GET /dev/stock` | `200 [{sku, onHand, reserved, available}]` | S2 | Stock counters |
-| `GET /dev/orders/{orderId}` | `200 {order, attempts, refunds, journal}` | S4 | Attempt status, `live`, `intentClosed`, raw `declineCode`, `createRefusedCode`, provider IDs; refunds with provider IDs; the stripe-mock journal for the order's scenario label |
-| `POST /dev/orders/{orderId}/faults` | `204` | S10 | Body `{operation, action, times}`; `times` is 1 or more with no upper limit, as in stripe-mock (F12 needs 20). The service adds the order's scenario label and forwards the rule to stripe-mock `POST /_control/faults`. The browser never calls stripe-mock |
+| `GET /dev/orders/{orderId}` | `200 {order, attempts, refunds, journal}` | S4 | Attempt status, `live`, `intentClosed`, raw `declineCode`, `createRefusedCode`, provider IDs; refunds with provider IDs; the stripe-mock journal for the order. The label is the order ID |
+| `POST /dev/orders/{orderId}/faults` | `204` | S10 | Body `{operation, action, times}`; `times` is 1 or more with no upper limit, as in stripe-mock (F12 needs 20). The service adds the order ID as the scenario label and forwards the rule to stripe-mock `POST /_control/faults`. The browser never calls stripe-mock |
 | `POST /dev/orders/{orderId}/expiry` | `204`, `409 expiry-change-not-allowed` | S5 | Body `{expiresInSeconds}` (1–600; 600 is the TTL). It only shortens a hold. `409` when the order is not `AWAITING_PAYMENT`, has a live attempt (EC76), or the new `expiresAt` would be later than the current one (DEC-004 rule 12) |
 | `POST /dev/fault-points/{name}/arm` | `204`, `404 fault-point-not-found` | S10 | `name` is an `enum` of the four names in [`fault-testing.md`, section 5](fault-testing.md#fault-point-names). Needs `dev-ui` **and** `fault-injection`. Arms the point once; in the demo it calls `Runtime.halt` |
 | `POST /dev/recovery-runs` | `200 {claimed, settled}` | S5 | Runs `recoveryJob.runOnce()` now, with the same lease and grace rules. Postman uses it instead of waiting for the 30-second schedule (fault guide 8.1) |
 
-Both `faults` and `journal` work per order through the order's scenario label. How the label reaches `StripeAdapter` is map fog (DEC-007 open point); its design completes these two endpoints. The contract shapes do not depend on it.
+Both `faults` and `journal` work per order: the scenario label is the order ID (L13 in [`lld.md`](lld.md#132-the-scenario-label-is-the-order-id)).
+
+A path ID that is not a UUID, or a bad body, gets `400 invalid-request`, as on the shopper endpoints.
 
 ## 4. Status code glossary
 
@@ -708,10 +711,10 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 
 | Point | Owner |
 | --- | --- |
-| **Contract drift test.** Today nothing compares code with the YAML: `scripts/verify-contracts.sh` only checks the file header. Choose a tool: compare springdoc's `/v3/api-docs` with the YAML, or validate MockMvc replies against the YAML. Each slice then adds its operations to the test | COM-106 (LLD), built in S1 |
+| **Contract drift test.** Decided: API tests check real requests and replies against the YAML, and a second test compares the endpoint lists ([`lld.md`, 13.4](lld.md#134-the-contract-test), L15) | Built in S1 |
 | **Catalog's idempotency rules.** Catalog replies `409` for a key reused with a different body and accepts keys up to 128 characters; order processing replies `422` (A4) and accepts up to 64, the length its schema stores. Align them in a later catalog ticket | Catalog backlog |
-| **`400` on dev operations.** Spring answers `400` for a path ID that is not a UUID or a bad body, but the dev contract does not declare it. A drift test that checks replies against the YAML would flag it | COM-106, with the drift test tool |
-| **Scenario label for one order** (`/dev/orders/{orderId}/faults`, `journal`) | Map fog (DEC-007 open point) |
-| **Notifications for a cancelled or refunded order** (F30) | Map fog |
+| **`400` on dev operations.** Done: the dev contract declares it | — |
+| **Scenario label for one order.** Decided: the order ID (L13) | — |
+| **Notifications for a cancelled or refunded order** (F30). Decided: only `ORDER_STOCK_UNAVAILABLE` (L12) | — |
 | **E1 replies** (retry after a decline): a new key after a final non-success, an attempt limit and its problem type | E1 |
 | **Conditional `GET` or Server-Sent Events** for polling | I5, only if polling load shows in the numbers |

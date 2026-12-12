@@ -15,6 +15,7 @@ Do not add cross-service Gradle dependencies, shared domain models, cross-databa
 - `./dev verify` — check database isolation, readiness, APIs, and runtime canaries; services must be running.
 - `./dev status` / `./dev stop` — inspect or stop the stack.
 - `./gradlew :services:catalog-service:test` — run one service's tests directly when JDK 25 is available.
+- `./dev-order-service start|stop|status|reset|test|verify` — the same for order processing and stripe-mock only. Order-processing slice S1 adds this script; see `docs/architecture/order-processing/lld.md`, section 15.
 
 Use `./dev reset` only when intentionally deleting local database volumes.
 
@@ -55,7 +56,7 @@ Tests use JUnit Jupiter and focused Spring test modules; PostgreSQL behavior use
 
 ## Commit & Pull Request Guidelines
 
-History uses Conventional Commit subjects such as `feat(platform): ...`. Jira work uses `<type>(<scope>): COM-123 <imperative summary>`, branches like `feat/COM-123-short-description`, and PR titles like `COM-123: Add checkout validation`. PRs link Jira, summarize behavior, list validation, and note security, migration, or rollback concerns. Run `./dev test` and `./dev verify` before merge. refer [github-jira-workflow.md](docs/development/github-jira-workflow.md) more context, if only you need it.
+History uses Conventional Commit subjects such as `feat(platform): ...`. Jira work uses `<type>(<scope>): COM-123 <imperative summary>`, branches like `feat/COM-123-short-description`, and PR titles like `COM-123: Add checkout validation`. PRs link Jira, summarize behavior, list validation, and note security, migration, or rollback concerns. Run `./dev test` and `./dev verify` before merge. A change that touches only order processing or stripe-mock runs `./dev-order-service test` and `./dev-order-service verify` instead, as soon as that script exists. refer [github-jira-workflow.md](docs/development/github-jira-workflow.md) more context, if only you need it.
 
 ## Security & Agent Instructions
 

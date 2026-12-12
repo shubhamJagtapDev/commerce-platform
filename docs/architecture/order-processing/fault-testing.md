@@ -2,6 +2,7 @@
 
 > **Status:** Accepted by the product owner, 2026-12-07 (COM-101)
 > **Amended:** 2026-12-11 (COM-105, PR #21 review): F03 and F16 name the statuses decided in [`api.md`](api.md).
+> **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): fault points use Spring AOP (section 5, L14); the scenario label is the order ID (section 6, L13); test values (section 3); F06 has a variant (b); F12, F17, F18 (c), F30 and F31 match the final recovery rules (L7, L10, L11, L12); F28 (a) is corrected; section 13 uses `./dev-order-service` (L18).
 > **Inputs:** [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) rule 5, [ORD-I1-DEC-004](decisions/ORD-I1-DEC-004-checkout-reservation-and-states.md), [ORD-I1-DEC-005](decisions/ORD-I1-DEC-005-recovery-job-and-webhook.md), [ORD-I1-DEC-006](decisions/ORD-I1-DEC-006-testing-observability-ids-errors.md), [ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md)
 > **Discussion:** [COM-101 discussion record](discussion-records/2026-12-07-com-101-fault-testing.md)
 
@@ -85,7 +86,7 @@ Each scenario states its expected result as these five facts. Metrics and alerts
 | 4 | Refund records |
 | 5 | Provider journal: number of creates, confirms, cancels and charges, and the fault rule applied |
 
-Fault tests use fixed test values for the provider timeout, the SDK retries and the grace period. [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) sets them. A test must not depend on the production values.
+Fault tests use fixed test values ([`lld.md`, 13.3](lld.md#133-test-values)): provider timeouts of 500 ms, and **one try** for each call in Pay, so the journal shows exactly one create and one confirm. F06 (b) and F08 set two tries on purpose. The grace period, the lease and the hold are as in production, because the test moves the clock.
 
 ## 4. Test layers
 
@@ -116,16 +117,21 @@ After the stop, the money is taken, but our database still says the payment atte
 
 ### What a fault point is
 
-A fault point is a named place in our code where a test can say "stop here, one time".
+A fault point is a named moment in our code where a test can say "stop here, one time". The moment is always just before or just after a call from one Spring bean to another. So the business code has **no** test line. One Spring AOP aspect adds the stop from outside (L14):
 
 ```java
-PaymentResult result = gateway.confirm(attempt, token);       // Stripe charged
-faultPoints.reach("after-confirm-reply-before-save");         // the fault point
-attempts.markSucceeded(attempt.id(), result);
+// Business code: no test line
+ConfirmResult result = gateway.confirm(command, token);    // Stripe charged
+settlement.succeeded(order, attempt);
+
+// faultinjection package, profile fault-injection only
+@AfterReturning("execution(* com.commerce.orderprocessing.payment.PaymentGateway.confirm(..))")
+void confirmReply() { crashIfArmed(AFTER_CONFIRM_REPLY_BEFORE_SAVE); }
 ```
 
-- In normal runs and in production, `faultPoints` does nothing.
-- Under the `fault-injection` profile, a test can **arm** a point for one use. When the code reaches an armed point, the point stops the work.
+- In normal runs and in production, the aspect does not exist.
+- Under the `fault-injection` profile, a test can **arm** a point for one use. When the code reaches an armed point, the aspect stops the work.
+- The aspect names a method as text. If the method gets a new name, the point is never reached. Global invariant 7 catches that: the test fails when an armed point was not reached.
 
 ### A test, short
 
@@ -163,7 +169,7 @@ The recovery job runs inside the monolith. If the monolith stops, the job stops 
 
 ### Fault point names
 
-The names are fixed here. [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) fixes the code shape and the exact place in each use case.
+The names are fixed here. The aspect and the method behind each name are in [`lld.md`, 13.1](lld.md#131-fault-points).
 
 | Fault point | Where | Used by |
 | --- | --- | --- |
@@ -174,22 +180,22 @@ The names are fixed here. [COM-106](https://shubhamjagtap.atlassian.net/browse/C
 
 ## 6. How a run's scenario label reaches stripe-mock
 
-> **Status:** Open. [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) decides it. See [ORD-I1-DEC-007, open point](decisions/ORD-I1-DEC-007-stripe-mock.md#open-point-scenario-label-propagation).
+> **Status:** Decided 2026-12-12 (COM-106, L13). The label is the **order ID**.
 
 Take F06. We want stripe-mock to lose the confirm reply **only for this test's payment**, so that parallel tests are not affected:
 
 ```text
-1. The test tells stripe-mock: "for label F06-lost-confirm-reply:<run id>, lose the confirm reply one time".
-2. The test starts checkout and payment on our order service.
-3. Our StripeAdapter calls stripe-mock to create the PaymentIntent.
-   stripe-mock looks for the label in metadata[scenario] on this call.
+1. The test checks out on our order service.          → order 0193…a1
+2. The test tells stripe-mock: "for label 0193…a1, lose the confirm reply one time".
+3. The test pays. StripeAdapter creates the PaymentIntent with metadata[order_id] = 0193…a1.
+   It does this in production too.
+4. stripe-mock finds the rule for that label and loses the confirm reply.
 ```
 
-Step 3 is the gap. It is not decided yet how the label travels from the test, through the order service, into StripeAdapter's call.
-
-So every setup in section 8 says "fault rule for this run's label". It does not name a header or a mechanism. When COM-106 decides, only this section changes. The scenarios do not.
-
-Until then, the S3 stripe-mock tests can call `/v1` directly. Order-service fault tests (S4 onwards), Postman fault flows and the UI fault panel need this decision.
+- Checkout never calls the provider. So the test always has time for step 2.
+- The order service has no header, column or code for the label. A create replay sends the same body, so the label also works after a crash (F24).
+- "Fault rule for this run's label" in section 8 means: a rule with this test's order ID, set between checkout and Pay.
+- stripe-mock's own tests have no order. They send `metadata[scenario]` ([ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md), decision 19).
 
 ## 7. Catalog summary
 
@@ -298,7 +304,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 - **Expected:**
   - One order and one reservation. `reserved 1`.
   - Every other reply is either the same result (replay) or `idempotency-key-in-progress`.
-  - The idempotency record shape and the "in progress" lock are map fog. This scenario does not decide them. It only fixes the outcome.
+  - The record and the "in progress" wait: [`schema.md`, 7.1](schema.md#71-t1-checkout-claim-the-key-then-reserve-under-a-savepoint-q4).
 
 #### F03-checkout-key-reused-different-body
 
@@ -347,6 +353,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
   4. No refund.
   5. Journal: 1 create, 1 confirm, 1 retrieve or more, **1 charge**, no second confirm.
   - Record the time from Pay to `CONFIRMED` on the scorecard.
+- **Variant (b), two tries:** Set `pay-tries.confirm` to 2. `payment_intent.confirm → delay after_processing`, 1 time, longer than one provider timeout. The SDK sends the confirm again with the same key. Expected: 2 confirm calls with one key (the second gets `409` or the saved reply), **1 charge**, order `CONFIRMED` at the end. It proves that a second try never charges twice.
 
 #### F07-confirm-500-never-charged
 
@@ -396,7 +403,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 
 - **Why:** The 10-minute limit does not force an answer. Stock stays reserved while a payment is unknown (DEC-004 rule 13; COM-100 record, section 9). The stuck-work gauges and the 6-hour alert must work.
 - **Setup:** `payment_intent.confirm → delay after_processing`, 1 time. `payment_intent.retrieve → error 500`, 20 times. `webhook.payment_intent.succeeded → drop`, 1 time ([trigger control](#81-trigger-control-webhooks-and-the-job)).
-- **Steps:** Check out the last unit of `SKU-1`. Pay. Order `PAYMENT_UNKNOWN`. Run the job at each backoff step (30 s, 1 m, 2 m, 5 m, 15 m, then hourly) up to 6 h. A second shopper tries to buy `SKU-1`. Then remove the retrieve rule and run the job.
+- **Steps:** Check out the last unit of `SKU-1`. Pay. Order `PAYMENT_UNKNOWN`. Run the job at each `next_check_at` up to 6 h. The waits follow the age of the attempt: 30 s, 1 m, 2 m, 5 m, 15 m, then 1 h ([`lld.md`, 7.5](lld.md#75-when-is-the-next-check)). A second shopper tries to buy `SKU-1`. Then remove the retrieve rule and run the job.
 - **Expected:**
   - After `expiresAt`: order still `PAYMENT_UNKNOWN`; `reserved 1`; the second shopper gets `insufficient-stock`.
   - The "oldest unresolved `UNKNOWN` attempt age" gauge grows. At 6 h the alert fires once.
@@ -409,7 +416,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 
 - **Why:** Stripe can send one event more than once (DEC-005 rule 4).
 - **Setup:** `payment_intent.confirm → delay after_processing`, 1 time (so the order is `PAYMENT_UNKNOWN`). `webhook.payment_intent.succeeded → duplicate count 2`, 1 time.
-- **Steps:** Pay. Wait for the three deliveries.
+- **Steps:** Pay. Wait for the three deliveries. The first one can arrive while Pay still waits: `recover` retrieves `succeeded` and confirms at once (L11).
 - **Expected:** One stored event row for the event ID. Order `CONFIRMED` once. One notification. Journal: 3 deliveries of the same event ID, all answered `2xx`.
 
 #### F14-missing-webhook
@@ -437,7 +444,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 
 - **Why:** DEC-005 rule 7: a success on a `CANCELLED` order must be refunded. No normal I1 path reaches this state, because a cancelled PaymentIntent cannot succeed. The rule is defence in depth against a bug or a manual edit, so the test makes that edit.
 - **Setup:** Arm `after-confirm-reply-before-save`. Add `webhook.payment_intent.succeeded → delay 5 s`, 1 time, so the event cannot arrive before the edit. Pay with `pm_card_visa` (Stripe charges; our server "stops"). Then, by direct SQL, set the order to `CANCELLED (CUSTOMER_CANCELLED)` and release its stock, as a bug would.
-- **Steps:** Wait for the delayed `payment_intent.succeeded` webhook. This scenario tests the webhook rule (DEC-005 rule 7), so the webhook is held, not dropped.
+- **Steps:** Wait for the delayed `payment_intent.succeeded` webhook. The attempt is still young, so this also proves that a woken young attempt applies a success (L11). This scenario tests the webhook rule (DEC-005 rule 7), so the webhook is held, not dropped.
 - **Expected:**
   1. Order stays `CANCELLED`.
   2. Attempt `SUCCEEDED`.
@@ -453,7 +460,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 - **Setup:** Advance the clock to 1 s before `expiresAt`. Use latches to hold each side after it takes the lock.
 - **Variant (a), payment locks first:** Payment commits `CREATED`. Then the sweep runs (after `expiresAt`). Expected: the sweep sees the attempt and does **not** release. The order ends `CONFIRMED`. 1 charge.
 - **Variant (b), sweep locks first:** The sweep cancels and releases. Then payment takes the lock. Expected: payment gets `409 reservation-expired`. Journal empty.
-- **Variant (c), grace period:** The attempt is `CREATED` and younger than the grace period when the sweep runs. Expected: the sweep skips the order.
+- **Variant (c), grace period:** The attempt is `CREATED` and younger than the grace period when the sweep runs. The retrieve does not say `succeeded`. Expected: the sweep changes nothing and releases nothing; the order is due at the end of the grace period (L11).
 
 #### F19-payment-after-expiry
 
@@ -626,9 +633,9 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 #### F28-job-and-webhook-recover-together
 
 - **Why:** The webhook fast path and the job can reach the same order together (DEC-005 rule 6).
-- **Setup:** F06's setup **without** its drop rule: this scenario needs the webhook. A latch holds the job inside `recover` while the webhook arrives.
-- **Variant (a):** The fast path tries to claim the order. The lease blocks it. Expected: one `recover` runs; the other skips.
-- **Variant (b):** Both run `recover` (the test bypasses the lease). Expected: the guarded change applies once. One confirm, one allocation, one notification. Journal: no second confirm.
+- **Setup:** F06's setup **without** its drop rule: this scenario needs the webhook.
+- **Variant (a), the job claims first:** A latch holds the `payment-resolver` thread after the doorbell's commit. The job claims the order and settles it. Then release the latch. Expected: the fast path's claim finds 0 rows, because the order is leased or settled. One `recover` runs.
+- **Variant (b), both run:** A latch holds the job inside `recover`, after its claim. The webhook arrives. The doorbell writes `next_check_at = now` **over** the lease, on purpose, so that no signal is lost. The fast path's claim works, and both run `recover`. Expected: the guarded change applies once. One confirm, one allocation, one notification. Journal: no second confirm.
 
 #### F29-resolver-queue-full
 
@@ -648,7 +655,7 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
   3. Stock counters stay valid (invariant 1).
   4. One Refund for the full amount, `SUCCEEDED`.
   5. Journal: 1 charge, 1 refund.
-  - The customer is notified. The notification content is map fog; the test checks only that one notification exists.
+  - From S8: exactly one notification, of the type `ORDER_STOCK_UNAVAILABLE` (L12).
 
 ### Known gaps
 
@@ -656,7 +663,7 @@ See [section 5](#5-how-a-crash-is-tested-fault-points) for fault points.
 
 - **Status:** Known gap. Open: DEC-005 open points 2 and 3.
 - **Why:** Stripe saves a `500` for the idempotency key. Every retry with that key gets the same `500`. Our recovery retries only with the same key.
-- **Variant (a), create:** `payment_intent.create → error 500`, 1 time. Pay. Run the job through the backoff steps up to 6 h.
+- **Variant (a), create:** `payment_intent.create → error 500`, 1 time. Pay. Run the job at each `next_check_at` up to 6 h.
   - **Expected today:** the attempt stays `UNKNOWN` with no PaymentIntent ID; every replay returns the saved `500`; the stock stays reserved; the alert fires at 6 h. No money moves.
 - **Variant (b), refund create:** F20 (a), then `refund.create → error 500`, 1 time.
   - **Expected today:** the refund stays `PENDING`; every retry gets the saved `500`; the 6-hour refund alert fires. The customer is not refunded until a person acts.
@@ -681,12 +688,12 @@ Build F00 first. Then each slice is done when its scenarios pass. A scenario tha
 | S5 recovery job | F04, F05, F06, F07, F08, F09, F11, F12, F18, F24, F25, F27, F31 (a), F34 (a) |
 | S6 webhook doorbell | F13, F14, F15, F16, F28, F29 |
 | S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32, F34 (b) |
-| S8 in-app notifications | F26; add the notification check to F00 and F25 |
+| S8 in-app notifications | F26; add the notification check to F00, F25 and F30 |
 | S10 Postman and fault flows | The `P` scenarios as Postman fault flows |
 | S11 prototype UI | The `U` scenarios as demos |
 | S12 fault-testing guide and scorecard v1 | Catalog check green; scorecard column I1 filled |
 
-S4 and later order-service fault tests also need the scenario label decision ([section 6](#6-how-a-runs-scenario-label-reaches-stripe-mock)).
+S4 and later order-service fault tests set their rules with the order ID ([section 6](#6-how-a-runs-scenario-label-reaches-stripe-mock)). The classes and tests of each slice: [`lld.md`, 16](lld.md#16-test-plan-for-each-slice).
 
 ## 10. Catalog check: every row has a test
 
@@ -788,14 +795,13 @@ Use the module task directly:
 
 The catalog check runs inside the order service's `test` task.
 
-### Conflict with the current merge rule
+### Which script to run (decided 2026-12-12, COM-106, L18)
 
-`AGENTS.md` says: "Run `./dev test` and `./dev verify` before merge." `./dev test` runs a clean `check` of the **whole** repository, including catalog and identity-access. That is slow, and those services are not related to this work.
+Slice S1 adds `./dev-order-service`. It starts, tests and verifies only the order service, its database and stripe-mock ([`lld.md`, 15](lld.md#15-local-stack-and-scripts)).
 
-**Recommendation (not yet decided):** add one rule to `AGENTS.md`:
+| Change | Run before merge |
+| --- | --- |
+| Only the order service or stripe-mock | `./dev-order-service test` and `./dev-order-service verify` |
+| A shared file: the root Gradle build, `contracts/`, `deployment/`, `scripts/` | Also `./dev test` and `./dev verify` |
 
-- Use `./dev test` and `./dev verify` for the existing services (identity-access and catalog).
-- Use a separate script, for example `./dev-order-service`, for the order-processing monolith. It starts, tests and verifies the order service, its database and stripe-mock only.
-- Merge the two into `./dev` in I6.
-
-The map's fog patch "Seed data and local stack wiring" decides the script's name and shape and this rule. Until then, the `AGENTS.md` rule applies to order-processing PRs.
+CI always runs everything. `./dev test` still runs the whole repository, and `./dev verify` still checks identity-access and catalog. The scripts merge in I6.
