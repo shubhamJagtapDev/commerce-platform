@@ -2,6 +2,7 @@
 
 > **Status:** Accepted by the product owner, 2026-12-05 (COM-99)
 > **Amended:** 2026-12-07 (COM-101): the example scenario ID is now `F06-lost-confirm-reply`, as in the [catalog](../fault-testing.md). No rule changed.
+> **Amended:** 2026-12-11 (COM-105): the webhook path is `POST /webhooks/stripe`. No rule changed.
 > **Inputs:** [COM-98 spike](../spikes/stripe/README.md), [proposed subset](../spikes/stripe/fake-stripe-subset.md), [observed behaviour](../spikes/stripe/observed-behaviour.md), [ORD-I1-DEC-003](ORD-I1-DEC-003-payment-provider-and-fake-stripe.md), [ORD-I1-DEC-006](ORD-I1-DEC-006-testing-observability-ids-errors.md)
 
 **stripe-mock** is our stateful stand-in for Stripe. It is a separate Spring Boot application. Older records call it "fake-stripe"; the two names mean the same thing.
@@ -40,7 +41,7 @@ stripe-mock starts with **zero** fault rules. With zero rules it behaves like St
 flowchart LR
     subgraph OS["order service (later)"]
         A["StripeAdapter<br/>stripe-java 31.2.0"]
-        W["POST /webhooks/payment-provider"]
+        W["POST /webhooks/stripe"]
         T["tests, Postman fault flows,<br/>UI fault panel"]
     end
     subgraph SM["stripe-mock (tools/stripe-mock)"]
@@ -164,7 +165,7 @@ stateDiagram-v2
 stripe-mock:
   api-key: sk_test_stripe_mock
   webhook:
-    url: http://localhost:<order-service-port>/webhooks/payment-provider
+    url: http://localhost:<order-service-port>/webhooks/stripe
     signing-secret: whsec_stripe_mock_local   # same value in order-service config
     retry-backoff: [1s, 5s, 25s]
   refund:

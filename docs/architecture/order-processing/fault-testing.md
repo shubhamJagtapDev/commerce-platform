@@ -1,6 +1,7 @@
 # Order processing: fault-scenario catalog and testing guide
 
 > **Status:** Accepted by the product owner, 2026-12-07 (COM-101)
+> **Amended:** 2026-12-11 (COM-105, PR #21 review): F03 and F16 name the statuses decided in [`api.md`](api.md).
 > **Inputs:** [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) rule 5, [ORD-I1-DEC-004](decisions/ORD-I1-DEC-004-checkout-reservation-and-states.md), [ORD-I1-DEC-005](decisions/ORD-I1-DEC-005-recovery-job-and-webhook.md), [ORD-I1-DEC-006](decisions/ORD-I1-DEC-006-testing-observability-ids-errors.md), [ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md)
 > **Discussion:** [COM-101 discussion record](discussion-records/2026-12-07-com-101-fault-testing.md)
 
@@ -304,7 +305,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 - **Why:** A client bug that reuses a key for a different cart must not get the old order.
 - **Setup:** None.
 - **Steps:** Check out 1 × `SKU-1` with key K. Check out 2 × `SKU-2` with the same key K.
-- **Expected:** The second reply is `idempotency-key-reused-with-different-request`, with the HTTP status from [COM-105](https://shubhamjagtap.atlassian.net/browse/COM-105). No second order. Stock unchanged by the second call.
+- **Expected:** The second reply is `422 idempotency-key-reused-with-different-request` ([`api.md`, 2.3](api.md#23-idempotency-keys)). No second order. Stock unchanged by the second call.
 
 #### F04-abandoned-checkout-expires
 
@@ -430,7 +431,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 
 - **Why:** The webhook URL is public. Only a valid `Stripe-Signature` is trusted.
 - **Steps:** Post a `payment_intent.succeeded` body for a real order with (a) a wrong signature, (b) no signature, and (c) a timestamp outside the tolerance.
-- **Expected:** Each gets a `4xx` (status from COM-105). No event row. `next_check_at` unchanged.
+- **Expected:** Each gets `400 webhook-signature-invalid` ([`api.md`, 3.7](api.md#37-post-webhooksstripe)). No event row. `next_check_at` unchanged.
 
 #### F17-late-success-on-cancelled-order
 

@@ -4,6 +4,7 @@
 > **Amended:** 2026-12-05 after COM-99: stripe-mock runs as a separate process (Testcontainers image in JUnit), not in-process; provider-fault rules use per-run scenario labels. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
 > **Amended:** 2026-12-07, fault-testing guide link and crash mechanics, after COM-101.
 > **Amended:** 2026-12-07, prototype UI, after COM-100. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md).
+> **Amended:** 2026-12-11, errors and prototype UI, after COM-105: the final problem types, and the UI's retry rule for `503`. The product owner accepted the changes on 2026-12-11. See [`api.md`](../api.md).
 > **Amended:** 2026-12-10, observability, errors and prototype UI, after the COM-103 grilling session. The product owner accepted the changes on 2026-12-10. See [`hld.md`, section 12](../hld.md#12-choices-this-design-makes).
 
 ## Testing
@@ -29,7 +30,7 @@
 
 - Internal IDs are **UUIDv7**, generated in the application with `java-uuid-generator`, wrapped in strong ID records (`OrderId`, `PaymentAttemptId`, …).
 - Customer-facing order number: `ORD-YYMM-XXXXXX` (6 Crockford Base32 characters), unique constraint, one retry on collision.
-- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Initial types: `insufficient-stock`, `price-changed`, `payment-declined`, `reservation-expired`, `idempotency-key-in-progress` (checkout only), `idempotency-key-reused-with-different-request`, `order-not-cancellable`, `order-not-payable`, `payment-already-attempted` (C8), `service-unavailable` (`503` with `Retry-After`, C11b). Validation errors such as the same SKU on two lines (C7) and a bad token format (C5) are `400`. COM-105 fixes the final list.
+- Errors follow RFC 9457 `ProblemDetail` with one `OrderingProblem` enum and one global `@RestControllerAdvice`. Types are `urn:commerce:problem:<type>`, as in catalog. The final list (COM-105, [`api.md`, section 5](../api.md#5-problem-type-catalogue)): `invalid-request` (`400`, with `violations`; covers C5 and C7), `webhook-signature-invalid` (`400`), `payment-declined` and `payment-not-completed` (`402`), `order-not-found` and `notification-not-found` (`404`), `insufficient-stock`, `price-changed`, `idempotency-key-in-progress` (checkout only), `reservation-expired`, `order-not-payable`, `payment-already-attempted` (C8), `order-not-cancellable` (`409`), `request-too-large` (`413`), `unsupported-media-type` (`415`), `idempotency-key-reused-with-different-request` (`422`), `internal-error` (`500`), `service-unavailable` (`503` with `Retry-After: 5`, C11b). Dev only: `expiry-change-not-allowed`, `fault-point-not-found`.
 
 ## Prototype UI
 
@@ -40,6 +41,7 @@
 - At 0:00 the page shows "Time is up" and disables **Pay**.
 - While a cancel waits for the money, the shopper sees "Cancelling…" (C10b).
 - The UI keeps the checkout key and the Pay key in `localStorage` (C12, C12b).
+- On `503`, the UI retries up to 3 times with the same key (`Retry-After`, then backoff with jitter), then shows "Try again" (COM-105, A17).
 - Plain HTML and vanilla JavaScript with no build tool, served by the monolith under a `dev-ui` profile. A prototype click-through comes first.
 
 ## Build slices (Jira tickets after the spec is complete)

@@ -4,6 +4,7 @@
 > **Map:** [Order processing I1 — wayfinder map](https://shubhamjagtap.atlassian.net/browse/COM-91)
 > **Builds on:** [`hld.md`](hld.md) (invariants, transactions, section 14), [`domain-and-states.md`](domain-and-states.md) (states, allowed combinations), [`flows.md`](flows.md)
 > **Companions:** [`postgres-concepts.md`](postgres-concepts.md) (why each PostgreSQL technique works, with links), [`database-query-register.md`](database-query-register.md) (every query, its index and its lock)
+> **Amended:** 2026-12-11 (COM-105, choice A21 in [`api.md`](api.md#6-choices-made-in-com-105)): `order_line.product_name` stores the product name at checkout, as a snapshot like the unit price. The product owner accepted the change on 2026-12-11. Choice A22: `notification.order_number` stores the order number at confirm, for the same reason (PR #21 review, accepted by the product owner on 2026-12-11).
 > **Evidence:** The DDL in section 4 ran on PostgreSQL 18.4 (`postgres:18.4`, the image in `deployment/local/compose.yaml`). Section 12 lists what was tested.
 
 This document fixes the tables, columns, constraints and indexes of the I1 order service. It does not reopen any decision. The choices made in the COM-104 grilling session on 2026-12-10 are listed in [section 10](#10-choices-made-in-com-104).
@@ -85,6 +86,7 @@ erDiagram
     order_line {
         uuid order_id PK, FK
         varchar sku PK "C7: one line per SKU"
+        varchar product_name "snapshot at checkout (A21)"
         integer quantity
         bigint unit_price_amount
     }
@@ -149,6 +151,7 @@ erDiagram
         uuid id PK
         uuid customer_id "no FK"
         uuid order_id "no FK"
+        varchar order_number "snapshot at confirm (A22)"
         varchar type
         timestamptz read_at
     }
@@ -157,7 +160,7 @@ erDiagram
 | Schema | Table | Purpose |
 | --- | --- | --- |
 | `ordering` | `orders` | The order, its price snapshot total, its state, and when to look at it again |
-| `ordering` | `order_line` | One SKU, quantity and unit price per line |
+| `ordering` | `order_line` | One SKU, product name, quantity and unit price per line; name and price are snapshots taken at checkout |
 | `ordering` | `checkout_request` | The checkout idempotency record (O1, O2) |
 | `inventory` | `stock_item` | On-hand and reserved counters per SKU |
 | `inventory` | `stock_reservation` | One reservation per order line |
@@ -282,7 +285,7 @@ Every cross-module link is created at a moment when the code has **proof** that 
 | --- | --- | --- | --- |
 | `stock_reservation.order_id` | T1 | T1 inserted the order earlier in the same transaction. If any reserve fails, the savepoint rollback removes both (section 7) | Allowed-combinations helper (every fault test) |
 | `payment_attempt.order_id` | T2 | T2 first locks the order with `SELECT … FOR NO KEY UPDATE`. A lock on a row that does not exist returns 0 rows, and the request replies `404`. You cannot lock a missing row | Same helper |
-| `notification.order_id` | T4 confirm | The confirm transaction holds the order lock | Global invariant 6 |
+| `notification.order_id`, `notification.order_number` | T4 confirm | The confirm transaction holds the order lock and copies both values from the locked row (A22) | Global invariant 6 |
 | `provider_event.order_id` | Webhook doorbell | The value is the result of a lookup. **An empty value is correct**: an event for an unknown order is stored with `order_id` empty (C11). A foreign key would not refuse that, and it would add nothing for a known order | — |
 | `orders.customer_id` | T1 | `CustomerDirectory` validates the customer before T1 (EC5) | — |
 | `order_line.sku`, `stock_item.sku` | T1, seeds | `ProductPricing` prices every SKU before T1. A reserve of an unknown SKU changes 0 rows | — |
@@ -387,11 +390,15 @@ CREATE TABLE ordering.orders (
 CREATE TABLE ordering.order_line (
     order_id          uuid NOT NULL REFERENCES ordering.orders (id),
     sku               varchar(64) NOT NULL,                -- devcatalog.product.sku; no FK across modules
+    product_name      varchar(200) NOT NULL                -- A21: the name at checkout, a snapshot
+        CONSTRAINT order_line_product_name_not_blank CHECK (btrim(product_name) <> ''),
     quantity          integer NOT NULL CONSTRAINT order_line_quantity_positive CHECK (quantity > 0),
     unit_price_amount bigint NOT NULL CONSTRAINT order_line_price_positive CHECK (unit_price_amount > 0),
     CONSTRAINT order_line_pkey PRIMARY KEY (order_id, sku)  -- C7: one line per SKU
 );
 ```
+
+**`product_name` is a snapshot (A21).** T1 takes the name from the same `ProductPricing` reply that gives the price, so the checkout makes no extra call. An order is a record of what the customer bought: a later rename does not change it, and a product removed from sale still shows its name on old orders. Reads use the stored name and never call the catalog. The name never comes from the client, for the same reason as the price (DEC-002 rule 6). Names cannot be filled in after the fact, so the column exists from the first migration. Its length matches `devcatalog.product.name`.
 
 The composite primary key does two jobs. It enforces C7 (one line per SKU), and it stores an order's lines next to each other in the index, so "lines of order O1" is one index range.
 
@@ -652,6 +659,7 @@ CREATE TABLE notification.notification (
     id          uuid PRIMARY KEY,
     customer_id uuid NOT NULL,   -- no FK across modules
     order_id    uuid NOT NULL,   -- no FK across modules
+    order_number varchar(15) NOT NULL,   -- A22: copied from ordering.orders at confirm; it never changes
     type        varchar(32) NOT NULL
         CONSTRAINT notification_type CHECK (type IN ('ORDER_CONFIRMED')),
     created_at  timestamptz NOT NULL,
@@ -664,6 +672,8 @@ CREATE INDEX notification_customer ON notification.notification (customer_id, id
 ```
 
 `notification_one_per_order_and_type` makes O6 a database rule: one "order confirmed" per order. The confirm uses a plain `INSERT`, not `ON CONFLICT DO NOTHING`, so a second insert is a visible error. The guarded confirm already makes that impossible. The notification for a cancelled or refunded order (F30) is map fog, so `type` allows one value today. A new type is a migration that changes the `CHECK`.
+
+**`order_number` is a snapshot (A22).** T4 already holds the locked order, so it copies the order number into the notification row. The bell then reads one table and never reads `ordering` (section 3: no cross-schema reads in the application). The order number never changes after checkout, so the copy cannot go stale. The column has no format `CHECK`: `ordering` owns the format (`orders_order_number_format`), and the length matches `orders.order_number`. In I3 an "order confirmed" event can carry the same value to a separate notification service.
 
 ### 4.6 Dev modules
 
@@ -1011,7 +1021,7 @@ Q12 to Q15 follow one rule of this design: when the database can hold an invaria
 
 | Point |
 | --- |
-| The body of each checkout replay (Q4b), and the `insufficient-stock` problem body with `rejected_sku` |
+| Done in COM-105: the replay bodies and the `insufficient-stock` problem with `rejectedSku` are in [`api.md`, 3.1](api.md#31-post-apiv1checkouts) |
 
 ### Still map fog
 

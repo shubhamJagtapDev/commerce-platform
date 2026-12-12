@@ -1,6 +1,7 @@
 # Order processing I1 — Flows
 
 > **Status:** Proposed, 2026-12-08 ([COM-103](https://shubhamjagtap.atlassian.net/browse/COM-103))
+> **Amended:** 2026-12-11 (COM-105): section 0 holds the final statuses; the checkout flow uses `409` for a changed price and for insufficient stock, and `422` only for a reused checkout key; the webhook path is `/webhooks/stripe`; EC47 is `200`; section 2 gives the Pay check order (A23): a `CANCELLED (RESERVATION_EXPIRED)` order answers `409 reservation-expired`. See [`api.md`](api.md).
 > **Companion documents:** [`hld.md`](hld.md) (invariants, modules, recovery, edge cases), [`domain-and-states.md`](domain-and-states.md) (states and allowed combinations)
 
 Each flow is a diagram plus short text. `EC` numbers are edge cases in [`hld.md`, section 11](hld.md#11-edge-cases). `F` numbers are fault scenarios in [`fault-testing.md`](fault-testing.md). `C` numbers are choices in [`hld.md`, section 12](hld.md#12-choices-this-design-makes).
@@ -23,18 +24,19 @@ Each flow is a diagram plus short text. `EC` numbers are edge cases in [`hld.md`
 
 ## 0. HTTP statuses used in the flows
 
-These are drafts. The API design (COM-105) fixes the final codes and problem types.
+Final statuses, decided in COM-105. Every reply, header and problem type is in [`api.md`](api.md); this table is a summary.
 
 | Status | General meaning | Used here when |
 | --- | --- | --- |
-| `200 OK` | The request worked; the body has the result | A cancel finished at once; a webhook was accepted |
+| `200 OK` | The request worked; the body has the result | Reads; a cancel finished at once, or the order was already cancelled (EC47); a Pay that ended cancelled for a reason other than a failed payment (C14, EC50, EC51); a webhook was accepted |
 | `201 Created` | The request made a new resource | Checkout made an order; a payment attempt succeeded |
 | `202 Accepted` | Accepted, but the result is not final yet; ask again later. It does not mean that something new was created | The payment result is unknown; a Pay replay while the attempt is not final (C8a); a cancel waits for the money to settle, also on a repeat cancel (C10) |
-| `400 Bad Request` | The request itself is malformed | Bad payment token format (C5); the same SKU on two lines (C7); bad webhook signature (status in COM-105) |
-| `402 Payment Required` | The payment did not go through | The card was declined |
-| `409 Conflict` | The request clashes with the current state of the resource | Pay after expiry; Pay on an order that is not payable; a second Pay with a new key (`payment-already-attempted`, C8); cancel after `CONFIRMED`; a checkout key still in progress; maybe insufficient stock |
-| `422 Unprocessable Content` | The request is well formed, but its content breaks a business rule | Price changed; maybe insufficient stock; a checkout key reused with a different request (O2). A repeated Pay key never gets `422`: the token is ignored (C8a) |
-| `503 Service Unavailable` | We cannot serve now; the failure is temporary. Comes with `Retry-After` | The database is unavailable (C11b). The caller retries with the same key; the provider redelivers a webhook |
+| `400 Bad Request` | The request itself is malformed | `invalid-request`: bad payment token format (C5), the same SKU on two lines (C7), an unknown SKU, a missing key or customer; `webhook-signature-invalid` (EC64) |
+| `402 Payment Required` | The payment did not go through; no money moved | `payment-declined` (with a `reason`); `payment-not-completed` (never charged) |
+| `404 Not Found` | No such resource for this caller | An unknown order or notification, or another customer's |
+| `409 Conflict` | The request clashes with the current state of the resource | Insufficient stock; a changed price; Pay after expiry; Pay on an order that is not payable; a second Pay with a new key (`payment-already-attempted`, C8); cancel after `CONFIRMED`; a checkout key still in progress |
+| `422 Unprocessable Content` | This request can never be processed as sent | Only: a checkout key reused with a different request (O2). A repeated Pay key never gets `422`: the token is ignored (C8a) |
+| `503 Service Unavailable` | We cannot serve now; the failure is temporary. Comes with `Retry-After: 5` | The database is unavailable (C11b). The caller retries with the same key; the provider redelivers a webhook |
 
 ## 1. Checkout
 
@@ -45,18 +47,18 @@ sequenceDiagram
     participant PR as ProductPricing (devcatalog)
     participant I as inventory
     participant DB as PostgreSQL
-    S->>O: POST /checkouts + key, customerId, lines, expectedTotal
+    S->>O: POST /checkouts (Idempotency-Key, X-Customer-Id), lines, expectedTotal
     O->>DB: find idempotency record for key
     alt same key, finished
         O-->>S: stored reply (replay)
     else same key, still running
         O-->>S: 409 idempotency-key-in-progress
     else same key, different request
-        O-->>S: idempotency-key-reused-with-different-request
+        O-->>S: 422 idempotency-key-reused-with-different-request
     else new key
         O->>PR: price each line
         alt total differs from expectedTotal
-            O-->>S: 422 price-changed, no order
+            O-->>S: 409 price-changed, no order
         else total matches
             O->>DB: begin, insert order AWAITING_PAYMENT + lines
             loop each line, in SKU order
@@ -65,7 +67,7 @@ sequenceDiagram
             end
             alt a line changed 0 rows
                 O->>DB: rollback, then save the failure result for the key
-                O-->>S: insufficient-stock (409 or 422), no order
+                O-->>S: 409 insufficient-stock, no order
             else all lines reserved
                 O->>DB: insert reservations ACTIVE, save the result for the key, commit
                 O-->>S: 201 orderId, orderNumber, expiresAt
@@ -77,7 +79,7 @@ sequenceDiagram
 - One transaction creates the order and reserves every line. If one line fails, nothing stays (S2, EC1).
 - `expiresAt = now + 10 minutes`. `next_check_at = expiresAt`.
 - Validation runs before any reservation: unknown customer or SKU, quantity under 1, no lines, the same SKU twice (EC5, C7).
-- How the result of a failed checkout is stored for its key, and the "in progress" lock, are map fog. The flow fixes only the outcome (F02, F03).
+- How the result of a failed checkout is stored for its key, and the "in progress" lock: [`schema.md`, 7.1](schema.md#71-t1-checkout-claim-the-key-then-reserve-under-a-savepoint-q4) (Q4). The replies: [`api.md`, 3.1](api.md#31-post-apiv1checkouts).
 - **The UI owns the key's lifecycle (C12).** The UI makes the key when the shopper opens "Place order" and keeps it with the cart. A double-click, a retry or a page reload sends the same key, so it gets the first reply and no second order (EC3a). The UI makes a new key only after the cart changes or after a final reply.
 - There is no duplicate check on the content of an order. The same customer with the same lines and a new key gets a second order (EC3b, C13).
 
@@ -116,7 +118,7 @@ sequenceDiagram
 - The charge amount is the order's saved total (M6).
 - In the I1 core an order has one attempt. A second Pay gets `409`, unless it replays the same key (EC13, C8). T2 locks the order, checks for an attempt and inserts it in one transaction, so two Pay requests at the same moment cannot both create one (F33).
 - **A Pay replay never calls the provider (C8a).** It answers from the attempt and the order: `CREATED` or `UNKNOWN` gets `202` with the current order; `DECLINED` gets `402`, as the first reply did; `NOT_CHARGED` gets the cancelled order; `SUCCEEDED` gets `201` for `CONFIRMED`, else the cancelled order (C9). The token in a repeated request is ignored: after a reload, Stripe.js makes a new `ctoken_`, and the request is still the same payment (COM-104, Q10). The UI then shows the order status, not "Payment failed".
-- The checks in T2, in order: token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409 order-not-payable`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`). So a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`.
+- The checks in T2, in order (A23 in [`api.md`, 3.3](api.md#33-post-apiv1ordersorderidpayment-attempts)): token format (before the lock, `400`), key replay (C8a), `AWAITING_PAYMENT` (`409 reservation-expired` if the order is `CANCELLED (RESERVATION_EXPIRED)`, else `409 order-not-payable`), clock against `expiresAt` (`409 reservation-expired`), no attempt yet (`409 payment-already-attempted`). The replay comes first, so a charged shopper always learns it, also after `expiresAt`. So a second Pay with a new key gets `payment-already-attempted` only while the order is still `AWAITING_PAYMENT`.
 - **Cancel before confirm (C14).** If T3 finds `cancel_requested_at` set, the request sends no confirm. It cancels the PaymentIntent and closes the attempt as `NOT_CHARGED`, order `CANCELLED (CUSTOMER_CANCELLED)`. If that cancel fails, the attempt stays `CREATED`, the reply is `202`, and `recover` settles it after the grace period. See [section 8](#8-customer-cancel).
 - Only this request confirms (M15). The UI makes the Pay key once per order and keeps it (C12b).
 
@@ -228,10 +230,10 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Q as payment-resolver pool (2 threads, queue 100)
     participant R as recover
-    M->>W: POST /webhooks/payment-provider (raw body, Stripe-Signature)
+    M->>W: POST /webhooks/stripe (raw body, Stripe-Signature)
     W->>P: verify signature and timestamp
     alt invalid
-        W-->>M: 4xx, nothing stored (F16)
+        W-->>M: 400 webhook-signature-invalid, nothing stored (F16)
     else valid
         W->>DB: begin
         W->>P: store event (unique event ID)
@@ -333,7 +335,7 @@ sequenceDiagram
 | Live attempt, cancel before the confirm was sent | `202` | T3 sends no confirm: `NOT_CHARGED`, `CANCELLED (CUSTOMER_CANCELLED)`, no refund (C14) | F20 (d) |
 | Success learned before the cancel | `409` | `CONFIRMED` | F20 (c) |
 | Cancel again while a request is open | `202`, same body | No change; the first `cancel_requested_at` stays | EC46 |
-| Cancel on a `CANCELLED` order | Current order (status from COM-105) | No change; the original reason stays | EC47 |
+| Cancel on a `CANCELLED` order | `200`, current order | No change; the original reason stays | EC47 |
 
 - A cancel is one field on the order (`cancel_requested_at`), and the path `/cancellation` is singular. A repeat cancel never creates a second cancellation, so cancel needs no idempotency key (C10).
 - While `cancel_requested_at` is set and the order is not final, the shopper sees "Cancelling…" (C10b).
