@@ -380,6 +380,8 @@ References: [microservices.io: database per service](https://microservices.io/pa
 
 **Why.** Check 2 comes first: a shopper who was charged at 10:09:58, got `503`, and retries at 10:10:03 must learn about the charge, not read "reservation expired". Check 3 splits by cause, so the shopper sees the same "Your reservation expired" text whichever side of the race wins the lock. C8 stays true: once a payment has moved the order on, the status check answers `order-not-payable`. The order lock reads `cancel_reason` for check 3.
 
+**Changed while writing, then accepted.** The order first shown to the product owner put the clock before the status: "clock past `expiresAt` or `CANCELLED (RESERVATION_EXPIRED)` → `reservation-expired`", then "other states → `order-not-payable`". While writing, one case broke it. Asha pays at 10:02 (`CONFIRMED`); at 10:15 another tab sends Pay with a new key. A confirmed order is past its `expiresAt` for good, so the clock-first order answers "reservation expired" to a shopper who paid. The status-first order answers `order-not-payable`, which is true and matches C8. A side agent flagged that the change was made without asking. The product owner reviewed it on 2026-12-12 and kept the status-first order: it gives the correct reply in every `RESERVATION_EXPIRED` case.
+
 ## Documents amended
 
 | Document | Change |

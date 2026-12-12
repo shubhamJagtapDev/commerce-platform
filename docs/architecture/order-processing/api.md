@@ -444,6 +444,7 @@ Two worked examples:
 
 - **The replay comes first.** The card is charged at 10:09:58. The save fails, and the shopper gets `503`. The UI retries with the same key at 10:10:03, after `expiresAt`. Check 2 answers from the attempt: `201`, or `202` while `recover` settles it. If the clock were checked first, a charged shopper would read "reservation expired".
 - **The expiry job wins the lock (F18 (b), EC34).** The job cancels the order at 10:10:00 (`RESERVATION_EXPIRED`). The Pay request then takes the lock with a new key. Check 3 answers `409 reservation-expired`, not `order-not-payable`, because the cause is the expiry. The UI shows the same "Your reservation expired" text in both race orders.
+- **The status comes before the clock.** Asha pays at 10:02, and the order is `CONFIRMED`. At 10:15 another tab sends Pay with a new key. Check 3 answers `409 order-not-payable`. If the clock were checked first, every new-key Pay on a confirmed order would answer "reservation expired", because a confirmed order is past its `expiresAt` for good. That would be false, and it would break C8.
 
 | Status | Problem type | What happened to the money | Order after the request | Cases |
 | --- | --- | --- | --- | --- |
