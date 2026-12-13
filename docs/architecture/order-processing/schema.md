@@ -5,6 +5,8 @@
 > **Builds on:** [`hld.md`](hld.md) (invariants, transactions, section 14), [`domain-and-states.md`](domain-and-states.md) (states, allowed combinations), [`flows.md`](flows.md)
 > **Companions:** [`postgres-concepts.md`](postgres-concepts.md) (why each PostgreSQL technique works, with links), [`database-query-register.md`](database-query-register.md) (every query, its index and its lock)
 > **Amended:** 2026-12-11 (COM-105, choice A21 in [`api.md`](api.md#6-choices-made-in-com-105)): `order_line.product_name` stores the product name at checkout, as a snapshot like the unit price. The product owner accepted the change on 2026-12-11. Choice A22: `notification.order_number` stores the order number at confirm, for the same reason (PR #21 review, accepted by the product owner on 2026-12-11).
+> **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): `notification.type` allows `ORDER_STOCK_UNAVAILABLE` (L12); T1 looks up the key and prices before the transaction (section 7.1, L5); the claim takes one order (L7), and the lease guard also covers `null` (section 7.5); the COM-106 and E1 open points are closed (section 11). The product owner accepted the changes on 2026-12-12.
+> **Amended:** 2026-12-13 (review of PR #22): the claim uses `=` instead of `IN` (section 7.5); which errors count as a refused create (section 4.4, Q15); E1 index migrations set their own lock limit (section 9).
 > **Evidence:** The DDL in section 4 ran on PostgreSQL 18.4 (`postgres:18.4`, the image in `deployment/local/compose.yaml`). Section 12 lists what was tested.
 
 This document fixes the tables, columns, constraints and indexes of the I1 order service. It does not reopen any decision. The choices made in the COM-104 grilling session on 2026-12-10 are listed in [section 10](#10-choices-made-in-com-104).
@@ -244,7 +246,7 @@ I6 can add a database role per module, with `GRANT USAGE ON SCHEMA payment TO pa
 
 ### Costs accepted
 
-- Each JPA entity names its schema: `@Table(schema = "payment", name = "payment_attempt")`.
+- Each SQL statement and each JPA entity names its schema: `ordering.orders`, `@Table(schema = "notification", name = "notification")`.
 - Flyway is told the schemas. The first migration creates them explicitly (section 9).
 - In `psql` and in the query register, every name includes its schema.
 
@@ -550,10 +552,10 @@ CREATE TABLE payment.payment_attempt (
   | Key `KQ` | `pay_key = KP` | `409 payment-already-attempted` (or `order-not-payable`, C8) | No |
 
   Why the token is ignored, not compared: with real Stripe, a reload makes the shopper type the card again, and Stripe.js makes a new `ctoken_`. A comparison would answer that retry with `422` while the first payment may already have succeeded. "Same key, new token" must mean "the same payment", never "try again with this card", or a second charge could start while the first can still succeed. Checkout keeps its `request_hash`, because a checkout body says **what** is bought. Nothing derived from the token is stored (M15).
-- **Provider keys are not the Pay key.** `provider_create_key` and `provider_confirm_key` are our own UUIDs, made once per attempt in T2 and sent as Stripe's `Idempotency-Key` header. `recover` replays a lost create with `provider_create_key` (M4). `provider_confirm_key` is reused only by the SDK's retries inside one confirm call; we never replay a confirm (M3). The shopper's Pay key never reaches Stripe.
+- **Provider keys are not the Pay key.** `provider_create_key` and `provider_confirm_key` are our own UUIDs, made once per attempt in T2 and sent as Stripe's `Idempotency-Key` header. `recover` replays a lost create with `provider_create_key` (M4). `provider_confirm_key` is reused only by the second try inside one Pay request; nothing sends a confirm later (M3). The shopper's Pay key never reaches Stripe.
 - **One attempt per order (M1, F33).** `payment_attempt_one_per_order` is the database backstop for C8. Suppose two Pay requests with different keys reach T2 at the same moment, and a code path skipped the order lock. The second insert still waits on the unique index, then fails. The test run showed it (section 12).
 - **`intent_closed_at` (C1)** records "the provider accepted our cancel". `payment_attempt_intent_closed` allows it per status: required for `NOT_CHARGED`, either for `DECLINED`, and empty for the rest. A `PaymentIntent` that succeeded cannot be cancelled, and `CREATED` or `UNKNOWN` would no longer be that status once closed.
-- **A refused create (Q15).** Stripe can refuse a create call with a `4xx` (for example, a bad parameter from a bug in our code, or a refund of a charge that someone already refunded in the Dashboard). Then no PaymentIntent or refund object exists, so there is no `pi_` or `re_` ID to store. Without an exception, the attempt could never become `NOT_CHARGED` (it would stay live and hold the stock), and the refund could never become `FAILED`. `create_refused_code` stores Stripe's error code, and the `CASE` checks require **exactly one** of the ID and the code. So a bug that loses the ID is still refused: a missing ID is allowed only when a recorded refusal explains it. A refused create means a `4xx` other than `409`, `429` and `idempotency_error`; those three stay "unknown" (`domain-and-states.md`, section 5).
+- **A refused create (Q15).** Stripe can refuse a create call (for example, a bad parameter from a bug in our code, or a refund of a charge that someone already refunded in the Dashboard). Then no PaymentIntent or refund object exists, so there is no `pi_` or `re_` ID to store. Without an exception, the attempt could never become `NOT_CHARGED` (it would stay live and hold the stock), and the refund could never become `FAILED`. `create_refused_code` stores Stripe's error code, and the `CASE` checks require **exactly one** of the ID and the code. So a bug that loses the ID is still refused: a missing ID is allowed only when a recorded refusal explains it. A refused create means `400` or `402`, but not `idempotency_error`. Every other answer stays "unknown", and `401` or `403` means that our API key is wrong (`domain-and-states.md`, section 5).
   - *Why a new column and not a reused one:* `decline_code` and `failure_reason` already mean something else (a decline of a real PaymentIntent; the failure of a real refund). Reusing them would make "exactly one of ID and code" impossible to state. A `NULL` column costs nothing on disk: PostgreSQL marks it with one bit in the row's null bitmap. Measured on PostgreSQL 18.4 with 200,000 attempts and 20,000 refunds: table size and average row size unchanged (section 12).
 - **`live` (Q7)** is a stored generated column. It is the one database definition of "live attempt" (`domain-and-states.md`, section 2). The release rule, the cancel reply, the gauge, the alert and the test helper all read it. PostgreSQL computes it on every write; the application cannot set it. It is `STORED`, because PostgreSQL 18's default `VIRTUAL` column cannot be indexed. 💡 [Concept →](postgres-concepts.md#4-generated-columns)
 - **Provider keys are stored, not derived** from the attempt ID. A change to a derivation rule between two deploys would make a replay use a different key while an attempt is `UNKNOWN`.
@@ -661,7 +663,8 @@ CREATE TABLE notification.notification (
     order_id    uuid NOT NULL,   -- no FK across modules
     order_number varchar(15) NOT NULL,   -- A22: copied from ordering.orders at confirm; it never changes
     type        varchar(32) NOT NULL
-        CONSTRAINT notification_type CHECK (type IN ('ORDER_CONFIRMED')),
+        CONSTRAINT notification_type CHECK (type IN
+            ('ORDER_CONFIRMED', 'ORDER_STOCK_UNAVAILABLE')),
     created_at  timestamptz NOT NULL,
     read_at     timestamptz,
     CONSTRAINT notification_one_per_order_and_type UNIQUE (order_id, type)   -- O6
@@ -671,7 +674,7 @@ CREATE TABLE notification.notification (
 CREATE INDEX notification_customer ON notification.notification (customer_id, id DESC);
 ```
 
-`notification_one_per_order_and_type` makes O6 a database rule: one "order confirmed" per order. The confirm uses a plain `INSERT`, not `ON CONFLICT DO NOTHING`, so a second insert is a visible error. The guarded confirm already makes that impossible. The notification for a cancelled or refunded order (F30) is map fog, so `type` allows one value today. A new type is a migration that changes the `CHECK`.
+`notification_one_per_order_and_type` makes O6 a database rule: one "order confirmed" per order. The confirm uses a plain `INSERT`, not `ON CONFLICT DO NOTHING`, so a second insert is a visible error. The guarded confirm already makes that impossible. `ORDER_STOCK_UNAVAILABLE` tells a customer who paid that the stock is gone and the money comes back (F30, L12). Other cancelled orders get no notification: the customer acted, or the Pay reply or the order page says it, and no money was taken. A new type is a migration that changes the `CHECK`.
 
 **`order_number` is a snapshot (A22).** T4 already holds the locked order, so it copies the order number into the notification row. The bell then reads one table and never reads `ordering` (section 3: no cross-schema reads in the application). The order number never changes after checkout, so the copy cannot go stale. The column has no format `CHECK`: `ordering` owns the format (`orders_order_number_format`), and the length matches `orders.order_number`. In I3 an "order confirmed" event can carry the same value to a separate notification service.
 
@@ -691,7 +694,7 @@ CREATE TABLE devcatalog.product (
 );
 ```
 
-The seed data is map fog ("Seed data and local stack wiring").
+The seed data: [`lld.md`, 15](lld.md#15-local-stack-and-scripts).
 
 ## 5. Invariants and the constraints that protect them
 
@@ -776,16 +779,18 @@ The full list, with transactions, locks and evidence, is in [`database-query-reg
 
 ### 7.1 T1 checkout: claim the key, then reserve under a savepoint (Q4)
 
+**Before T1 (L5).** The use case first reads the stored answer for the key. If there is one, it replays it and stops. Then it prices every line through `ProductPricing`. Both steps run before the transaction, so a slow catalog never holds a connection or a lock, and a retry works even when a product is no longer for sale ([`lld.md`, 6.1](lld.md#61-checkout)).
+
 ```sql
 BEGIN;
 -- 1. Claim the key. A duplicate request waits here until this transaction ends.
-SET LOCAL lock_timeout = '2s';                          -- value: COM-106
+SET LOCAL lock_timeout = '2s';                          -- checkout.key-wait
 INSERT INTO ordering.checkout_request (customer_id, checkout_key, request_hash, created_at)
 VALUES (:customerId, :key, :hash, :now)
 ON CONFLICT (customer_id, checkout_key) DO NOTHING;     -- 0 rows → read the row and replay
 SET LOCAL lock_timeout = DEFAULT;                        -- stock waits are not "in progress"
 
--- 2. Price check (ProductPricing). On a difference: outcome PRICE_CHANGED, COMMIT.
+-- 2. Compare the total that was priced before BEGIN. On a difference: outcome PRICE_CHANGED, COMMIT.
 
 SAVEPOINT reserve_lines;
 -- 3. Order (with the number retry, 7.2) and its lines.
@@ -813,7 +818,8 @@ Worked example (the double-click, EC3a, with `TEE-02` short):
 | .010 | `TEE-02`: 0 rows. `ROLLBACK TO SAVEPOINT`: order gone, `MUG-01` back to 0 | waits |
 | .012 | Outcome `INSUFFICIENT_STOCK`, `COMMIT` | wakes: 0 rows (conflict) → reads `K1` → replays "insufficient stock (`TEE-02`)" |
 
-- A lock timeout on the claim (`55P03 lock_not_available`) means "another request with this key is still running": `409 idempotency-key-in-progress`. The timeout is reset after the claim. Otherwise a long wait on a hot SKU row (EC10) would also be reported as "in progress".
+- A lock timeout on the claim (`55P03 lock_not_available`) means "another request with this key is still running": `409 idempotency-key-in-progress`. The timeout is reset after the claim. Otherwise a long wait on a hot SKU row (EC10) would also be reported as "in progress". The default must come from the connection options: after a plain `SET`, `DEFAULT` means no limit ([`lld.md`, 8.2](lld.md#82-database)).
+- The code sends `SAVEPOINT` and `ROLLBACK TO SAVEPOINT` as SQL statements. Spring's nested transactions do not work with the JPA transaction manager ([`lld.md`, 5.3](lld.md#53-the-savepoint-in-t1)).
 - Replays (Q4b): `ORDER_CREATED` → `201` with the **current** order; `INSUFFICIENT_STOCK` → the stored answer with `rejected_sku`; `PRICE_CHANGED` → the same type with the current prices from `ProductPricing`.
 
 💡 [Savepoints →](postgres-concepts.md#7-savepoints) · [The unique-index wait →](postgres-concepts.md#5-unique-indexes-nulls-and-the-unique-index-wait) · [`lock_timeout` →](postgres-concepts.md#16-lock_timeout-and-statement_timeout)
@@ -866,13 +872,24 @@ RETURNING id;
 
 ```sql
 UPDATE ordering.orders SET next_check_at = :now + interval '2 minutes'
- WHERE id IN (SELECT id FROM ordering.orders
-               WHERE next_check_at <= :now
-               ORDER BY next_check_at
-               LIMIT 50
-               FOR NO KEY UPDATE SKIP LOCKED)
+ WHERE id = (SELECT id FROM ordering.orders      -- "=", never "IN": see below
+              WHERE next_check_at <= :now
+              ORDER BY next_check_at
+              LIMIT 1                 -- one order, one lease (L7)
+              FOR NO KEY UPDATE SKIP LOCKED)
 RETURNING id, next_check_at;          -- next_check_at = the stored lease value, passed to recover
 ```
+
+**Why `=` and not `IN` (RV6).** Both forms contain the same subquery. With `IN`, PostgreSQL may join the subquery to the table, and then it may run it **again for each order row**. Each run skips the order that is already locked and returns the next one. So `LIMIT 1` limits one run, not the statement. With `=`, the subquery has no link to the outer row, and PostgreSQL runs it once, before the update.
+
+| 20 due orders, PostgreSQL 18.4 | Default plan | A forced nested-loop plan |
+| --- | --- | --- |
+| `id IN (SELECT … LIMIT 1 …)` | 1 order | **20 orders** |
+| `id = (SELECT … LIMIT 1 …)` | 1 order | 1 order |
+
+The bad plan needs unusual settings or statistics. But if it came, one worker would lease 20 orders and handle one. The other 19 would wait 2 minutes for nobody. A correct result must not depend on the plan.
+
+`=` is not slower: 1,000 claims took 27 ms, and 29 ms with `IN` (201,000 orders, 1,000 due).
 
 `SKIP LOCKED` passes over orders that another worker or a request holds. Two instances get different orders (EC39). 💡 [Concept →](postgres-concepts.md#12-skip-locked-leases)
 
@@ -887,7 +904,7 @@ UPDATE ordering.orders
  WHERE id = :orderId;                                            -- under the order lock
 ```
 
-The test is in the `SET`, not in the `WHERE`, because the same statement can also change the status (for example to `PAYMENT_UNKNOWN`), and that change must still happen. A write of `NULL` (the order is settled) needs no test. The doorbell's own `UPDATE` takes the row lock, so under `READ COMMITTED` the `CASE` reads the newest value. `:claimedLease` is the value that the claim's `RETURNING` gave back, as stored. It is not the value that Java computed: PostgreSQL keeps microseconds, a Java `Instant` can hold nanoseconds, and a value recomputed or compared in Java may never match. A miss is safe (the order is checked again after the lease) but it would stop the backoff from growing. COM-106 adds a test.
+The test is in the `SET`, not in the `WHERE`, because the same statement can also change the status (for example to `PAYMENT_UNKNOWN`), and that change must still happen. A write of `NULL` (the order is settled) uses the same `CASE`: a refund webhook can ring while `recover` settles a `CANCELLED` order, and a plain `NULL` would delete that signal. The confirm statement in section 7.4 may write `NULL` directly, because a payment event never wakes a `CONFIRMED` order. The doorbell's own `UPDATE` takes the row lock, so under `READ COMMITTED` the `CASE` reads the newest value. `:claimedLease` is the value that the claim's `RETURNING` gave back, as stored. It is not the value that Java computed: PostgreSQL keeps microseconds, a Java `Instant` can hold nanoseconds, and a value recomputed or compared in Java may never match. A miss is safe (the order is checked again after the lease) but it would stop the backoff from growing. Slice S5 tests this.
 
 ### 7.6 Allocate and release (lock order S7)
 
@@ -932,7 +949,7 @@ DELETE FROM ordering.checkout_request
         ORDER BY created_at LIMIT 500);
 ```
 
-PostgreSQL's `DELETE` has no `LIMIT`, so the subquery picks the batch. Small batches keep each transaction short and the write-ahead log steady. COM-106 decides where the job runs. 💡 [Concept →](postgres-concepts.md#17-bounded-batch-deletes)
+PostgreSQL's `DELETE` has no `LIMIT`, so the subquery picks the batch. Small batches keep each transaction short and the write-ahead log steady. Each module cleans its own table every hour, on the `order-jobs` pool, until a batch is not full ([`lld.md`, 11](lld.md#11-threads), L17). 💡 [Concept →](postgres-concepts.md#17-bounded-batch-deletes)
 
 ## 9. Migrations
 
@@ -945,18 +962,19 @@ The I1 core starts from an empty database, so the first migrations can create ev
 | `V003__create_inventory.sql` | `stock_item`, `stock_reservation`, index |
 | `V004__create_payment.sql` | `payment_attempt`, `refund`, the M10 trigger, `provider_event`, indexes |
 | `V005__create_notification.sql` | `notification`, index |
-| `V006__create_dev_modules.sql` | `devcustomer.customer`, `devcatalog.product` (seeds: map fog) |
+| `V006__create_dev_modules.sql` | `devcustomer.customer`, `devcatalog.product`. The seeds are in a separate folder that only the `local` profile loads ([`lld.md`, 9.5](lld.md#95-migrations)) |
 
 Each module's tables are in their own migration, so a later split can see which migrations belong to which schema. Slices S1 to S8 may add them one by one, as each module arrives.
 
 ### The E1 step: one attempt per order → one open attempt per order
 
-Your ticket comment asked for the step from the full unique constraint to the E1 partial index. The **mechanics** are fixed now. The **predicate** is an E1 open point (section 11).
+Your ticket comment asked for the step from the full unique constraint to the E1 partial index. The **mechanics** are fixed now. The **predicate** is `live` (L19, section 11).
 
 ```sql
 -- V0xx__add_one_open_attempt_index.sql   (Flyway: executeInTransaction=false)
+SET lock_timeout = 0;                                    -- the build waits for older transactions (lld.md, 9.5)
 CREATE UNIQUE INDEX CONCURRENTLY payment_attempt_one_open_per_order
-    ON payment.payment_attempt (order_id) WHERE <E1 predicate>;
+    ON payment.payment_attempt (order_id) WHERE live;
 
 CREATE UNIQUE INDEX CONCURRENTLY payment_attempt_pay_key_per_order
     ON payment.payment_attempt (order_id, pay_key);       -- Q11: the Pay lookup with several attempts
@@ -986,7 +1004,7 @@ The product owner confirmed each choice in the COM-104 grilling session on 2026-
 | Q4b | What a replay returns | Order: the current state. Insufficient stock: the stored answer with its SKU. Price changed: the stored type with current prices |
 | Q5 | Order number placement and collision retry (graduated from map fog) | Generated in `ordering` (`OrderNumberGenerator`, injected `Clock`, `SecureRandom`). `INSERT … ON CONFLICT (order_number) DO NOTHING`, one retry, then `500` |
 | Q6 | M10 | A trigger that sums the refunds that are not `FAILED` and raises `check_violation`. No counter column |
-| Q7 | "Live attempt" | A stored generated column `live`. The E1 predicate is an E1 open point |
+| Q7 | "Live attempt" | A stored generated column `live`. It is also the E1 predicate (L19) |
 | Q8 | Provider event storage | No payload; kept 30 days |
 | Q9 | Where the learning material goes | `schema.md` for the design, [`postgres-concepts.md`](postgres-concepts.md) for the concepts, linked both ways |
 | Q10 | The Pay request's identity (a gap found after Q3) | Order ID + Pay key only. A repeated key gets the C8a answer, and its token is ignored. No body hash for Pay. This amends C8a, EC13, DEC-004 rule 20 and `flows.md` section 2: the earlier "same key, different body → `422`" would have answered a reload with a new `ctoken_` with `422` |
@@ -1000,22 +1018,23 @@ Q12 to Q15 follow one rule of this design: when the database can hold an invaria
 
 ## 11. Open points
 
-### For E1
+### For E1: closed in COM-106 (L19, L20)
 
-| Point | Why it is open |
+| Point | Answer |
 | --- | --- |
-| The partial index predicate | DEC-004 rule 5 says that in E1 a declined PaymentIntent is not cancelled, because the retry uses it again. Then the declined attempt is still `live`, and `WHERE live` would refuse the retry. E1 must first choose: "the retry supersedes the old attempt" or "the retry is a new confirm on the same attempt" |
-| `provider_payment_id` uniqueness | If a retry is a new attempt row that uses the same PaymentIntent, `payment_attempt_provider_payment_id_key` refuses it. The same E1 choice decides this |
+| The partial index predicate | `WHERE live`. Each try gets a new PaymentIntent, and the new Pay closes the old try first, so the old row is no longer `live` |
+| `provider_payment_id` uniqueness | It stays. One PaymentIntent belongs to one attempt |
+| Number of tries | At most 5 for each order, counted in T2 under the order lock. No column is needed |
 
-### For COM-106 (low-level design)
+### For COM-106: closed
 
-| Point |
-| --- |
-| How T1 makes its savepoint. Spring's `PROPAGATION_NESTED` uses a JDBC savepoint, but the JPA persistence context is not rolled back with it. Options: `JdbcTemplate` for T1's inventory statements, or a cleared `EntityManager` |
-| The `lock_timeout` value for the checkout claim, and resetting it after the claim |
-| JPA mapping of `live` as read-only (`insertable = false, updatable = false`), and of the schema names |
-| Where the two cleanup batches run, and their schedule |
-| The schema boundary test and the orphan check (section 3) in slice S1 |
+| Point | Answer |
+| --- | --- |
+| T1's savepoint | A SQL `SAVEPOINT` statement through `JdbcClient` ([`lld.md`, 5.3](lld.md#53-the-savepoint-in-t1)) |
+| `lock_timeout` for the claim, and its reset | 2 s; the reset returns to the 3 s of the connection options ([`lld.md`, 8.2](lld.md#82-database)) |
+| JPA mapping of `live` | Not needed: `payment` uses `JdbcClient` (L1). No statement writes `live` |
+| Cleanup batches | Every hour, each in its own module (L17) |
+| Schema boundary test and orphan check | Slice S1 ([`lld.md`, 16](lld.md#16-test-plan-for-each-slice)) |
 
 ### For COM-105 (API)
 
@@ -1025,7 +1044,7 @@ Q12 to Q15 follow one rule of this design: when the database can hold an invaria
 
 ### Still map fog
 
-Seed data and the local stack; scenario label propagation; the cancelled-order notification (F30); the manual remedy for a `FAILED` refund; bulk reconciliation.
+The manual remedy for a `FAILED` refund; bulk reconciliation. COM-106 settled the seed data, the local stack, the scenario label and the F30 notification.
 
 ## 12. Verification on PostgreSQL 18.4
 
@@ -1058,6 +1077,9 @@ Run on 2026-12-10 against a throwaway `postgres:18.4` container.
 | Q15: refund `PENDING` → `FAILED` with no `re_` and no code; then with code `charge_already_refunded` | Refused; then accepted |
 | Q15: storage of the new `NULL` column (200,000 attempts, 20,000 refunds, after `VACUUM FULL`) | Table size and average row size unchanged (176 and 152 bytes) |
 | Lease-guarded backoff (2026-12-11): claim 2 orders, the doorbell sets "now" on one, then one `UPDATE` sets `PAYMENT_UNKNOWN` and the backoff on both | Both became `PAYMENT_UNKNOWN`. The rung order kept the doorbell time; the other got the backoff |
+| COM-106 (2026-12-12): claim with `LIMIT 1`; `LEAST` in the "unknown" write; the lease guard with `NULL` | One order claimed, oldest first; an earlier `next_check_at` stays; a rung order keeps its time and the other gets `NULL` |
+| COM-106: `notification.type` | `ORDER_STOCK_UNAVAILABLE` accepted; another value refused |
+| COM-106, E1: a 2nd attempt with `payment_attempt_one_open_per_order … WHERE live` | Refused while the 1st is `DECLINED` and open; accepted after it is closed |
 | F33: a 2nd attempt for one order | Refused by `payment_attempt_one_per_order` |
 | `CREATE UNIQUE INDEX CONCURRENTLY … WHERE live` | Built outside a transaction; refused inside one |
 | `EXPLAIN ANALYZE` of 10 key queries on 200,000 orders | Every query used the index named in section 6 |

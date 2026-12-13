@@ -893,7 +893,11 @@ components:
           format: uuid
         type:
           type: string
-          enum: [ORDER_CONFIRMED]
+          enum: [ORDER_CONFIRMED, ORDER_STOCK_UNAVAILABLE]
+          description: >-
+            ORDER_CONFIRMED: the order is paid and confirmed.
+            ORDER_STOCK_UNAVAILABLE: the customer paid, but the stock is gone. The order is
+            cancelled and the payment is refunded.
         orderId:
           type: string
           format: uuid

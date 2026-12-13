@@ -6,19 +6,20 @@
 > **Amended:** 2026-12-07, prototype UI, after COM-100. See the [COM-100 record](../discussion-records/2026-12-07-com-100-ui-prototype.md).
 > **Amended:** 2026-12-11, errors and prototype UI, after COM-105: the final problem types, and the UI's retry rule for `503`. The product owner accepted the changes on 2026-12-11. See [`api.md`](../api.md).
 > **Amended:** 2026-12-10, observability, errors and prototype UI, after the COM-103 grilling session. The product owner accepted the changes on 2026-12-10. See [`hld.md`, section 12](../hld.md#12-choices-this-design-makes).
+> **Amended:** 2026-12-12, testing, after COM-106 ([`lld.md`](../lld.md)): the scenario label is the order ID (L13); fault points use Spring AOP (L14); API tests check the contract (L15); `./dev-order-service` runs the tests and flows (L18).
 
 ## Testing
 
 | Layer | Proves |
 | --- | --- |
 | JUnit + Testcontainers (PostgreSQL and a stripe-mock image) | **Correctness. The merge gate.** Concurrency, races, crashes and rollback, using an injected clock and latches. |
-| Postman collection in `postman/` | Contract and flows over real HTTP against the running stack, including fault flows. Runs in `./dev verify`. |
+| Postman collection in `postman/` | Contract and flows over real HTTP against the running stack, including fault flows. Runs in `./dev-order-service verify`, also in CI. |
 | Prototype UI | Manual exploration and demo. |
 | Fault scorecard | Comparison between iterations. Each scenario F01, F02, … is re-run every iteration. |
 | Stripe contract smoke (S13) | The same adapter tests pass against Stripe test mode. It also checks that a `refund.failed` event reaches our webhook receiver, which the spike saw only in the Events API. |
 
-- **Provider faults** are set through stripe-mock `POST /_control/faults`. Each rule is scoped by a scenario label `<catalog id>:<run id>`, which `StripeAdapter` sends as `metadata[scenario]` on "create PaymentIntent". How the label travels from the test, through the order service, to `StripeAdapter` is open: see [DEC-007, open point](ORD-I1-DEC-007-stripe-mock.md#open-point-scenario-label-propagation). Tests check what the provider saw through the scenario journal. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
-- **Crash faults** use named fault points in the monolith, active only under the `fault-injection` profile.
+- **Provider faults** are set through stripe-mock `POST /_control/faults`. Each rule is scoped by a scenario label. For the order service the label is the order ID, which `StripeAdapter` sends as `metadata[order_id]` on every "create PaymentIntent" ([`lld.md`, 13.2](../lld.md#132-the-scenario-label-is-the-order-id)). Tests check what the provider saw through the scenario journal. See [ORD-I1-DEC-007](ORD-I1-DEC-007-stripe-mock.md).
+- **Crash faults** use named fault points, active only under the `fault-injection` profile. One AOP aspect holds them, so the business code has no test line ([`lld.md`, 13.1](../lld.md#131-fault-points)).
 - A **fault-testing guide** ([`fault-testing.md`](../fault-testing.md), COM-101) documents each scenario: what it tests, setup, steps, expected result, layer and scorecard column. Crash faults use `InjectedCrash` (an `Error`) in JUnit and `Runtime.halt` in demos; see the guide, section 5.
 
 ## Observability
