@@ -620,7 +620,7 @@ public void ring(byte[] rawBody, String signature) {
 
 | Use case | Notes |
 | --- | --- |
-| `CustomerIdResolver` | The one place that reads `X-Customer-Id`. I6 changes only this class |
+| `CustomerIdResolver` | The one place that reads `X-Customer-Id`. I4 changes only this class |
 | `OrderReads` | `REPEATABLE READ`, read only. Refunds and `paymentInProgress` come through the public API of `payment` |
 | `Notifications` reads | JPA |
 | `/dev/**` | In the module that owns the data, under the `dev-ui` profile. `POST /dev/recovery-runs` calls `recoveryJob.runOnce()` |
@@ -1433,7 +1433,7 @@ flowchart TD
 | Where the limit is checked | In T2, under the order lock |
 | Database | `payment_attempt_one_open_per_order … WHERE live` works as planned, because the old try is closed first ([`schema.md`, section 9](schema.md#9-migrations)). A `SUCCEEDED` try makes the order final, so the status check refuses any later Pay |
 | New key | `commerce.order-processing.payment.max-tries: 5` |
-| Known gap | A criminal can create new orders. Limits for each customer and IP address belong to I6 |
+| Known gap | A criminal can create new orders. Limits for each customer and IP address belong to I4 |
 
 **What E1 must change in the I1 core (RV14).** The review found three places where the I1 rules would stop E1:
 
@@ -1493,5 +1493,5 @@ Outline only. `ConfirmResult` gets a new case, `ActionRequired(redirect or clien
 | --- | --- |
 | What a person does with a `FAILED` refund | COM-91 map |
 | Bulk reconciliation (F32) | After S7, with its own spike |
-| Named owners of the alerts | COM-102 or operations |
+| Named owners of the alerts | Open. Proposal: the I2 map ([`roadmap.md`, section 7](roadmap.md#7-open-point)) |
 | Catalog's `409` for a reused key | Catalog backlog |

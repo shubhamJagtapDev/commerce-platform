@@ -222,7 +222,7 @@ Every new `payment` table must be added to that list. A forgotten table is lost 
 
 | Option | What it looks like | Gain | Cost | Verdict |
 | --- | --- | --- | --- | --- |
-| (a) One schema per module | `payment.payment_attempt` | Ownership is in the name. The I2 cut is one `pg_dump --schema`. Later, a database role per module can get `USAGE` on its own schema only (I6) | JPA needs `@Table(schema = "payment")`. Flyway needs the schema list. In `psql`, names must include the schema | **Chosen** |
+| (a) One schema per module | `payment.payment_attempt` | Ownership is in the name. The I2 cut is one `pg_dump --schema`. Later, a database role per module can get `USAGE` on its own schema only (I4) | JPA needs `@Table(schema = "payment")`. Flyway needs the schema list. In `psql`, names must include the schema | **Chosen** |
 | (b) `public`, no prefixes (as in Catalog) | `payment_attempt` | Shortest names | Ownership is invisible. The I2 cut is a hand-made table list | Rejected |
 | (c) `public` with prefixes | `pay_payment_attempt` | Ownership is in the name | A naming habit, not a database object: a dump, a grant or a drop cannot select "all `pay_` tables". Long names | Rejected |
 | (d) One database per module now | Five databases | Real isolation now | The I1 design needs **one transaction across modules**: T1 (order + reservations), T4 (order + stock + attempt + notification), the webhook doorbell (event + `next_check_at`). PostgreSQL cannot run one transaction across two databases without two-phase commit. I1 would become I2 | Rejected |
@@ -242,7 +242,7 @@ SELECT c.conname, c.conrelid::regclass AS from_table, c.confrelid::regclass AS t
  WHERE c.contype = 'f' AND f.relnamespace <> t.relnamespace;   -- expect 0 rows
 ```
 
-I6 can add a database role per module, with `GRANT USAGE ON SCHEMA payment TO payment_module`, to make the wall real.
+I4 can add a database role per module, with `GRANT USAGE ON SCHEMA payment TO payment_module`, to make the wall real.
 
 ### Costs accepted
 

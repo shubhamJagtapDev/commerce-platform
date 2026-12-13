@@ -143,17 +143,17 @@ flowchart LR
 
 | Area | Prefix | Caller | Trust today | Contract file |
 | --- | --- | --- | --- | --- |
-| Shopper API | `/api/v1` | The UI (in I6: through the gateway) | `X-Customer-Id` header ([2.2](#22-customer-identity)) | `order-processing-v1.yaml` |
+| Shopper API | `/api/v1` | The UI (in I4: through the gateway) | `X-Customer-Id` header ([2.2](#22-customer-identity)) | `order-processing-v1.yaml` |
 | Provider callback | `/webhooks/stripe` | Stripe or stripe-mock | HMAC signature | `order-processing-v1.yaml` |
 | Dev surfaces | `/dev` | The developer view and Postman | None; profile `dev-ui` binds `127.0.0.1` only | `order-processing-dev-v1.yaml` |
 
-- **`/api/v1`** is the prefix that catalog and identity-access use. In I6 the gateway adds one route with the same style. A breaking change ships as `/api/v2` next to `v1`.
+- **`/api/v1`** is the prefix that catalog and identity-access use. In I4 the gateway adds one route with the same style. A breaking change ships as `/api/v2` next to `v1`.
 - **`/webhooks/stripe`** names the caller. The body and the `Stripe-Signature` header are Stripe's format. A second provider needs its own parser and secret, so it gets its own path. Inside the service, the payment port stays neutral.
 - **`/dev`** holds every stand-in: the dev catalog, the dev customers, internals and fault controls. Deleting the dev surface later deletes one prefix and one contract file.
 
 ### 2.2 Customer identity
 
-I1 has no login (security arrives in I6). Every shopper endpoint reads the customer from **one** component, the `CustomerIdResolver`. Only the source of the ID changes in I6; paths and bodies stay the same.
+I1 has no login (security arrives in I4). Every shopper endpoint reads the customer from **one** component, the `CustomerIdResolver`. Only the source of the ID changes in I4; paths and bodies stay the same.
 
 ```mermaid
 sequenceDiagram
@@ -165,7 +165,7 @@ sequenceDiagram
     UI->>R: X-Customer-Id: 0193…c1
     R->>R: CustomerDirectory: known customer?
     R->>UC: CustomerId
-    Note over UI,UC: I6 (later)
+    Note over UI,UC: I4 (later)
     UI->>GW: session cookie (opaque)
     GW->>R: Authorization: Bearer <JWT> (token relay, as for catalog)
     R->>R: verify signature (JWKS), read sub
@@ -176,7 +176,7 @@ sequenceDiagram
 | --- | --- |
 | Header | `X-Customer-Id: <uuid>`, required on every `/api/v1` operation. Missing, malformed or unknown → `400 invalid-request` (violation field `X-Customer-Id`). |
 | Ownership | Every order and notification query adds `customer_id = :customerId`. Another customer's order or notification → `404`, never `403`, so a caller cannot learn that it exists ([OWASP API1:2023](https://owasp.org/API-Security/editions/2023/en/0xa1-broken-object-level-authorization/)). |
-| Trust | I1 trusts the header. Anyone can type any header, so this is a recorded seam in [`security-seams.md`](security-seams.md), closed by I6. Why a header is not proof: [discussion record, A6](discussion-records/2026-12-11-com-105-api-design.md#a6-customer-identity-and-why-a-header-is-not-proof). |
+| Trust | I1 trusts the header. Anyone can type any header, so this is a recorded seam in [`security-seams.md`](security-seams.md), closed by I4. Why a header is not proof: [discussion record, A6](discussion-records/2026-12-11-com-105-api-design.md#a6-customer-identity-and-why-a-header-is-not-proof). |
 | Checkout key scope | The checkout key belongs to one customer: `(customer_id, checkout_key)` ([`schema.md`, 7.1](schema.md#71-t1-checkout-claim-the-key-then-reserve-under-a-savepoint-q4)). |
 
 ### 2.3 Idempotency keys
@@ -608,7 +608,7 @@ ResponseEntity<Void> receive(@RequestBody byte[] rawBody,
 ```
 
 - Do **not** bind the body to a DTO or a `Map`. Spring's message converter (Jackson) would read the stream once and keep only the object. Writing it back as JSON gives different bytes (whitespace, key order, Unicode escapes, dropped unknown fields), and **every** signature fails.
-- Nothing on the path may change the body: no body-rewriting filter, and in I6 no gateway filter that touches JSON. A filter that only reads a copy (`ContentCachingRequestWrapper`) is fine.
+- Nothing on the path may change the body: no body-rewriting filter, and in I4 no gateway filter that touches JSON. A filter that only reads a copy (`ContentCachingRequestWrapper`) is fine.
 - **Guard test:** a fixture with pretty-printed JSON and a non-ASCII character (`"Zoë"`), signed over its file bytes and sent as those bytes. It fails if anything re-serialises the body.
 - Full explanation: [discussion record, A15](discussion-records/2026-12-11-com-105-api-design.md#a15-the-webhook-raw-body-trap). References: [Stripe: verify signatures](https://docs.stripe.com/webhooks#verify-events), [Stripe: signature errors](https://docs.stripe.com/webhooks/signature).
 
@@ -687,7 +687,7 @@ The product owner confirmed every choice on 2026-12-11, in a grilling session. O
 | A3 | Keys in the `Idempotency-Key` header, 16–64 characters as the schema stores them, required on checkout and Pay; the UI uses `crypto.randomUUID()` |
 | A4 | `409 idempotency-key-in-progress` + `Retry-After: 1`; `422 idempotency-key-reused-with-different-request` (IETF draft). `422` has no other use |
 | A5 | A replay adds `Idempotency-Replayed: true`, also on same-key Pay answers. A checkout replay keeps its first status; a Pay replay takes its status from the current attempt and order (C8a) |
-| A6 | `CustomerIdResolver`: `X-Customer-Id` in I1, the relayed bearer token in I6. Ownership is checked from I1; another customer's resource is `404` |
+| A6 | `CustomerIdResolver`: `X-Customer-Id` in I1, the relayed bearer token in I4. Ownership is checked from I1; another customer's resource is `404` |
 | A7 | One `Order` shape for every order reply; money `{amountMinor, currency}`; facts, not words; internals only in `/dev` |
 | A8 | Pay: the status tells the money story. `201`, `202`, `402 payment-declined`, new `402 payment-not-completed`, `200` for other cancelled outcomes |
 | A9 | Five decline `reason` values; fraud codes fold into `CARD_DECLINED`; raw codes only in logs, the attempt and `/dev` |
