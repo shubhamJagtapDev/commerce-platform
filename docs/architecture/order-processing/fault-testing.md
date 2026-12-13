@@ -786,8 +786,8 @@ An example of how it reads after I2 (illustrative values only):
 Every later iteration map (I2 to I6) must do these steps:
 
 1. **Run the whole suite** on the new architecture and fill its scorecard column. A scenario that cannot run as written is rewritten for the new layers, with the same ID and the same meaning.
-2. **Add new rows** for the failure modes that the iteration brings, with the next free IDs. Examples: a network partition between services (I2), a lost or duplicated broker message (I3), a workflow worker crash (I4), a hot SKU under load (I5), a forged token or a call between services without trust (I6).
-3. **Name the trigger scenario** for the move ([COM-102](https://shubhamjagtap.atlassian.net/browse/COM-102), [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) rule 3). It must be a row in this catalog.
+2. **Add new rows** for the failure modes that the iteration brings, with the next free IDs. Examples: a network partition between services (I2), a lost or duplicated broker message (I3), a forged token or a call between services without trust (I4), a hot SKU under load (I5), a workflow worker crash (I6). The first draft list is in [`roadmap.md`, section 5](roadmap.md#5-new-fault-scenarios-first-draft).
+3. **Name the trigger scenario** for the move ([COM-102](https://shubhamjagtap.atlassian.net/browse/COM-102), [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) rule 3). The first draft is in [`roadmap.md`, section 2](roadmap.md#2-the-moves). The map of the next iteration adds the trigger as a row in this catalog when that map starts.
 4. **Reopen an I1 rule only when a scenario turns "worse".** Otherwise, reuse the I1 decisions as they are.
 
 ## 13. How to run the tests
@@ -810,4 +810,4 @@ Slice S1 adds `./dev-order-service`. It starts, tests and verifies only the orde
 | Only the order service or stripe-mock | `./dev-order-service test` and `./dev-order-service verify` |
 | A shared file: the root Gradle build, `contracts/`, `deployment/`, `scripts/` | Also `./dev test` and `./dev verify` |
 
-CI always runs everything. `./dev test` still runs the whole repository, and `./dev verify` still checks identity-access and catalog. The scripts merge in I6.
+CI always runs everything. `./dev test` still runs the whole repository, and `./dev verify` still checks identity-access and catalog. The scripts merge in I4.

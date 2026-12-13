@@ -156,7 +156,7 @@ flowchart LR
     APP -->|"WARN log + gauge"| OP
 ```
 
-- No authentication until I6. Each trust assumption is a row in [`security-seams.md`](security-seams.md).
+- No authentication until I4. Each trust assumption is a row in [`security-seams.md`](security-seams.md).
 - The card is tokenized in the browser. Our server receives one payment token: `ctoken_*` from a real page, or a test `pm_*` ID. With stripe-mock, the page offers test `pm_card_*` IDs and does not call Stripe.js.
 - Webhook trust is the shared signing secret only.
 
@@ -729,7 +729,7 @@ The decision records did not settle these points. The product owner confirmed ev
 | Refunds made outside our service | Map fog; found by bulk reconciliation | Charting record, deferred items |
 | Bulk payment reconciliation (level 2): a report-only daily job that lists the provider's PaymentIntents and refunds, matches them to our records, and makes a mismatched order due so that `recover` settles it, or alerts when no order exists. It covers what `recover` cannot see, because `recover` reads only due orders | Decided 2026-12-10; built after S7. A small spike at S7 time first: which Stripe list endpoints (or the Events list) to use, and how stripe-mock supports them. The job design, its look-back window and its tests follow the spike | COM-91 map |
 | Two orders from two devices (EC3d) | Accepted in I1; closed by the cart service key (C12) | COM-91, out of scope |
-| Named owner of each alert | Not named yet | Roadmap (COM-102) or operations |
+| Named owner of each alert | Not named yet | Open. Proposal: the I2 map ([`roadmap.md`, section 7](roadmap.md#7-open-point)) |
 
 ## 14. What later documents decide
 
@@ -738,4 +738,4 @@ The decision records did not settle these points. The product owner confirmed ev
 | Schema (COM-104) | Tables, columns, constraints, indexes, the "PaymentIntent closed" field (C1), one attempt per order (C8), `UNIQUE (order_id, sku)` (C7), no token or `client_secret` column (B5, M15), foreign keys across modules |
 | API (COM-105) | **Done:** [`api.md`](api.md), [`order-processing-v1.yaml`](../../../contracts/openapi/order-processing-v1.yaml), [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-processing-dev-v1.yaml). Paths, fields, statuses, problem types, keys and their client lifecycle, replays, pages, `Retry-After` |
 | LLD (COM-106) | **Done:** [`lld.md`](lld.md). Packages, ports, transactions, the `recover` loop, the time budget, database limits, threads, configuration keys, fault points, the scenario label, the contract test and the test plan for each slice |
-| Roadmap (COM-102) | Trigger scenarios and honesty lines per move; "run two instances" |
+| Roadmap (COM-102) | **Done:** [`roadmap.md`](roadmap.md). Order of the iterations, trigger scenarios, honesty lines, entry and exit criteria; "run two instances" |

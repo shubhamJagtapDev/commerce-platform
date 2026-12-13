@@ -500,7 +500,7 @@ components:
       description: >-
         I1 only, a recorded security seam: the customer ID (a UUID) is trusted as sent.
         Missing, malformed or unknown is 400 invalid-request. Every order and notification
-        is scoped to this customer; another customer's resource is 404. In I6 the gateway
+        is scoped to this customer; another customer's resource is 404. In I4 the gateway
         relays the customer's bearer token instead, and this scheme is replaced.
   parameters:
     IdempotencyKey:

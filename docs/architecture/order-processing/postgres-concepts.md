@@ -69,7 +69,7 @@ A name like `payment.refund` is *schema-qualified*. A bare `refund` is looked up
 
 **Traps.**
 
-- A schema is **not** a security wall while one role can read all schemas. In I1 the Java architecture tests are the wall. Per-module roles can come in I6.
+- A schema is **not** a security wall while one role can read all schemas. In I1 the Java architecture tests are the wall. Per-module roles can come in I4.
 - A forgotten schema name in `psql` does not fail loudly: `SELECT * FROM orders` looks in `public` and says "relation does not exist". Always qualify names.
 - A function or a foreign key that points into another schema makes the dump of one schema fail to restore alone. Chapter 2 is about that.
 

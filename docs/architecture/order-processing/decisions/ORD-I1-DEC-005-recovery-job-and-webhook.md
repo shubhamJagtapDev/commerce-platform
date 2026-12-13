@@ -75,7 +75,7 @@ Nothing is lost. The order is only late. While the application is down:
 | Two copies running | Already safe: the lease with `FOR UPDATE SKIP LOCKED` lets several instances run the job (rule 2) | Same mechanism |
 | Operations in I1 | One process | Two processes, two configurations |
 
-**Why `@Scheduled` inside the monolith.** A separate worker does not remove the real risk, which is "nothing runs". The protection against that is **running two or more instances** of the application. The lease design already allows this, so no code changes. Running several instances belongs to I2 or I5, and the roadmap ([COM-102](https://shubhamjagtap.atlassian.net/browse/COM-102)) records it.
+**Why `@Scheduled` inside the monolith.** A separate worker does not remove the real risk, which is "nothing runs". The protection against that is **running two or more instances** of the application. The lease design already allows this, so no code changes. I2 proves that several instances are correct, and I5 measures their capacity ([`roadmap.md`, section 3](../roadmap.md#3-entry-and-exit-criteria), COM-102).
 
 **The remaining risk** is a very long outage. After 24 hours, Stripe can forget an idempotency key (rule 9). The 6-hour alert (rule 8) fires long before that.
 
