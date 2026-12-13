@@ -86,7 +86,7 @@ Each scenario states its expected result as these five facts. Metrics and alerts
 | 4 | Refund records |
 | 5 | Provider journal: number of creates, confirms, cancels and charges, and the fault rule applied |
 
-Fault tests use fixed test values ([`lld.md`, 13.3](lld.md#133-test-values)): provider timeouts of 500 ms, and **one try** for each call in Pay, so the journal shows exactly one create and one confirm. F06 (b) and F08 set two tries on purpose. The grace period, the lease and the hold are as in production, because the test moves the clock.
+Fault tests use fixed test values ([`lld.md`, 13.3](lld.md#133-test-values)): provider timeouts of 500 ms, and **one try** for each call in Pay, so the journal shows exactly one create and one confirm. F06 (b) and F08 set two tries on purpose. `StripeAdapter` makes the second try, not the SDK ([`lld.md`, 8.1](lld.md#who-repeats-a-call-and-why-also-after-a-429)). The grace period, the lease and the hold are as in production, because the test moves the clock.
 
 ## 4. Test layers
 
@@ -211,7 +211,7 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 | F05-lost-create-reply | Stripe creates the PaymentIntent, but its reply never reaches us, so we do not know its ID. We ask again with the same key and get the same PaymentIntent. No money moves. | core | J P U | S5 | planned |
 | F06-lost-confirm-reply | Stripe charges the card, but the reply never reaches us. We ask Stripe and confirm the order. Exactly one charge. | core | J P U | S5 | planned |
 | F07-confirm-500-never-charged | Stripe answers the charge with an internal error and did not charge. We find "not charged", cancel the PaymentIntent and release the stock. | core | J P U | S5 | planned |
-| F08-confirm-429 | Stripe answers "too many requests". The SDK retries, or we find "not charged" later. | extended | J P | S5 | planned |
+| F08-confirm-429 | Stripe answers "too many requests". We try once more with the same key, or we find "not charged" later. | extended | J P | S5 | planned |
 | F09-slow-provider | Stripe is slow. Our call times out, but Stripe still acts later. Whatever Stripe did wins. | extended | J P | S5 | planned |
 | F10-decline | The card is declined. We cancel the PaymentIntent, cancel the order and release the stock. | extended | J P U | S4 | planned |
 | F11-decline-cancel-call-fails | The card is declined, but our call to cancel the PaymentIntent fails. The stock stays reserved until the cancel works. | extended | J P | S5 | planned |
@@ -236,7 +236,7 @@ Status values: `planned` (no test yet), `active` (test exists), `known gap`, `re
 | F30-paid-but-no-stock | A payment succeeds, but the order's stock is gone because of a bug or a manual edit. We cancel, refund and notify. | core | J | S7 | planned |
 | F31-saved-500-on-create | Stripe saves an internal error for our create key, so every retry gets the same error. The attempt never resolves. | core | J | S5, S7 | known gap |
 | F32-lost-refund-failed-webhook | A refund fails at Stripe after it succeeded, and that event is lost. Nobody notices. | core | J | S7 | known gap |
-| F34-create-refused | Stripe refuses our create call with a `4xx`, so no PaymentIntent or refund exists. The attempt or refund still reaches a final state, and the stock is released. | core | J | S5, S7 | planned |
+| F34-create-refused | Stripe refuses our create call with a `400` or `402`, so no PaymentIntent or refund exists. The attempt or refund still reaches a final state, and the stock is released. | core | J | S5, S7 | planned |
 | F33-concurrent-duplicate-pay | The shopper clicks Pay twice on one order: with two keys at the same moment, or with the same key while the first payment is still at Stripe. One attempt, one charge, and a replay never calls Stripe. | core | J | S4 | planned |
 
 ## 8. Scenarios in detail
@@ -353,12 +353,12 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
   4. No refund.
   5. Journal: 1 create, 1 confirm, 1 retrieve or more, **1 charge**, no second confirm.
   - Record the time from Pay to `CONFIRMED` on the scorecard.
-- **Variant (b), two tries:** Set `pay-tries.confirm` to 2. `payment_intent.confirm → delay after_processing`, 1 time, longer than one provider timeout. The SDK sends the confirm again with the same key. Expected: 2 confirm calls with one key (the second gets `409` or the saved reply), **1 charge**, order `CONFIRMED` at the end. It proves that a second try never charges twice.
+- **Variant (b), two tries:** Set `pay-tries.confirm` to 2. `payment_intent.confirm → delay after_processing`, 1 time, longer than one provider timeout. Our adapter sends the confirm again with the same key. Expected: 2 confirm calls with one key (the second gets `409` or the saved reply), **1 charge**, order `CONFIRMED` at the end. It proves that a second try never charges twice.
 
 #### F07-confirm-500-never-charged
 
 - **Why:** A `500` is "result unknown" (Stripe documentation). Here Stripe did not act. We must find "not charged" at the first clear answer, not after 10 minutes (COM-100 record, section 8).
-- **Setup:** `payment_intent.confirm → error 500`, 1 time. The `500` is saved for the key, so the SDK's same-key retry gets the same `500`.
+- **Setup:** `payment_intent.confirm → error 500`, 1 time. The `500` is saved for the key, so a second try with the same key gets the same `500`.
 - **Steps:** Check out. Pay with `pm_card_visa`. Order `PAYMENT_UNKNOWN`. Run the job.
 - **Expected:**
   1. The retrieve shows `requires_payment_method` with no `last_payment_error`. The job cancels the PaymentIntent. Order `CANCELLED (PAYMENT_NOT_COMPLETED)`.
@@ -369,9 +369,9 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 
 #### F08-confirm-429
 
-- **Why:** A `429` is not saved for the key, so a retry can succeed. We must not treat it as a decline.
-- **Setup and expected, variant (a):** `payment_intent.confirm → error 429`, 1 time. The SDK retry succeeds. Order `CONFIRMED`; journal shows 2 confirm calls with the same key and 1 charge.
-- **Setup and expected, variant (b):** `payment_intent.confirm → error 429`, more times than the SDK retries. Attempt `UNKNOWN`. Run the job: as in F07, order `CANCELLED (PAYMENT_NOT_COMPLETED)`, attempt `NOT_CHARGED`, stock released, 0 charges.
+- **Why:** A `429` is not saved for the key, so a second try can succeed. We must not treat it as a decline. The SDK does not repeat a `429` by itself, so `StripeAdapter` does it ([`lld.md`, 8.1](lld.md#who-repeats-a-call-and-why-also-after-a-429)).
+- **Setup and expected, variant (a):** Set `pay-tries.confirm` to 2. `payment_intent.confirm → error 429`, 1 time. The second try succeeds. Order `CONFIRMED`; journal shows 2 confirm calls with the same key and 1 charge.
+- **Setup and expected, variant (b):** Set `pay-tries.confirm` to 2. `payment_intent.confirm → error 429`, 2 times. The journal shows exactly 2 confirm calls, never 3 or 4. Attempt `UNKNOWN`. Run the job: as in F07, order `CANCELLED (PAYMENT_NOT_COMPLETED)`, attempt `NOT_CHARGED`, stock released, 0 charges.
 
 #### F09-slow-provider
 
@@ -406,7 +406,9 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 - **Steps:** Check out the last unit of `SKU-1`. Pay. Order `PAYMENT_UNKNOWN`. Run the job at each `next_check_at` up to 6 h. The waits follow the age of the attempt: 30 s, 1 m, 2 m, 5 m, 15 m, then 1 h ([`lld.md`, 7.5](lld.md#75-when-is-the-next-check)). A second shopper tries to buy `SKU-1`. Then remove the retrieve rule and run the job.
 - **Expected:**
   - After `expiresAt`: order still `PAYMENT_UNKNOWN`; `reserved 1`; the second shopper gets `insufficient-stock`.
-  - The "oldest unresolved `UNKNOWN` attempt age" gauge grows. At 6 h the alert fires once.
+  - After each unanswered check, `next_check_at` is exactly the check time plus the wait for the age. The order never returns after only the 2-minute lease.
+  - The "oldest live attempt age" gauge grows. At 6 h the alert fires once for this attempt.
+  - A second order that also passes 6 h gives its own alert, although the first one is still open.
   - After the rule is removed: order `CONFIRMED`, 1 charge, no refund.
   - The UI demo shows only the first part: stock stays reserved after the 10 minutes.
 
@@ -431,7 +433,7 @@ Scenarios with the drop rule: F06, F12, F17, F20 (a), F25, F26, F27, F30, and ev
 - **Why:** Events can arrive late or out of order. The doorbell never acts on the event content, so an old event cannot move the order (DEC-005 rule 5).
 - **Setup:** `webhook.payment_intent.payment_failed → delay 5 s`, 1 time. Pay with `pm_card_chargeDeclined`.
 - **Steps:** Pay. Our cancel of the PaymentIntent produces `payment_intent.canceled`, which now arrives before the older `payment_failed`.
-- **Expected:** Order `CANCELLED (PAYMENT_DECLINED)` and unchanged by both events. Both events are stored. The extra retrieve calls change nothing.
+- **Expected:** Order `CANCELLED (PAYMENT_DECLINED)` and unchanged by both events. Both events are stored. The first event can make the order due, but a closed attempt needs no retrieve: `recover` finds nothing to do (decision row 18 in [`lld.md`, 7.3](lld.md#73-the-decision)).
 - **Note:** "A failed event after a success" needs a retry on the same PaymentIntent, which is E1. In I1 core, a declined PaymentIntent is cancelled, so this out-of-order decline is the realistic case.
 
 #### F16-bad-webhook-signature
@@ -551,7 +553,7 @@ STEP 3  The create reply arrives. T3 locks the order, saves the ID and sees
 
 #### F34-create-refused
 
-- **Why:** A create that Stripe refuses with a `4xx` creates nothing, so there is no `pi_` or `re_` ID. Before Q15, the schema allowed `NOT_CHARGED` and `FAILED` only with that ID: the attempt stayed live and held the stock for ever, and the refund stayed `PENDING` for ever. PR #20 review, Q15.
+- **Why:** A create that Stripe refuses with a `400` or `402` creates nothing, so there is no `pi_` or `re_` ID. Before Q15, the schema allowed `NOT_CHARGED` and `FAILED` only with that ID: the attempt stayed live and held the stock for ever, and the refund stayed `PENDING` for ever. PR #20 review, Q15.
 - **Variant (a), PaymentIntent create refused:** `payment_intent.create → error 400 parameter_invalid_integer`, 1 time. Check out 1 × `SKU-1` and Pay.
 - **Expected (a):**
   1. Order `CANCELLED (PAYMENT_NOT_COMPLETED)`.
@@ -561,7 +563,9 @@ STEP 3  The create reply arrives. T3 locks the order, saves the ID and sees
   5. Journal: 1 create (`400`), 0 confirms, 0 charges. One `ERROR` log line.
 - **Variant (b), refund create refused:** Start from F20 (a). `refund.create → error 400 charge_already_refunded`, 1 time.
 - **Expected (b):** Refund `FAILED`, no refund ID, `create_refused_code = charge_already_refunded`; the failed-refunds gauge counts it; the order is settled. Journal: 1 refund create (`400`), 0 refunds.
-- **Not this scenario:** `409`, `429` and `idempotency_error` stay "unknown" and are retried (F21).
+- **Variant (c), our API key has no refund permission:** Start from F20 (a). `refund.create → error 403`, 2 times. Run the job, advance the clock past the lease, and run it again. Then advance once more and run it.
+- **Expected (c):** After the first two runs, the refund is still `PENDING`, the failed-refunds gauge is 0, and each run writes an `ERROR` log. After the third run (the key is corrected), the refund is `SUCCEEDED` and the order is settled. A wrong key never makes a refund `FAILED` (EC32b).
+- **Not this scenario:** `409`, `424`, `429` and `idempotency_error` stay "unknown" and are retried (F21).
 
 ### Refunds
 
@@ -571,7 +575,8 @@ All refund scenarios start from F20 variant (a), because it is the normal I1 pat
 
 - **Why:** A transport failure is not a refund failure (DEC-004 rule 6). The refund stays `PENDING` and is retried with its own key.
 - **Variant (a):** `refund.create → error 429`, 1 time. Expected: refund `PENDING`, order due; after the job, refund `SUCCEEDED`, order settled. Journal: 2 refund creates with the same key, 1 refund.
-- **Variant (b):** `refund.create → delay after_processing`, 1 time (lost reply). Expected: refund `PENDING`; the job's same-key retry gets the saved reply; refund `SUCCEEDED`. Journal: 1 refund object.
+- **Variant (b):** `refund.create → delay after_processing`, 1 time (lost reply). Expected: refund `PENDING`; the job's same-key retry gets the saved reply and its refund ID; a retrieve then gives `SUCCEEDED`. Journal: 1 refund object, 1 retrieve.
+- **Variant (c), the saved reply is old:** Pay with `pm_card_refundFail`. `refund.create → delay after_processing`, 1 time. Drop the refund webhooks. Wait until stripe-mock shows the refund `failed`. Then run the job. Expected: the same-key retry still says `succeeded`, but the retrieve says `failed`. Our refund goes from `PENDING` to `FAILED`, never to `SUCCEEDED`. One alert, gauge 1. Without the retrieve, the shopper would have no money and nobody would know ([`lld.md`, 4.1](lld.md#41-paymentgateway)).
 - A `500` on a refund create is saved for the key. That case is F31 variant (b).
 
 #### F22-refund-succeeded-then-failed
@@ -582,6 +587,7 @@ All refund scenarios start from F20 variant (a), because it is the normal I1 pat
 - **Expected:**
   - The webhook makes the order due. The job retrieves the refund and sets it to `FAILED`.
   - The failed-refund alert fires once. The failed-refunds gauge is 1.
+  - Repeat the steps with a second order. A second alert fires, and the gauge is 2.
   - The order is settled again (`next_check_at = null`).
   - No new refund is created.
 
@@ -687,7 +693,7 @@ Build F00 first. Then each slice is done when its scenarios pass. A scenario tha
 | S4 payment attempt, gateway, adapter | F00 (without the notification check), F10, F19, F33 |
 | S5 recovery job | F04, F05, F06, F07, F08, F09, F11, F12, F18, F24, F25, F27, F31 (a), F34 (a) |
 | S6 webhook doorbell | F13, F14, F15, F16, F28, F29 |
-| S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32, F34 (b) |
+| S7 cancel and refunds | F17, F20, F21, F22, F23, F30, F31 (b), F32, F34 (b), F34 (c) |
 | S8 in-app notifications | F26; add the notification check to F00, F25 and F30 |
 | S10 Postman and fault flows | The `P` scenarios as Postman fault flows |
 | S11 prototype UI | The `U` scenarios as demos |

@@ -3,6 +3,7 @@
 > **Ticket:** [COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106) · **Map:** [COM-91](https://shubhamjagtap.atlassian.net/browse/COM-91)
 > **Date:** 2026-12-12 · **Form:** grilling session in three rounds, then one question at a time
 > **Result:** [`lld.md`](../lld.md)
+> **Added:** 2026-12-13, [corrections after the review of PR #22](#corrections-after-the-review-of-pr-22)
 
 This record keeps the problem, the options, the worked examples and the references behind each choice in [`lld.md`, section 17](../lld.md#17-choices-made-in-com-106). The product owner answered every question. Earlier decisions (HLD choices C1–C14, schema choices Q1–Q15, API choices A1–A23) were inputs. This session reopened one of them on purpose (C9b, see [L11](#l11-the-webhook-and-a-young-payment)) and changed one E1 rule (DEC-004 rule 5, see [L19](#l19-e1-a-new-payment-for-each-try)).
 
@@ -18,6 +19,7 @@ This record keeps the problem, the options, the worked examples and the referenc
 - [Corrections made during the session](#corrections-made-during-the-session)
 - [Findings while writing the LLD](#findings-while-writing-the-lld)
 - [Tests run during the session](#tests-run-during-the-session)
+- [Corrections after the review of PR #22](#corrections-after-the-review-of-pr-22)
 - [Not verified](#not-verified)
 - [Reading list](#reading-list)
 
@@ -98,6 +100,8 @@ A read of all design documents against each other found these points. Each one b
 - *Can entities cached in memory help the idempotency checks?* No. The first-level cache lives for one transaction. A double-click is a second request with an empty cache. Only the unique index sees both requests.
 - *What does the industry prefer?* The surveys that we found (2015 to 2022) show JPA and Hibernate as the most common choice in Java. They are old and the groups differ, so they show a direction only.
 
+**References.** [Spring: `JdbcClient`](https://docs.spring.io/spring-framework/reference/data-access/jdbc/core.html) · [Spring: `JpaTransactionManager`](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/orm/jpa/JpaTransactionManager.html) (JDBC access in a JPA transaction) · [Java data access survey](https://vladmihalcea.com/java-data-access-technology/) · [Hibernate first-level cache](https://vladmihalcea.com/jpa-hibernate-first-level-cache/)
+
 ### L2. Module walls
 
 **Question.** How does the code enforce "a module uses another module only through its public API" (B1)?
@@ -177,7 +181,8 @@ A read of all design documents against each other found these points. Each one b
 | Cancel | 2 s | 5 s | 1 | 1 |
 | Retrieve | 2 s | 5 s | — | 1 |
 | Refund | 2 s | 10 s | — | 1 |
-| **Worst total** | | | **about 47 s** | **33 s** |
+| Refund retrieve | 2 s | 5 s | — | 1 |
+| **Worst total** | | | **47 s** | **40 s** (33 s before RV1) |
 
 Grace period 2 minutes (about twice 47 s, rounded up). Lease 2 minutes.
 
@@ -187,7 +192,7 @@ Grace period 2 minutes (about twice 47 s, rounded up). Lease 2 minutes.
 
 **Accepted cost.** After a server crash, the shopper can see "processing" for up to 2 minutes. L11 removes most of that wait when the webhook arrives.
 
-**References.** [Timeouts, retries and backoff with jitter](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter) · [Stripe: advanced error handling](https://docs.stripe.com/error-low-level)
+**References.** [Timeouts, retries and backoff with jitter](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter) · [Stripe: advanced error handling](https://docs.stripe.com/error-low-level) · [`stripe-java`: timeouts for each request](https://github.com/stripe/stripe-java)
 
 ### L7. One order at a time
 
@@ -207,9 +212,9 @@ Grace period 2 minutes (about twice 47 s, rounded up). Lease 2 minutes.
 
 **How the limit changed.** The assistant first proposed a limit of 500 orders. The product owner asked how long a run would then take. A count does not limit time: 50 orders need 15 s with a fast provider and about 27 minutes in the worst case. So the limit is a time.
 
-**The "stalled" alert.** It fires when no run has finished well for 10 minutes. The longest healthy gap is about 6 minutes: a 30 s wait, a 5-minute run, and one last order of about 33 s. A failed run does not count as finished.
+**The "stalled" alert.** It fires when no run has finished well for 10 minutes. The longest healthy gap is about 6 minutes: a 30 s wait, a 5-minute run, and one last order of about 40 s. A failed run does not count as finished.
 
-**Accepted cost.** Orders wait in one line, so a slow provider can delay the release of expired stock. Parallel workers can come later.
+**Accepted cost.** Orders wait in one line, so a slow provider can delay the release of expired stock. Parallel workers can come later. The limit and its alert were added after the review (RV5).
 
 **Reference.** [PostgreSQL: `SKIP LOCKED` for queue-like tables](https://www.postgresql.org/docs/18/sql-select.html)
 
@@ -478,6 +483,8 @@ The questions were closed when these points came up. Each one follows from a tes
 | N4 | Pay's "unknown, +30 s" write can delete a `now` from a webhook or a cancel | The same table | The earlier time wins |
 | N5 | F28 (a) expected the lease to block the webhook path | Reading F28 against `schema.md` 7.5 | F28 (a) lets the job claim first; F28 (b) covers the overlap |
 
+**References for N1.** [Spring: transaction propagation and savepoints](https://docs.spring.io/spring-framework/reference/data-access/transaction/declarative/tx-propagation.html) · [Spring: `JpaTransactionManager`](https://docs.spring.io/spring-framework/docs/current/javadoc-api/org/springframework/orm/jpa/JpaTransactionManager.html) (nested transactions)
+
 ## Tests run during the session
 
 Throwaway `postgres:18.4` containers, Spring Framework 7.0.10, PostgreSQL driver 42.7.14, HikariCP 7.0.2. No repository code was used.
@@ -498,13 +505,94 @@ Throwaway `postgres:18.4` containers, Spring Framework 7.0.10, PostgreSQL driver
 | The four fault points with Spring AOP | All four crash at the right moment; a `catch (Exception)` does not stop them |
 | ArchUnit rule on sample classes | Allows the public class, refuses the private one |
 
+## Corrections after the review of PR #22
+
+On 2026-12-13, an independent reviewer attacked the design. It read this record last, so that our reasons did not shape its first opinion. It found no double charge, no oversell, and no sale cancelled after payment. It found six large and eleven small problems. The product owner asked questions about five of the large ones and then accepted the corrections. No choice L1 to L20 was reversed.
+
+### RV1. A repeated refund create can be old news
+
+**Problem.** The design read the reply of a refund create as the state of the refund. Stripe answers a repeated create with its saved first reply. The spike saw `succeeded` in that reply after the refund had failed.
+
+**Question from the product owner.** *Which create call, refund or payment?* The refund create. The payment create was already safe: a retrieve always follows it.
+
+**Answer.** The create returns only `Created(id)`. A retrieve gives the state. The type has no "succeeded" case, so the mistake cannot return (the same idea as L9). The worked example is in [`lld.md`, 4.1](../lld.md#41-paymentgateway).
+
+**Cost.** One more call for each refund. The worst `recover` time goes from 33 s to 40 s. The 2-minute lease is still more than twice that.
+
+### RV2. The payment parameters
+
+**Question from the product owner.** *We use the SDK, so why does this matter?* The SDK builds the request, but it does not choose our options. With no choice, Stripe can allow payment methods that leave our page, and then it requires a `return_url`. The spike saw the `400`. stripe-mock did not copy it, so every test would pass while every real payment fails.
+
+| Option | For | Against | Verdict |
+| --- | --- | --- | --- |
+| `automatic_payment_methods` with `allow_redirects=never` | Says what we mean: no method that leaves the page | Two parameters | **Chosen** |
+| `payment_method_types=card` | Short | The spike saw the next API version refuse it | Rejected |
+| Send a `return_url` | Stripe accepts the confirm | I1 has no page for the return; that is E2 | Rejected |
+
+### RV3. What is a refusal
+
+**Question from the product owner.** *What is a key with refund permission?* The Stripe API key that the service sends with each call. A restricted key (`rk_…`) can do only what we select in the Dashboard. It is not an idempotency key.
+
+**Problem.** The rule was "every `4xx` is a refusal, except a short list". Each code that nobody thought of became a final result. `403` (no permission) made refunds `FAILED` for ever.
+
+**Answer.** The rule is turned around: only `400` and `402` are refusals. Everything else stays open. A forgotten code now costs a retry, not a refund. Example: [`lld.md`, 4.2](../lld.md#42-stripeadapter-how-a-stripe-answer-becomes-our-word).
+
+### RV4. One alert for each case
+
+**Problem.** "Fires once when its limit is passed" watches one number. While an old case is open, the number never returns to normal, so a new case is silent.
+
+**Options.** Fire when the count rises: simple, but if one case closes and another opens between two checks, the count does not change. Report each row that passed the limit since the last check: exact, and the log has the ID. **Chosen:** the second.
+
+### RV5. What a slow provider costs
+
+L7 accepted that a slow provider delays expired stock, but gave no number. The product owner asked how the numbers are made, and how 3,270 s fits the 5-minute limit. The limit did not change: 3,270 s is 10.9 runs of 300 s in one hour. The full calculation, the example and the options are in [`lld.md`, 7.2](../lld.md#72-the-job).
+
+**A correction.** The first calculation counted 9 checks in the first hour. The ninth is at 61:17, so the correct number is 8. The limits are about 81 and 58 stuck payments an hour, not 72 and 52.
+
+**Why 5 minutes for the new alert.** An order normally waits about 30 s. Five minutes is half of the 10-minute hold. It is a judgement, so it is a configuration key.
+
+### RV6. `LIMIT 1` inside `IN`
+
+**Question from the product owner.** *Is a subquery not slower?* Both forms have the same subquery. Only the word before it changes. Measured: 27 ms with `=` and 29 ms with `IN` for 1,000 claims. The reason and the test are in [`schema.md`, 7.5](../schema.md#75-lease-claim).
+
+### RV8. One more try after a `429`
+
+**Problem.** F08 and EC21 said "the SDK retries a `429`". The source of `stripe-java` 31.2.0 says otherwise: only if Stripe's reply asks for it. Then one short limit during a busy sale loses a shopper with a good card, because only Pay can confirm (M15).
+
+| Option | What happens on a `429` | Verdict |
+| --- | --- | --- |
+| Accept the loss | The order is cancelled about one minute later. The shopper starts again | Rejected: it happens when most shoppers buy |
+| Keep the SDK's retries and add our own | Two layers multiply: 2 × 2 = 4 confirms, 48 s for the confirm alone. The grace period would have to grow | Rejected: the coding standard wants one retry owner |
+| Our adapter owns both tries; SDK retries are `0` | One more try after 0.5 to 1 s, the same key. The total stays at two tries and 47 s | **Chosen** |
+
+**Why only one more.** The provider says "too much", so each try makes it worse. A `429` usually ends quickly. If it does not, the order goes the normal way for an unknown result.
+
+**Why a random wait.** Shoppers who were refused together would come back together.
+
+**Found by the test.** The JDK's `HttpURLConnection` can send a POST a second time by itself. One try was then two requests. `-Dsun.net.http.retryPost=false` stops it.
+
+### The smaller points
+
+| # | Point | Reason for the correction |
+| --- | --- | --- |
+| RV7 | The next check after a second unanswered check | The query register had it, but the LLD showed only the first one. Read alone, it gives a check every 2 minutes for ever |
+| RV9 | Limits for migrations | A 5 s limit is right for a request, but it stops a long index build |
+| RV10 | No default Stripe URL | A safe default is "do not start". The local address hid a missing setting |
+| RV11 | Lock order | The text said "always stock before attempt", but the success rule does the opposite. Only stock rows are shared between orders, so only they need an order |
+| RV12 | `recover` first in T3 | Money was already safe. The rule "the caller must use the result" was broken |
+| RV13 | A removed product, the faults endpoint, a bad order in one run, old texts | Gaps that an implementer would have to guess |
+| RV14 | Three E1 cases | The I1 rules say "no attempt" and "`AWAITING_PAYMENT`" where E1 needs "no live attempt" and "not final" |
+
+**References.** [Stripe: error codes](https://docs.stripe.com/api/errors) (`403`, `424`, `429`) · [Stripe: restricted keys](https://docs.stripe.com/keys/restricted-api-keys) · [Stripe: create a PaymentIntent](https://docs.stripe.com/api/payment_intents/create) · [PostgreSQL: scalar subqueries](https://www.postgresql.org/docs/18/sql-expressions.html#SQL-SYNTAX-SCALAR-SUBQUERIES) · [Timeouts, retries and backoff with jitter](https://builder.aws.com/content/3EumjoZascWd1oZiEgL8ORlv3qE/timeouts-retries-and-backoff-with-jitter)
+
 ## Not verified
 
 | Point | Checked in |
 | --- | --- |
 | `openapi-request-validator` 3.0.0 in this project | S1 |
 | F01 gives every buyer a real answer with 10 connections and a 2 s wait | S2 |
-| `stripe-java` 31.2.0: timeouts and tries for each call, its wait between tries, and its handling of `429` | S3 |
+| `stripe-java` 31.2.0: the real time of each limit. (Its `429` handling is now known: RV8) | S3 |
+| The payment parameters (RV2) against Stripe test mode | S4 by hand, then S13 |
 
 ## Reading list
 

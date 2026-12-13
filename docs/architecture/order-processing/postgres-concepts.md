@@ -419,20 +419,21 @@ The same rule makes the reserve statement safe with no retry loop (DEC-004 rule 
 
 ```sql
 UPDATE ordering.orders SET next_check_at = :now + interval '2 minutes'
- WHERE id IN (SELECT id FROM ordering.orders
-               WHERE next_check_at <= :now
-               ORDER BY next_check_at
-               LIMIT 1
-               FOR NO KEY UPDATE SKIP LOCKED)
+ WHERE id = (SELECT id FROM ordering.orders
+              WHERE next_check_at <= :now
+              ORDER BY next_check_at
+              LIMIT 1
+              FOR NO KEY UPDATE SKIP LOCKED)
 RETURNING id;
 ```
 
-The row lock lasts only for this short transaction. The **lease** is the new `next_check_at`, two minutes in the future: after the commit, other workers do not see the order as due. If the worker dies, nothing needs to clean up. The lease simply runs out, and the order is due again (DEC-005 rule 3). The plan in chapter 18 was made with `LIMIT 50`, before COM-106 changed the claim to one order. The index and the shape of the plan are the same: the subquery reads the first entries of the 16 kB partial index `orders_due`.
+The row lock lasts only for this short transaction. The **lease** is the new `next_check_at`, two minutes in the future: after the commit, other workers do not see the order as due. If the worker dies, nothing needs to clean up. The lease simply runs out, and the order is due again (DEC-005 rule 3). The plan in chapter 18 was made with `IN` and `LIMIT 50`, before COM-106 changed the claim to one order. The index is the same: the subquery reads the first entries of the 16 kB partial index `orders_due`.
 
 **Traps.**
 
 - `SKIP LOCKED` gives an *inconsistent* view on purpose. It is right for a work queue and wrong for a report.
-- The lease must be longer than one `recover` run. Otherwise a slow worker's order is claimed again while it still works. Guarded updates keep that safe, but it wastes provider calls. This is why the job claims one order at a time: the lease is 2 minutes, and one run takes 33 s at worst ([`lld.md`, 8.1](lld.md#81-provider-calls)). With 50 orders under one lease, the last orders lost their lease before their turn.
+- **`LIMIT 1` inside `IN (…)` does not promise one row.** PostgreSQL may run an `IN` subquery again for each outer row. With `SKIP LOCKED`, each run finds a *different* row. In a test with a forced plan, one statement claimed 20 orders. `id = (SELECT … LIMIT 1 …)` runs the subquery once, so it always claims one ([`schema.md`, 7.5](schema.md#75-lease-claim)).
+- The lease must be longer than one `recover` run. Otherwise a slow worker's order is claimed again while it still works. Guarded updates keep that safe, but it wastes provider calls. This is why the job claims one order at a time: the lease is 2 minutes, and one run takes 40 s at worst ([`lld.md`, 8.1](lld.md#81-provider-calls)). With 50 orders under one lease, the last orders lost their lease before their turn.
 - A request that holds the order lock makes the job skip that order, which is correct.
 
 **Read more.** [The locking clause of `SELECT` (`SKIP LOCKED`)](https://www.postgresql.org/docs/current/sql-select.html#SQL-FOR-UPDATE-SHARE) · Hubert Lubaczewski (depesz), [*Waiting for 9.5 – Implement SKIP LOCKED for row-level locks*](https://www.depesz.com/2014/10/10/waiting-for-9-5-implement-skip-locked-for-row-level-locks/) · Michael Paquier, [*Postgres 9.5 feature highlight: SKIP LOCKED*](https://paquier.xyz/postgresql-2/postgres-9-5-feature-highlight-skip-locked-row-level/) · Encore, [*Postgres job queue with SKIP LOCKED*](https://encore.dev/articles/postgres-job-queue-skip-locked) (leases, retries, cleanup)

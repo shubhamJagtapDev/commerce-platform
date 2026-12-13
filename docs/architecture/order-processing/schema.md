@@ -6,6 +6,7 @@
 > **Companions:** [`postgres-concepts.md`](postgres-concepts.md) (why each PostgreSQL technique works, with links), [`database-query-register.md`](database-query-register.md) (every query, its index and its lock)
 > **Amended:** 2026-12-11 (COM-105, choice A21 in [`api.md`](api.md#6-choices-made-in-com-105)): `order_line.product_name` stores the product name at checkout, as a snapshot like the unit price. The product owner accepted the change on 2026-12-11. Choice A22: `notification.order_number` stores the order number at confirm, for the same reason (PR #21 review, accepted by the product owner on 2026-12-11).
 > **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): `notification.type` allows `ORDER_STOCK_UNAVAILABLE` (L12); T1 looks up the key and prices before the transaction (section 7.1, L5); the claim takes one order (L7), and the lease guard also covers `null` (section 7.5); the COM-106 and E1 open points are closed (section 11). The product owner accepted the changes on 2026-12-12.
+> **Amended:** 2026-12-13 (review of PR #22): the claim uses `=` instead of `IN` (section 7.5); which errors count as a refused create (section 4.4, Q15); E1 index migrations set their own lock limit (section 9).
 > **Evidence:** The DDL in section 4 ran on PostgreSQL 18.4 (`postgres:18.4`, the image in `deployment/local/compose.yaml`). Section 12 lists what was tested.
 
 This document fixes the tables, columns, constraints and indexes of the I1 order service. It does not reopen any decision. The choices made in the COM-104 grilling session on 2026-12-10 are listed in [section 10](#10-choices-made-in-com-104).
@@ -551,10 +552,10 @@ CREATE TABLE payment.payment_attempt (
   | Key `KQ` | `pay_key = KP` | `409 payment-already-attempted` (or `order-not-payable`, C8) | No |
 
   Why the token is ignored, not compared: with real Stripe, a reload makes the shopper type the card again, and Stripe.js makes a new `ctoken_`. A comparison would answer that retry with `422` while the first payment may already have succeeded. "Same key, new token" must mean "the same payment", never "try again with this card", or a second charge could start while the first can still succeed. Checkout keeps its `request_hash`, because a checkout body says **what** is bought. Nothing derived from the token is stored (M15).
-- **Provider keys are not the Pay key.** `provider_create_key` and `provider_confirm_key` are our own UUIDs, made once per attempt in T2 and sent as Stripe's `Idempotency-Key` header. `recover` replays a lost create with `provider_create_key` (M4). `provider_confirm_key` is reused only by the SDK's retries inside one confirm call; we never replay a confirm (M3). The shopper's Pay key never reaches Stripe.
+- **Provider keys are not the Pay key.** `provider_create_key` and `provider_confirm_key` are our own UUIDs, made once per attempt in T2 and sent as Stripe's `Idempotency-Key` header. `recover` replays a lost create with `provider_create_key` (M4). `provider_confirm_key` is reused only by the second try inside one Pay request; nothing sends a confirm later (M3). The shopper's Pay key never reaches Stripe.
 - **One attempt per order (M1, F33).** `payment_attempt_one_per_order` is the database backstop for C8. Suppose two Pay requests with different keys reach T2 at the same moment, and a code path skipped the order lock. The second insert still waits on the unique index, then fails. The test run showed it (section 12).
 - **`intent_closed_at` (C1)** records "the provider accepted our cancel". `payment_attempt_intent_closed` allows it per status: required for `NOT_CHARGED`, either for `DECLINED`, and empty for the rest. A `PaymentIntent` that succeeded cannot be cancelled, and `CREATED` or `UNKNOWN` would no longer be that status once closed.
-- **A refused create (Q15).** Stripe can refuse a create call with a `4xx` (for example, a bad parameter from a bug in our code, or a refund of a charge that someone already refunded in the Dashboard). Then no PaymentIntent or refund object exists, so there is no `pi_` or `re_` ID to store. Without an exception, the attempt could never become `NOT_CHARGED` (it would stay live and hold the stock), and the refund could never become `FAILED`. `create_refused_code` stores Stripe's error code, and the `CASE` checks require **exactly one** of the ID and the code. So a bug that loses the ID is still refused: a missing ID is allowed only when a recorded refusal explains it. A refused create means a `4xx` other than `409`, `429` and `idempotency_error`; those three stay "unknown" (`domain-and-states.md`, section 5).
+- **A refused create (Q15).** Stripe can refuse a create call (for example, a bad parameter from a bug in our code, or a refund of a charge that someone already refunded in the Dashboard). Then no PaymentIntent or refund object exists, so there is no `pi_` or `re_` ID to store. Without an exception, the attempt could never become `NOT_CHARGED` (it would stay live and hold the stock), and the refund could never become `FAILED`. `create_refused_code` stores Stripe's error code, and the `CASE` checks require **exactly one** of the ID and the code. So a bug that loses the ID is still refused: a missing ID is allowed only when a recorded refusal explains it. A refused create means `400` or `402`, but not `idempotency_error`. Every other answer stays "unknown", and `401` or `403` means that our API key is wrong (`domain-and-states.md`, section 5).
   - *Why a new column and not a reused one:* `decline_code` and `failure_reason` already mean something else (a decline of a real PaymentIntent; the failure of a real refund). Reusing them would make "exactly one of ID and code" impossible to state. A `NULL` column costs nothing on disk: PostgreSQL marks it with one bit in the row's null bitmap. Measured on PostgreSQL 18.4 with 200,000 attempts and 20,000 refunds: table size and average row size unchanged (section 12).
 - **`live` (Q7)** is a stored generated column. It is the one database definition of "live attempt" (`domain-and-states.md`, section 2). The release rule, the cancel reply, the gauge, the alert and the test helper all read it. PostgreSQL computes it on every write; the application cannot set it. It is `STORED`, because PostgreSQL 18's default `VIRTUAL` column cannot be indexed. 💡 [Concept →](postgres-concepts.md#4-generated-columns)
 - **Provider keys are stored, not derived** from the attempt ID. A change to a derivation rule between two deploys would make a replay use a different key while an attempt is `UNKNOWN`.
@@ -871,13 +872,24 @@ RETURNING id;
 
 ```sql
 UPDATE ordering.orders SET next_check_at = :now + interval '2 minutes'
- WHERE id IN (SELECT id FROM ordering.orders
-               WHERE next_check_at <= :now
-               ORDER BY next_check_at
-               LIMIT 1                -- one order, one lease (L7)
-               FOR NO KEY UPDATE SKIP LOCKED)
+ WHERE id = (SELECT id FROM ordering.orders      -- "=", never "IN": see below
+              WHERE next_check_at <= :now
+              ORDER BY next_check_at
+              LIMIT 1                 -- one order, one lease (L7)
+              FOR NO KEY UPDATE SKIP LOCKED)
 RETURNING id, next_check_at;          -- next_check_at = the stored lease value, passed to recover
 ```
+
+**Why `=` and not `IN` (RV6).** Both forms contain the same subquery. With `IN`, PostgreSQL may join the subquery to the table, and then it may run it **again for each order row**. Each run skips the order that is already locked and returns the next one. So `LIMIT 1` limits one run, not the statement. With `=`, the subquery has no link to the outer row, and PostgreSQL runs it once, before the update.
+
+| 20 due orders, PostgreSQL 18.4 | Default plan | A forced nested-loop plan |
+| --- | --- | --- |
+| `id IN (SELECT … LIMIT 1 …)` | 1 order | **20 orders** |
+| `id = (SELECT … LIMIT 1 …)` | 1 order | 1 order |
+
+The bad plan needs unusual settings or statistics. But if it came, one worker would lease 20 orders and handle one. The other 19 would wait 2 minutes for nobody. A correct result must not depend on the plan.
+
+`=` is not slower: 1,000 claims took 27 ms, and 29 ms with `IN` (201,000 orders, 1,000 due).
 
 `SKIP LOCKED` passes over orders that another worker or a request holds. Two instances get different orders (EC39). 💡 [Concept →](postgres-concepts.md#12-skip-locked-leases)
 
@@ -960,6 +972,7 @@ Your ticket comment asked for the step from the full unique constraint to the E1
 
 ```sql
 -- V0xx__add_one_open_attempt_index.sql   (Flyway: executeInTransaction=false)
+SET lock_timeout = 0;                                    -- the build waits for older transactions (lld.md, 9.5)
 CREATE UNIQUE INDEX CONCURRENTLY payment_attempt_one_open_per_order
     ON payment.payment_attempt (order_id) WHERE live;
 

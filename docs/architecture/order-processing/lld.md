@@ -1,6 +1,6 @@
 # Order processing I1 — Low-level design
 
-> **Status:** Proposed, 2026-12-12 ([COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106))
+> **Status:** Proposed, 2026-12-12 ([COM-106](https://shubhamjagtap.atlassian.net/browse/COM-106)). Corrected 2026-12-13 after the review of PR #22 ([section 17](#corrected-after-the-review-of-pr-22))
 > **Map:** [Order processing I1 — wayfinder map](https://shubhamjagtap.atlassian.net/browse/COM-91)
 > **Builds on:** [`hld.md`](hld.md) (invariants, recovery, edge cases), [`schema.md`](schema.md) (tables, key statements), [`api.md`](api.md) (wire contract), [`flows.md`](flows.md), [`domain-and-states.md`](domain-and-states.md), [`fault-testing.md`](fault-testing.md)
 > **Reasons, options and worked examples:** [COM-106 discussion record](discussion-records/2026-12-12-com-106-low-level-design.md)
@@ -120,7 +120,8 @@ com.commerce.orderprocessing
 │   └── dev
 │
 ├── payment                     PUBLIC: PaymentGateway + result types, PaymentAttempts, AttemptView,
-│   │                                   Refunds, RefundView, ProviderEvents, PayKey
+│   │                                   Refunds, RefundView, ProviderEvents, PayKey,
+│   │                                   ProviderTestControl (dev-ui only)
 │   ├── attempt                 PaymentAttemptRepository
 │   ├── refund                  RefundRepository
 │   ├── event                   ProviderEventRepository, ProviderEventCleanup
@@ -262,7 +263,7 @@ public interface PaymentGateway {
     ConfirmResult confirm(ConfirmPayment command, PaymentToken token);
     RetrieveResult retrieve(ProviderPaymentId id);
     CancelResult cancel(ProviderPaymentId id);
-    RefundResult createRefund(CreateRefund command);
+    CreateRefundResult createRefund(CreateRefund command);
     RefundResult retrieveRefund(ProviderRefundId id);
 }
 ```
@@ -275,7 +276,18 @@ public interface PaymentGateway {
 | `ConfirmResult` | `Succeeded` · `Declined(code)` · `Rejected(code)` · `NoAnswer` | `Rejected`: the provider did not try the card, for example a used token (C5) |
 | `RetrieveResult` | `Succeeded` · `Declined(code)` · `NotCharged` · `Canceled(declineCode?)` · `NoAnswer` | `NotCharged`: `requires_payment_method` with no error, or `requires_action` (C4) |
 | `CancelResult` | `Canceled` · `AlreadySucceeded` · `NoAnswer` | `Canceled` also covers "already cancelled" |
-| `RefundResult` | `Succeeded(id)` · `Pending(id)` · `Failed(id, reason)` · `Refused(code)` · `NoAnswer` | `Refused`: no refund exists (Q15) |
+| `CreateRefundResult` | `Created(id)` · `Refused(code)` · `NoAnswer` | `Refused`: no refund exists (Q15). `Created` says nothing about success (RV1, below) |
+| `RefundResult` | `Succeeded` · `Pending` · `Failed(reason)` · `NoAnswer` | The state of the refund now. Only a retrieve returns it |
+
+**Why a refund create never returns "succeeded" (RV1).** Stripe answers a repeated create with its **saved first reply**. That reply can be old:
+
+| Time | What happens | What we would save from the create reply |
+| --- | --- | --- |
+| 0:00 | We ask for a refund of ₹1,499. Stripe answers `succeeded`, but the reply is lost | Nothing: `PENDING`, no refund ID |
+| 2:00 | The bank refuses the money. At Stripe, the refund is now `failed` | — |
+| 2:05 | `recover` repeats the create with the same key. Stripe sends the saved reply: `succeeded` | `SUCCEEDED`: **wrong**. The shopper has no money, and no alert fires |
+
+So a create gives only the ID, and `recover` then retrieves the refund. The retrieve says `failed`, and the alert fires. The type has no `Succeeded` case, so no code can make this mistake. The PaymentIntent create has the same shape: `Created(id)`, then a retrieve.
 
 Each type is a `sealed interface` with records. A `switch` that forgets a case does not compile:
 
@@ -290,14 +302,40 @@ switch (gateway.confirm(command, token)) {
 
 ### 4.2 `StripeAdapter`: how a Stripe answer becomes our word
 
+**What we send.** The SDK builds the HTTP request, but it does not choose our payment options (RV2).
+
+| Call | Parameters |
+| --- | --- |
+| Create | `amount`, `currency`, `metadata[order_id]`, `automatic_payment_methods[enabled]=true`, `automatic_payment_methods[allow_redirects]=never` |
+| Confirm | `payment_method` for a `pm_*` token, or `confirmation_token` for a `ctoken_*` token |
+| Refund create | `payment_intent`, `amount` |
+
+```java
+PaymentIntentCreateParams.builder()
+        .setAmount(amount.amountMinor())
+        .setCurrency("inr")
+        .putMetadata("order_id", orderId.toString())
+        .setAutomaticPaymentMethods(AutomaticPaymentMethods.builder()
+                .setEnabled(true)
+                .setAllowRedirects(AllowRedirects.NEVER)       // no method that leaves our page
+                .build())
+        .build();
+```
+
+- **Why `allow_redirects=never`.** Without it, Stripe can allow payment methods that send the shopper to another site, such as a bank page. Stripe then requires a `return_url`. We send none, because I1 has no redirect flow. The spike saw the result: the confirm gets `400 invalid_request_error` ([observed behaviour](spikes/stripe/observed-behaviour.md)). Every real payment would fail.
+- **Why not `payment_method_types=card`.** The spike saw the next API version refuse that parameter.
+- **Why tests did not show it.** stripe-mock did not copy this `400`. Now it must (DEC-007), and S4 also sends one real payment to Stripe test mode.
+
+**What we read.**
+
 | Call | Stripe answer | Our result |
 | --- | --- | --- |
 | Create | `200` | `Created(pi_…)` |
-| | `4xx` except `401`, `409`, `429` and `idempotency_error` | `Refused(code)`. With no `code`, the error `type` |
+| | `400` or `402`, but not `idempotency_error` | `Refused(code)`. With no `code`, the error `type` |
 | Confirm | `200 succeeded` | `Succeeded` |
 | | `402` (`CardException`) | `Declined(decline_code)` |
 | | `200 requires_action` (not reachable with I1 tokens) | `Rejected("requires_action")`: the request cancels it (C4) |
-| | Other `4xx` except `401`, `409`, `429` and `idempotency_error` | `Rejected(code)` |
+| | `400`, but not `idempotency_error` | `Rejected(code)` |
 | Retrieve | `succeeded` | `Succeeded` |
 | | `requires_payment_method` with `last_payment_error` | `Declined(decline_code)` |
 | | `requires_payment_method` with no error, or `requires_action` | `NotCharged` |
@@ -305,14 +343,28 @@ switch (gateway.confirm(command, token)) {
 | | `processing` | `NoAnswer` |
 | Cancel | `200`, or `400 payment_intent_unexpected_state` with intent `canceled` | `Canceled` |
 | | `400 payment_intent_unexpected_state` with intent `succeeded` | `AlreadySucceeded` |
-| Refund | `succeeded`, `pending`, `failed` | `Succeeded`, `Pending`, `Failed` |
-| | `4xx` except `401`, `409`, `429` and `idempotency_error` | `Refused(code)` |
-| **Any call** | Timeout, connection error, `5xx`, `409`, `429`, `idempotency_error` | `NoAnswer` |
-| **Any call** | `401` | Throws `PaymentProviderMisconfigured`: a wrong key is a defect, not a payment result |
+| Refund create | `200`, with any status | `Created(re_…)` |
+| | `400` or `402`, but not `idempotency_error` | `Refused(code)` |
+| Refund retrieve | `succeeded`, `pending`, `failed` | `Succeeded`, `Pending`, `Failed` |
+| **Any call** | Timeout, connection error, `5xx`, `409`, `424`, `429` | `NoAnswer` |
+| **Any call** | `401` or `403` | Throws `PaymentProviderMisconfigured`: our API key is wrong. That is a defect, not a payment result |
+| **Any call** | Anything that this table does not name, for example `404` or a new status | `NoAnswer` plus an `ERROR` log |
 
 - `409 idempotency_key_in_use` is `NoAnswer`: our first try can still be running at Stripe.
 - `idempotency_error` is `NoAnswer` plus an `ERROR` log: we sent a different body with the same key, so the true state is not known.
-- After a `401`, the attempt is already committed (M2). The request answers `500`. `recover` finds the attempt after the grace period. So the order is not lost, and the `ERROR` log shows the wrong key.
+- After a `401` or `403` in Pay, the attempt is already committed (M2). The request answers `500`. `recover` finds the attempt after the grace period. So the order is not lost, and the `ERROR` log shows the wrong key.
+- After a `401` or `403` in `recover`, no state changes. The order is due again when its lease ends.
+
+**Only a true refusal is final (RV3).** The table names the refusals. Everything else stays open and is tried again. The earlier rule was the opposite: every `4xx` was a refusal, with a short list of exceptions.
+
+Worked example: Stripe has two kinds of API key. A secret key (`sk_…`) can do everything. A restricted key (`rk_…`) can do only what we select in the Dashboard, and [Stripe recommends it](https://docs.stripe.com/keys/restricted-api-keys). An operator creates a restricted key and forgets the refund permission. Ten refunds are due, and each refund call gets `403`.
+
+| | Earlier rule | Now |
+| --- | --- | --- |
+| Meaning of `403` | "Stripe refuses this refund" | "Our key is wrong" |
+| The ten refunds | `FAILED`, which is final (M12) | Stay `PENDING`; `ERROR` log |
+| After the key is corrected | A person repairs ten refunds | The job completes all ten |
+
 - The adapter sends `metadata[order_id]` on every create. The same attempt always produces the same body, so a replay never causes `idempotency_error`.
 - `client_secret` stops here: no result type has a field for it (B5).
 
@@ -358,14 +410,16 @@ There is one transaction manager, `JpaTransactionManager`. `JdbcClient` uses its
 
 ### 5.2 Every transaction
 
-The lock order is always: order, stock by SKU, reservations, attempt, refund (S7). The clock is read after the order lock (O8).
+**Lock order (S7).** The order row comes first. Stock rows come after it, in SKU order. The clock is read after the order lock (O8).
+
+Only stock rows are shared between orders, so only they need an order among themselves. The attempt, reservations and refunds belong to one order. Only the holder of that order's lock changes them, so their sequence is free. The success rule uses this: it changes the attempt before the stock ([6.3](#63-applying-a-result-paymentsettlement)).
 
 | Transaction | Owner | Steps in order | Commits |
 | --- | --- | --- | --- |
 | Find a stored answer | `Checkout` | Read `checkout_request` | — |
 | **T1** checkout | `Checkout` | Claim the key → compare the total → savepoint → order, lines → `StockReservations.reserve` → outcome | Order + reservations, or only the outcome |
 | **T2** start payment | `Pay` | Lock the order → clock → checks (A23) → `PaymentAttempts.start` → `next_check_at` = now + grace | Attempt `CREATED` |
-| **T3** save the ID | `Pay` | Lock the order → `savePaymentIntent` → read `cancel_requested_at` | PaymentIntent ID |
+| **T3** save the ID | `Pay` | Lock the order → `savePaymentIntent` → read the attempt and `cancel_requested_at` | PaymentIntent ID |
 | **T4** apply a result | `Pay` | Lock the order → one `PaymentSettlement` method | One result |
 | Decline, part 1 | `Pay` | Lock the order → attempt `DECLINED`, PaymentIntent open → next check | The decline, before the cancel call |
 | Cancel | `CancelOrder` | Lock the order → decide → release, or save the request | `CANCELLED`, or `cancel_requested_at` |
@@ -432,7 +486,7 @@ flowchart TD
 
 - **Why step 1 is first.** A shopper's `201` is lost, and the product is then removed from the catalog. The retry must still return the order, not "unknown SKU" (O1).
 - **Why step 2 is outside.** `ProductPricing` becomes an HTTP call later. A slow catalog must not hold a database connection and stock locks (L5).
-- `replay` first compares the hash. A different hash gives `422`. `PRICE_CHANGED` asks `ProductPricing` again for the current prices (Q4b), also outside a transaction.
+- `replay` first compares the hash. A different hash gives `422`. `PRICE_CHANGED` asks `ProductPricing` again for the current prices (Q4b), also outside a transaction. If a product was removed in the meantime, no total exists. The reply is then `400 invalid-request` with `UNKNOWN` for that SKU, as for a new checkout.
 - The claim runs with `SET LOCAL lock_timeout` = the key wait, then `SET LOCAL lock_timeout = DEFAULT`. SQLState `55P03` **during the claim** becomes `409 idempotency-key-in-progress`. Anywhere else it is `503` ([section 9.4](#94-database-errors)).
 - `OrderNumberGenerator` makes the number. Zero rows from the insert gives one new try. A second miss throws, and T1 rolls back ([`schema.md`, 7.2](schema.md#72-the-order-number-retry-q5)).
 
@@ -450,11 +504,10 @@ public PayReply pay(PayCommand command) {
         case CreateResult.Refused refused -> apply(o -> settlement.createRefused(o, refused.code()));
         case CreateResult.NoAnswer none   -> apply(settlement::unknown);
         case CreateResult.Created created -> {
-            boolean cancelRequested = tx.execute(s -> saveId(attempt, created.id()));   // T3, C14
-            if (cancelRequested) {
-                closeUncharged(attempt, created.id());
-            } else {
-                confirm(attempt, created.id(), command.token());
+            switch (tx.execute(s -> saveId(attempt, created.id()))) {                   // T3
+                case CONFIRM        -> confirm(attempt, created.id(), command.token());
+                case CANCEL_REQUEST -> closeUncharged(attempt, created.id());           // C14
+                case TAKEN_OVER     -> { }                                              // recover was first
             }
         }
     }
@@ -472,6 +525,7 @@ public PayReply pay(PayCommand command) {
 - **One reply rule.** `replyFrom` reads the committed attempt and order, and maps them with the table in [`api.md`, 3.3](api.md#33-post-apiv1ordersorderidpayment-attempts). The first reply, a replay, and a request that `recover` overtook all use it (C9, O11).
 - **The token** is a method argument only. `PaymentToken.toString()` returns a fixed text, so a log line cannot leak it.
 - **A database failure in T3** throws before the confirm, so no money can move without a saved ID (O12).
+- **`TAKEN_OVER`.** T3 saved no ID, or the attempt is no longer `CREATED`. Example: the server pauses for 3 minutes after the create. The grace period is over, and `recover` has already replayed the create and saved the ID. The request then sends no confirm and answers from the current order.
 - `apply(…)` opens T4, locks the order and calls one settlement method.
 
 **Unknown, and a doorbell that rang during the call.** A webhook or a cancel can set `next_check_at = now` while Pay waits. A plain "now + 30 s" would delete that signal. So `settlement.unknown` writes the **earlier** of the two times:
@@ -492,7 +546,7 @@ This class holds every rule that turns a provider answer into order, stock, atte
 | `declined(code)` | `CREATED` or `UNKNOWN` → `DECLINED`, PaymentIntent open | No change to stock. Next check by age |
 | `closed(declineCode?)` | `DECLINED`: set `intent_closed_at`. `CREATED` or `UNKNOWN`: `NOT_CHARGED`, or `DECLINED` and closed if the provider's `canceled` answer carries a decline (C4) | `CANCELLED`, release |
 | `createRefused(code)` | `CREATED` or `UNKNOWN` → `NOT_CHARGED` with the code | `CANCELLED`, release, `ERROR` log |
-| `unknown` | `CREATED` → `UNKNOWN` | `PAYMENT_UNKNOWN`. Next check as above |
+| `unknown` | `CREATED` → `UNKNOWN` | `PAYMENT_UNKNOWN`. Who writes the next check: the table below |
 | `expired` | No attempt exists | `CANCELLED (RESERVATION_EXPIRED)`, release |
 
 **The success rule** ([`domain-and-states.md`](domain-and-states.md#success-rule)). The guarded attempt change comes first, because the M10 trigger refuses a refund for an attempt that is not `SUCCEEDED`.
@@ -529,6 +583,11 @@ public void succeeded(LockedOrder order, AttemptView attempt) {
 | `CONFIRMED` | `null` | `null` |
 | `CANCELLED`, no refund | `null` | Nothing yet: it keeps its lease, and the last step writes `null` |
 | `CANCELLED` with a refund `PENDING` | `now`: the job creates the refund within about 30 s | Nothing yet: it keeps its lease, and the next step creates the refund |
+| `PAYMENT_UNKNOWN` | The earlier of the saved time and now + 30 s ([6.2](#62-pay)) | The wait by age, **at every unanswered check**, over its own lease value ([7.6](#76-writing-next_check_at)) |
+
+**The second unanswered check.** The order is already `PAYMENT_UNKNOWN`, so the guarded state change finds 0 rows. That is normal. `recover` still writes the next check, with its own statement. Without that write, the order would come back at the end of each 2-minute lease and never reach the hourly wait.
+
+**A refund that becomes `FAILED`** writes one `WARN` log with the refund ID and order ID, after the commit. The guarded change works once, so each failed refund gives one log ([section 14](#14-observability)).
 
 ### 6.4 Cancel
 
@@ -565,7 +624,7 @@ public void ring(byte[] rawBody, String signature) {
 | `OrderReads` | `REPEATABLE READ`, read only. Refunds and `paymentInProgress` come through the public API of `payment` |
 | `Notifications` reads | JPA |
 | `/dev/**` | In the module that owns the data, under the `dev-ui` profile. `POST /dev/recovery-runs` calls `recoveryJob.runOnce()` |
-| `POST /dev/orders/{id}/faults`, the journal | `payment.dev` calls stripe-mock's `/_control` with the order ID as the label (L13) |
+| `POST /dev/orders/{id}/faults`, the journal in `GET /dev/orders/{id}` | `ordering.dev` checks that the order exists, else `404`. It then calls `ProviderTestControl` of `payment`, which calls stripe-mock's `/_control` with the order ID as the label (L13). `payment` cannot do the check: before Pay, it has no row for the order |
 
 ## 7. Recovery
 
@@ -627,10 +686,10 @@ private Outcome recoverSafely(ClaimedOrder order) {
 
 | Point | Design |
 | --- | --- |
-| Claim | One order for each claim, with its own 2-minute lease (L7). The statement in [`schema.md`, 7.5](schema.md#75-lease-claim) has `LIMIT 1` |
+| Claim | One order for each claim, with its own 2-minute lease (L7). The statement in [`schema.md`, 7.5](schema.md#75-lease-claim) takes one row (`id = (SELECT … LIMIT 1 …)`) |
 | Order of work | Oldest `next_check_at` first |
 | End of a run | Nothing is due, or 5 minutes passed. The current order is finished; no new one starts |
-| One bad order | Caught, logged, counted. The run goes on. The order keeps its lease, so the same run does not take it again |
+| One bad order | Caught, logged, counted. The run goes on. The order is due again when its 2-minute lease ends. So a 5-minute run can take it up to three times, at about 0:00, 2:00 and 4:00. That is safe, because every change is guarded |
 | The claim fails (database down) | The exception ends the run. `heartbeat.runFinished()` is not called, so the stalled check sees it. The scheduler's caller logs and counts it |
 | Time | `ticker` is the real clock and only limits the run. Decisions use the injected `Clock` |
 | Two instances | `SKIP LOCKED` gives them different orders (EC39) |
@@ -639,8 +698,37 @@ private Outcome recoverSafely(ClaimedOrder order) {
 **The stalled check** runs each minute on its own thread. If `now − lastFinishedAt` is more than 10 minutes, it writes a `WARN` log, and the gauge shows the age. Before the first run, the start time of the application counts.
 
 ```text
-Longest healthy gap = 30 s wait + 5 min run + one last order (33 s) ≈ 6 min   <   10 min
+Longest healthy gap = 30 s wait + 5 min run + one last order (40 s) ≈ 6 min   <   10 min
 ```
+
+**What a slow provider costs (RV5).** One line handles both provider calls and the release of expired stock. So a provider that does not answer delays expired carts too.
+
+*How much time the job has.* A full cycle is a 300 s run and a 30 s wait:
+
+```text
+Cycles in one hour:  3,600 s ÷ 330 s ≈ 10.9
+Working time:        10.9 × 300 s    ≈ 3,270 s
+```
+
+*How much time one stuck payment needs.* With the waits of [7.5](#75-when-is-the-next-check), it is checked 8 times in its first hour: at 1:17, 2:17, 4:17, 6:17, 11:17, 16:17, 31:17 and 46:17. Each check is one retrieve.
+
+| The provider | One check | One stuck payment, first hour | The job is full at |
+| --- | --- | --- | --- |
+| Healthy (0.3 s, an assumption) | 0.3 s | Usually settled in one check | No concern |
+| Connects, but never answers | 5 s | 8 × 5 = 40 s | 3,270 ÷ 40 ≈ 81 stuck payments an hour |
+| The connection is also slow | 2 + 5 = 7 s | 8 × 7 = 56 s | 3,270 ÷ 56 ≈ 58 stuck payments an hour |
+
+These numbers are for the first hour, one server, and no other work. Older payments are still checked each hour, so the limit falls in a long outage. In the sixth hour at 7 s: 8 checks for a new payment + 5 for the older ones = 13. Then 3,270 ÷ (13 × 7) ≈ 36 new stuck payments an hour.
+
+*Worked example.* The provider hangs, and 60 shoppers an hour click Pay. The checks need 60 × 56 = 3,360 s, but the job has 3,270 s. The queue grows. A cart that nobody paid for expires at 12:10, but it waits behind the checks. Its stock stays reserved, and other shoppers see "sold out". No run hangs, so the stalled alert stays silent.
+
+*What we do.* The alert "Orders overdue" measures the real delay ([section 14](#14-observability)). It does not depend on these estimates.
+
+| Option | Effect | Verdict |
+| --- | --- | --- |
+| One line, with an alert | Simple. A person learns of the delay | **I1** |
+| A second line for expiry only | Expired stock never waits for the provider. One more claim statement and one more thread | The first step if the alert fires in practice |
+| Several workers | More checks in parallel, and more calls to a provider that already has a problem | Later, with evidence |
 
 ### 7.3 The decision
 
@@ -675,7 +763,7 @@ The first matching row wins:
 | 13 | The provider said `NotCharged` | `CancelPayment` |
 | **Final order, no live attempt** | | |
 | 14 | A refund is `PENDING`, and it had no answer or is still pending in this run | `WaitUntil(next refund check by age)` |
-| 15 | A refund is `PENDING` with no provider ID | `CreateRefund` (same key every time) |
+| 15 | A refund is `PENDING` with no provider ID | `CreateRefund` (same key every time). It saves only the ID, so row 16 is next (RV1) |
 | 16 | A refund is `PENDING` with a provider ID | `RetrieveRefund` |
 | 17 | A refund is `SUCCEEDED` and not checked in this run | `RetrieveRefund` (F22). No answer: `WaitUntil(next refund check by age)` |
 | 18 | Nothing is left | `Settled`: `next_check_at = null` |
@@ -684,6 +772,8 @@ Notes on the rows:
 
 - **Rows 4 to 6 are the new rule for a young payment (L11).** A young attempt is due early only because a webhook or a cancel woke it. We act only on `succeeded`. Any other answer can be a confirm that is still on its way.
 - **Row 17.** A final order with no `PENDING` refund is due only after a refund webhook. So one retrieve for each refund is correct and bounded.
+- **Row 7** writes two things: the guarded state change, and the next check by age. The second write happens at every unanswered check ([6.3](#63-applying-a-result-paymentsettlement)).
+- **Row 15.** The refund stays `PENDING` until a retrieve gives its real state. A saved create reply can be old.
 - **Row 10.** `Created` saves the ID, and the next step retrieves. `Refused` applies `settlement.createRefused` (Q15, F34).
 - `recover` can never cancel a young `CREATED` attempt: rows 4 to 6 come before rows 7 to 13.
 
@@ -714,7 +804,7 @@ public Outcome recover(ClaimedOrder claim) {
 
 - **Read again after the lock.** `apply` opens a transaction, locks the order, reads the attempt again and calls the settlement. If another worker was first, the guard changes nothing, and the next decision sees the new state (O9).
 - **`recover` never confirms.** `OrderRecovery` calls `create`, `retrieve`, `cancel`, `createRefund` and `retrieveRefund`. There is no `Confirm` step in `NextStep` (M15).
-- **Eight steps.** The longest normal chain has six: replay create → retrieve → cancel (refused: paid) → apply success → create refund → settled. It makes four provider calls.
+- **Eight steps.** The longest normal chain has seven: replay create → retrieve → cancel (refused: paid) → apply success → create refund → retrieve refund → settled. It makes five provider calls.
 
 ### 7.5 When is the next check
 
@@ -755,7 +845,7 @@ The lease value is the one that `RETURNING` gave back, never a value that Java c
 
 ### 8.1 Provider calls
 
-Set for each request through `RequestOptions`. Connect timeout: 2 s for every call.
+The timeouts are set for each request through `RequestOptions`. The tries are counted by our adapter ([below](#who-repeats-a-call-and-why-also-after-a-429)). Connect timeout: 2 s for every call.
 
 | Call | Reply timeout | Tries in Pay | Tries in `recover` |
 | --- | --- | --- | --- |
@@ -766,8 +856,8 @@ Set for each request through `RequestOptions`. Connect timeout: 2 s for every ca
 | Refund create, refund retrieve | 10 s, 5 s | — | 1 |
 
 ```text
-Pay, worst:      create 2×(2+5) + confirm 2×(2+10) + cancel (2+5) + SDK waits (about 2) ≈ 47 s
-recover, worst:  create (2+5) + retrieve (2+5) + cancel (2+5) + refund (2+10)           = 33 s
+Pay, worst:      create 2×(2+5) + confirm 2×(2+10) + cancel (2+5) + two waits (at most 2×1)    = 47 s
+recover, worst:  create (2+5) + retrieve (2+5) + cancel (2+5) + refund (2+10) + its retrieve (2+5) = 40 s
 ```
 
 | Value | Setting | Rule |
@@ -776,9 +866,38 @@ recover, worst:  create (2+5) + retrieve (2+5) + cancel (2+5) + refund (2+10)   
 | Lease | 2 min | At least twice the `recover` worst case |
 
 - **Two tries in Pay,** because only Pay can confirm (M15). One short network fault must not cancel a sale. Both tries use the same key.
-- **One try in `recover`,** because the job is the retry owner (coding standard, section 11).
+- **One try in `recover`,** because the job is the retry owner there (coding standard, section 11).
 - The second try after a timeout often gets `409`: the first one still runs at the provider. That is `NoAnswer`, and `recover` or the webhook settles it.
 - A reply timeout in Java limits the silence between bytes, not the whole call. These numbers are design values. S3 measures them.
+
+#### Who repeats a call, and why also after a `429`
+
+**The rule.** In Pay, `StripeAdapter` sends a create or a confirm at most **two** times, with the same idempotency key. Between the two it waits a random time from 0.5 to 1 s. It sends the second one after a timeout, a connection error, `409`, `5xx` or `429`. Nothing else repeats a call (RV8).
+
+**What a `429` is.** Stripe says "too many requests now". It did not process our call. It also does not save a `429` for the key, so the same key can succeed a moment later (F08).
+
+**Why one more try is worth it.** Only Pay can confirm a payment (M15). `recover` can only look, and it cancels a payment that was never charged. So without a second try, one short limit loses a good sale:
+
+| Time | One try | Two tries |
+| --- | --- | --- |
+| 0.0 s | The confirm gets `429` | The confirm gets `429` |
+| 0.8 s | — | The same confirm, the same key: `succeeded` |
+| 1 s | Reply `202`, order `PAYMENT_UNKNOWN` | Reply `201`, order `CONFIRMED` |
+| About 1 min | `recover` finds "not charged" and cancels. The shopper has a good card and no order | — |
+
+This is most likely when it costs most: many shoppers buy at the same moment, and Stripe limits us.
+
+| Question | Answer |
+| --- | --- |
+| Can it charge twice? | No. Both tries have one key, and Stripe acts once for one key (M1) |
+| Why not three or more tries? | Each try adds load to a provider that says "too much". The shopper also waits, and the grace period would have to grow |
+| Why a random wait? | Shoppers who were refused together would otherwise come back together and be refused again |
+| Why not for the cancel, or in `recover`? | The job comes back to them anyway. Nothing is lost |
+| Does the time budget change? | No. A try after a `429` is one of the two tries that the 47 s already count |
+
+**Why our adapter, and not the SDK.** `stripe-java` 31.2.0 repeats connection errors, `409` and `5xx`. It repeats a `429` only when Stripe's reply contains `Stripe-Should-Retry: true` (read in its `HttpClient.shouldRetry`). If we keep its retries and add our own, they multiply: 2 × 2 = 4 confirms of 12 s each, which is 48 s for the confirm alone. The coding standard forbids that (section 11: one retry owner, a bounded total, a random wait). So `maxNetworkRetries` is `0` for every call, and one small loop in the adapter counts the tries.
+
+**A trap below the SDK.** The SDK uses `HttpURLConnection`. The JDK silently sends a POST a second time when the server closes the connection with no reply. A test on JDK 25 showed two requests for one call. The key keeps the money safe, but our count would be wrong. The start command sets `-Dsun.net.http.retryPost=false`. The same test then showed one request.
 
 ### 8.2 Database
 
@@ -799,9 +918,11 @@ The limits grow from the inside to the outside, so the most exact error comes fi
 The service refuses to start, and names the setting, when one of these is false:
 
 - key wait ≤ lock wait < statement limit < network limit;
-- grace ≥ 2 × the Pay worst case;
+- grace ≥ 2 × the Pay worst case (tries and waits included);
 - lease ≥ 2 × the `recover` worst case;
-- stalled alert > run limit + lease + delay between runs.
+- stalled alert > run limit + lease + delay between runs;
+- the Stripe URL uses `https`, except in the profiles `local` and `test`;
+- `sun.net.http.retryPost` is `false` ([8.1](#who-repeats-a-call-and-why-also-after-a-429)).
 
 ## 9. Persistence
 
@@ -864,6 +985,18 @@ A `503` after a lost connection does not mean that nothing was saved. The commit
 
 `V001` to `V006` as in [`schema.md`, section 9](schema.md#9-migrations). Each slice adds the migration of its module. The seed data is in a separate Flyway folder, `db/dev-seed`, that only the `local` profile adds to `spring.flyway.locations`.
 
+**Migrations have their own connection settings (RV9).** By default, Flyway uses the pool of the application, with its 5 s statement limit and 10 s network limit. Those limits are right for a request and wrong for a migration.
+
+Worked example, E1: `CREATE UNIQUE INDEX CONCURRENTLY` on a large attempt table needs 40 s. PostgreSQL stops it after 5 s (`57014`) and leaves an `INVALID` index. The migration fails, and the service does not start. A test on PostgreSQL 18.4 showed the error and the invalid index.
+
+| Limit | Requests | Migrations | Why |
+| --- | --- | --- | --- |
+| Statement | 5 s | None | An index build can be long |
+| Network | 10 s | None | The same |
+| Lock | 3 s | 3 s | A migration that waits for a table lock also stops the requests behind it. It is better to fail and try again |
+
+With its own `spring.flyway.url`, Spring Boot gives Flyway a separate connection (read in `FlywayAutoConfiguration`, 4.1.0). An index built with `CONCURRENTLY` must wait for older transactions, and the lock limit also stops that wait (tested: `55P03`). So such a script starts with `SET lock_timeout = 0`. It blocks no writes while it waits.
+
 ## 10. Errors and replies
 
 - **One list.** `OrderingProblem` holds every problem type of [`api.md`, section 5](api.md#5-problem-type-catalogue), with its status and title.
@@ -884,7 +1017,7 @@ The body size limit (16 KiB for shoppers, 256 KiB for the webhook) is a servlet 
 | Pool | Threads | Queue | Work | When full |
 | --- | --- | --- | --- | --- |
 | HTTP requests | Virtual threads | — | Requests. The connection pool limits the database work | Wait 2 s for a connection, then `503` |
-| `order-jobs` | 4 | — | Recovery job, stalled check, two cleanups | Cannot: four jobs, four threads |
+| `order-jobs` | 4 | — | Recovery job, stalled check (it also checks the other alerts), two cleanups | Cannot: four jobs, four threads |
 | `payment-resolver` | 2 | 100 | `recover` at once after a webhook | Reject, count, log. The job does it (W5) |
 
 ```mermaid
@@ -918,13 +1051,14 @@ commerce.order-processing:
   payment:
     grace-period: 2m                   # 8.1
     stripe:
-      base-url: http://127.0.0.1:8084
+      base-url: ${STRIPE_BASE_URL}     # no default: a missing value stops the start
       api-key: ${STRIPE_API_KEY}       # never in the repository
       webhook-secret: ${STRIPE_WEBHOOK_SECRET}
       webhook-tolerance: 5m            # EC64
       connect-timeout: 2s
       reply-timeout: { create: 5s, confirm: 10s, cancel: 5s, retrieve: 5s, refund: 10s }
-      pay-tries: { create: 2, confirm: 2 }
+      pay-tries: { create: 2, confirm: 2 }   # counted by the adapter; SDK retries are 0
+      pay-retry-wait: { min: 500ms, max: 1s }
     event-retention: 30d               # Q8
   recovery:
     delay: 30s
@@ -932,6 +1066,7 @@ commerce.order-processing:
     max-run-time: 5m
     stalled-after: 10m
     unresolved-alert-after: 6h         # C3; payments and refunds
+    overdue-alert-after: 5m            # RV5
   resolver: { threads: 2, queue-capacity: 100 }
   jobs: { threads: 4, cleanup-interval: 1h, cleanup-batch-size: 500 }
 
@@ -944,6 +1079,10 @@ spring:
     data-source-properties:
       options: "-c lock_timeout=3s -c statement_timeout=5s"
       socketTimeout: 10                # seconds
+  flyway:                              # its own connection: 9.5
+    url: ${spring.datasource.url}?options=-c%20lock_timeout=3s
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
 
 server.port: 8083
 management.endpoint.health.group.readiness.include: readinessState,db
@@ -951,9 +1090,11 @@ management.endpoint.health.group.readiness.include: readinessState,db
 
 Constants in code, not configuration: the 8 steps of `recover` and the wait table of [7.5](#75-when-is-the-next-check). They are part of the logic, and a test fixes them.
 
+**Why the Stripe URL has no default (RV10).** Suppose that the main file named the local stripe-mock address, and a production start forgot to replace it. The service would start normally, but no call would reach Stripe. Every payment would become `PAYMENT_UNKNOWN`. Now the start fails at once and names the missing key.
+
 | Profile | Effect | In production |
 | --- | --- | --- |
-| `local` | stripe-mock URL, seed data | No |
+| `local` | `base-url: http://127.0.0.1:8084` (stripe-mock), seed data | No |
 | `dev-ui` | `/dev/**` and the prototype page; binds `127.0.0.1` | Startup refuses (B3, EC77) |
 | `fault-injection` | `FaultPointAspect` | Startup refuses (B3, EC77) |
 | `test` | Timer jobs off, short provider timeouts | No |
@@ -1029,13 +1170,14 @@ sequenceDiagram
 | Grace, lease, TTL | As in production | The test moves the clock past them |
 | Connect and reply timeouts | 500 ms | A lost reply costs half a second |
 | Tries in Pay | **1** | The journal then shows exactly one create and one confirm, as the scenarios expect |
+| Wait between two tries | 0 | No test waits for it |
 | Timer jobs | Off | `recoveryJob.runOnce()` is an explicit step |
 
 Two scenarios test the second try on purpose, with `pay-tries: 2`:
 
 | Scenario | Expected |
 | --- | --- |
-| F08 (a): `429` one time | 2 confirm calls with one key, 1 charge, `CONFIRMED` |
+| F08 (a): `429` one time | 2 confirm calls with one key, 1 charge, `CONFIRMED`. The second call comes from our adapter |
 | F06 (b), new: the first confirm reply is lost, with two tries | 2 confirm calls with one key: the second gets `409` or the saved reply. 1 charge, never 2 |
 
 ### 13.4 The contract test
@@ -1073,8 +1215,11 @@ Names for the signals that the HLD requires ([`hld.md`, section 9](hld.md#9-obse
 | Stage timers | `order.reserve`, `payment.provider.call`, `order.confirm`, `order.recover` | `result`; for provider calls also `operation` |
 | Checkout and Pay outcomes | `order.checkout.outcome`, `payment.attempt.outcome` | `result` |
 | Oldest order that is not final | `order.open.oldest.age` | — |
+| Most overdue order: now − the oldest due `next_check_at` | `order.overdue.age` | — |
 | Oldest live attempt | `payment.attempt.live.oldest.age` | — |
+| Live attempts over 6 hours | `payment.attempt.unresolved` | — |
 | Oldest pending refund | `payment.refund.pending.oldest.age` | — |
+| Pending refunds over 6 hours | `payment.refund.unresolved` | — |
 | Failed refunds not handled | `payment.refund.failed.open` | — |
 | Time since the last finished job run | `recovery.job.last.finished.age` | — |
 | Job run failures, order failures | `recovery.job.failures`, `recovery.order.failures` | — |
@@ -1083,8 +1228,38 @@ Names for the signals that the HLD requires ([`hld.md`, section 9](hld.md#9-obse
 | `503` replies | `order.service.unavailable` | — |
 
 - An order ID, customer ID or key is never a label. `orderId`, `paymentAttemptId` and `checkoutKey` are log fields (MDC). `recover` and the resolver set them too.
-- Each alert has a `WARN` log that fires once when its limit is passed, and once again after a restart.
 - A gauge reads the database at most once every 30 s, so a fast scraper cannot load it.
+
+### Alerts: one for each case (RV4)
+
+In I1, an alert is a `WARN` log and a gauge. Two kinds need different rules.
+
+| Kind | Alerts | When the log is written |
+| --- | --- | --- |
+| **One case** | Refund failed; payment unresolved; refund unresolved | Once for **each** refund or payment, with its ID |
+| **The whole service** | Orders overdue; recovery job stalled; database unavailable | Once when the limit is passed. Again only after the value was normal in between |
+
+**Why the first kind must not watch one number.** Two examples of a rule that fires "when the limit is passed":
+
+| | What happens | Old rule | Now |
+| --- | --- | --- | --- |
+| Failed refunds | Monday: refund A fails, the count goes from 0 to 1 | Log | Log for A |
+| | Tuesday: refund B fails, the count goes from 1 to 2 | **Silent**: the limit was already passed | Log for B |
+| Oldest payment | Payment C can never be settled (F31). The oldest age stays over 6 hours | Log | Log for C |
+| | A week later, payment D also passes 6 hours | **Silent**: C is still the oldest | Log for D |
+
+- **Refund failed:** the code that changes the refund writes the log ([6.3](#63-applying-a-result-paymentsettlement)).
+- **Unresolved:** each minute, the check looks for rows that passed 6 hours **since the last check**. After a restart, it reports every row over the limit one time.
+- **Who checks.** The stalled check runs each minute on its own thread. It first tests the stalled alert, which needs no database. Then it tests the others.
+- **Orders overdue** fires when the most overdue order is more than 5 minutes late. With a healthy provider, an order waits about 30 s. Five minutes is half of the 10-minute hold, so a person learns of the delay before it doubles the hold.
+- **An order that always fails** does not look overdue, because each claim moves its time. The counter `recovery.order.failures` and its `ERROR` log show it.
+
+**Closing a failed refund.** What the person does for the shopper is still map fog. After it is done, this statement removes the refund from the gauge:
+
+```sql
+UPDATE payment.refund SET failure_handled_at = now(), updated_at = now()
+ WHERE id = :refundId AND status = 'FAILED' AND failure_handled_at IS NULL;
+```
 
 ## 15. Local stack and scripts
 
@@ -1121,16 +1296,16 @@ Each slice is done when its tests and all earlier tests pass. "Contract" means t
 
 | Slice | Builds | Unit tests (no Spring) | Database and fault tests |
 | --- | --- | --- | --- |
-| **S1** skeleton | Packages, `shared`, `platform`, schemas, seeds, `./dev-order-service`, CI step | Shared types; `DatabaseTime` | Architecture rules 1–7; SQL schema-name test; schema boundary test; orphan check; limits in force after the reset; `Savepoint` with `JpaTransactionManager`; JPA and `JdbcClient` commit and roll back together; startup checks; contract tool trial; profiles refused in production (EC77) |
-| **S2** checkout | `Checkout`, `inventory`, order read, dev lists, error handler | `RequestHash`; `OrderNumberGenerator`; price comparison; violations | F01, F02, F03; savepoint example; price changed; order number collision; replay after the product was removed (L5); key wait → `409`; other lock wait → `503`; outage tests EC78, EC82, EC88; contract |
-| **S3** stripe-mock | `tools/stripe-mock`, its image | Its state machine and idempotency rules | Its own `/v1` and `/_control` tests with `stripe-java`; label from `order_id` and from `scenario`; `stripe-java` limits and tries measured; `429` retry |
-| **S4** pay | `Pay`, `PaymentSettlement`, `payment`, `StripeAdapter`, `TransactionFreeGateway` | Every row of [4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word); the success rule; cancel reasons; reply mapping | F00, F10, F19, F33; a provider call inside a transaction fails; no token or `client_secret` in the logs; outage tests EC79–EC81, EC87; contract |
-| **S5** recovery | `RecoveryJob`, `OrderRecovery`, `RecoveryDecision`, stalled check, checkout cleanup, fault points, `order-jobs` | **Every row of [7.3](#73-the-decision)**; `CheckSchedule` at each limit; the 8-step limit | F04–F09, F06 (b), F11, F12, F18, F24, F25, F27, F31 (a), F34 (a); one bad order does not stop a run; a run stops at its time limit; a hanging job raises the alert; lease with nanoseconds; outage test EC84–EC86; cleanup batches |
+| **S1** skeleton | Packages, `shared`, `platform`, schemas, seeds, `./dev-order-service`, CI step | Shared types; `DatabaseTime` | Architecture rules 1–7; SQL schema-name test; schema boundary test; orphan check; limits in force after the reset; `Savepoint` with `JpaTransactionManager`; JPA and `JdbcClient` commit and roll back together; startup checks; a migration that runs longer than 5 s; contract tool trial; profiles refused in production (EC77) |
+| **S2** checkout | `Checkout`, `inventory`, order read, dev lists, error handler | `RequestHash`; `OrderNumberGenerator`; price comparison; violations | F01, F02, F03; savepoint example; price changed; order number collision; replay after the product was removed, for an order (L5) and for `PRICE_CHANGED` (`400`, `UNKNOWN`); key wait → `409`; other lock wait → `503`; outage tests EC78, EC82, EC88; contract |
+| **S3** stripe-mock | `tools/stripe-mock`, its image | Its state machine and idempotency rules | Its own `/v1` and `/_control` tests with `stripe-java`; label from `order_id` and from `scenario`; `stripe-java` time limits measured, with SDK retries off and `retryPost` off; a confirm without `allow_redirects=never` gets `400` |
+| **S4** pay | `Pay`, `PaymentSettlement`, `payment`, `StripeAdapter`, `TransactionFreeGateway` | Every row of [4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word), also an unknown status; the two tries and their wait; the success rule; cancel reasons; reply mapping | F00, F10, F19, F33; a provider call inside a transaction fails; T3 finds that `recover` was first; a `403` changes no state; no token or `client_secret` in the logs; outage tests EC79–EC81, EC87; contract. **By hand, not in the merge gate:** one good and one declined card against Stripe test mode, because stripe-mock cannot prove our parameters |
+| **S5** recovery | `RecoveryJob`, `OrderRecovery`, `RecoveryDecision`, stalled check, checkout cleanup, fault points, `order-jobs` | **Every row of [7.3](#73-the-decision)**; `CheckSchedule` at each limit; the 8-step limit | F04–F09, F06 (b), F11, F12, F18, F24, F25, F27, F31 (a), F34 (a); one bad order does not stop a run; a run stops at its time limit; a hanging job raises the stalled alert; a slow provider raises the overdue alert; a second and third unanswered check write the exact next time (F12); lease with nanoseconds; outage test EC84–EC86; cleanup batches |
 | **S6** webhook | `Doorbell`, verifier, `payment-resolver`, event cleanup | Event type mapping | F13–F16, F28, F29; raw-body fixture ([`api.md`, 3.7](api.md#37-post-webhooksstripe)); a young payment: confirmed on `succeeded`, unchanged on every other answer (L11); EC69–EC72, EC83; contract |
-| **S7** cancel, refunds | `CancelOrder`, `Refunds` | Cancel table; refund rows of 7.3 | F17, F20–F23, F30 (money part), F31 (b), F32, F34 (b); a `refund.failed` event during the last step keeps the order due (7.6); EC42–EC48; contract |
+| **S7** cancel, refunds | `CancelOrder`, `Refunds` | Cancel table; refund rows of 7.3 | F17, F20–F23, F30 (money part), F31 (b), F32, F34 (b) and (c); two failed refunds give two logs; a `refund.failed` event during the last step keeps the order due (7.6); EC42–EC48; contract |
 | **S8** notifications | `notification` | — | F26; notification checks in F00, F25 and F30; a duplicate fails at the write; contract |
 | **S9** observability | Section 14 | — | Each signal changes when it must; no ID in a label; explain one stuck order from logs and metrics |
-| **S10** Postman | Flows, `/dev` faults, arm endpoint | — | The `P` scenarios over HTTP; `verify` runs them |
+| **S10** Postman | Flows, `/dev` faults, arm endpoint | — | A fault rule for an unknown order gets `404`, also before Pay; the `P` scenarios over HTTP; `verify` runs them |
 | **S11** prototype UI | Page, order history | History page limits | The `U` scenarios by hand; `EXPLAIN` of the history query; contract. The "not built yet" list is empty |
 | **S12** fault guide | Scorecard, catalog check strict | — | No `planned` row is left |
 | **S13** contract smoke | Adapter tests against Stripe test mode | — | The same adapter tests pass with stripe-mock and Stripe; a `refund.failed` event reaches our receiver |
@@ -1150,7 +1325,7 @@ The product owner confirmed each choice on 2026-12-12, in a grilling session. Op
 | L3 | Shared types | A small `shared` package: two or more users, JDK only. In I2 it can become a library JAR; the rule in `AGENTS.md` changes then |
 | L4 | Transaction style | `TransactionTemplate` for several steps, `@Transactional` for one, `MANDATORY` for module methods. A provider call in a transaction throws |
 | L5 | Prices at checkout | Look up the key, price, then T1. **Amends** `schema.md` 7.1 |
-| L6 | Time budget | [Section 8.1](#81-provider-calls). Grace 2 minutes, lease 2 minutes |
+| L6 | Time budget | [Section 8.1](#81-provider-calls). Grace 2 minutes, lease 2 minutes. The adapter counts the tries (RV8) |
 | L7 | Job claims | One order at a time. A run stops after 5 minutes. Stalled alert after 10 minutes. **Amends** DEC-005 rules 2 and 15 |
 | L8 | Shape of `recover` | A pure decision and an executor, at most 8 steps. One `PaymentSettlement` for Pay and `recover` |
 | L9 | Provider results | Sealed types. Only `StripeAdapter` knows Stripe's exceptions |
@@ -1176,6 +1351,27 @@ The product owner confirmed each choice on 2026-12-12, in a grilling session. Op
 | N4 | Pay's "unknown" write can delete a signal | The earlier time wins ([6.2](#62-pay)) |
 | N5 | F28 (a) expected the lease to block the webhook path, but the doorbell overwrites the lease | F28 is rewritten. The rules do not change |
 
+### Corrected after the review of PR #22
+
+An independent review on 2026-12-13 attacked this design. It found no double charge, no oversell, and no sale cancelled after payment. The corrections keep every choice L1 to L20. Reasons, examples and tests: [discussion record](discussion-records/2026-12-12-com-106-low-level-design.md#corrections-after-the-review-of-pr-22).
+
+| # | Problem | Correction |
+| --- | --- | --- |
+| RV1 | A repeated refund create can say `succeeded` for a refund that failed | The create gives only the ID; a retrieve gives the state ([4.1](#41-paymentgateway), [7.3](#73-the-decision)) |
+| RV2 | The payment parameters were not written, and the plain form fails at Stripe | Exact parameters; stripe-mock copies the error ([4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word)) |
+| RV3 | A wrong API key made refunds `FAILED` for ever | Only `400` and `402` are refusals ([4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word)) |
+| RV4 | An alert was silent after its first case | One log for each case ([14](#alerts-one-for-each-case-rv4)) |
+| RV5 | A slow provider delays expired stock, and nothing showed it | The limit is calculated; new alert "Orders overdue" ([7.2](#72-the-job)) |
+| RV6 | The claim could take more than one order | `id = (SELECT …)` ([`schema.md`, 7.5](schema.md#75-lease-claim)) |
+| RV7 | The next check after a second unanswered check was not clear | Written at every unanswered check ([6.3](#63-applying-a-result-paymentsettlement)) |
+| RV8 | The SDK does not repeat a `429`, but F08 expected it | Our adapter owns the two tries. **Completes** L6 ([8.1](#who-repeats-a-call-and-why-also-after-a-429)) |
+| RV9 | Migrations had the limits of requests | Their own connection settings ([9.5](#95-migrations)) |
+| RV10 | The main configuration named the local stripe-mock | No default for the Stripe URL ([12](#12-configuration-keys)) |
+| RV11 | The lock order did not match the success rule | S7 says what must be ordered: the order row, then stock by SKU ([5.2](#52-every-transaction)) |
+| RV12 | Pay ignored that `recover` can be first in T3 | `TAKEN_OVER`: no confirm ([6.2](#62-pay)) |
+| RV13 | Smaller gaps | Replay of `PRICE_CHANGED` for a removed product ([6.1](#61-checkout)); the faults endpoint checks the order ([6.6](#66-reads-and-dev-endpoints)); a bad order can return in one run ([7.2](#72-the-job)); three old texts in other documents |
+| RV14 | Three cases were missing in E1 | [Section 19](#19-extensions-e1-and-e2) |
+
 ## 18. Edge case coverage
 
 Every edge case of [`hld.md`, section 11](hld.md#11-edge-cases), with the place in the code that handles it.
@@ -1193,8 +1389,9 @@ Every edge case of [`hld.md`, section 11](hld.md#11-edge-cases), with the place 
 | EC24, EC25 | `RetrieveResult.Canceled`, `NotCharged` | [4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word) |
 | EC26, EC27, EC27a, EC52 | Guards in `PaymentSettlement`; `replyFrom` | [6.2](#62-pay), [6.3](#63-applying-a-result-paymentsettlement) |
 | EC30 | T4 is one transaction | [5.2](#52-every-transaction) |
+| EC32b | `PaymentProviderMisconfigured` | [4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word) |
 | EC32, EC58 | Known gap F31: no answer, again and again | [7.3](#73-the-decision) |
-| EC32a, EC58a | `createRefused`, `RefundResult.Refused` | [4.1](#41-paymentgateway), [6.3](#63-applying-a-result-paymentsettlement) |
+| EC32a, EC58a | `createRefused`, `CreateRefundResult.Refused` | [4.1](#41-paymentgateway), [6.3](#63-applying-a-result-paymentsettlement) |
 | EC34, EC35, EC74 | Order lock, then clock; rows 4 to 6 | [5.2](#52-every-transaction), [7.3](#73-the-decision) |
 | EC36, EC36a, EC37 | T3 and the success rule; row 5 | [6.2](#62-pay), [7.3](#73-the-decision) |
 | EC38–EC41 | Claim, lease, resolver queue | [7.2](#72-the-job), [11](#11-threads) |
@@ -1218,13 +1415,15 @@ flowchart TD
     P["Pay with a new key<br/>T2: order locked, clock, fewer than 5 tries"] --> O{"last try?"}
     O -->|"closed in our row"| N["new attempt, new PaymentIntent"]
     O -->|"declined, still open"| C["cancel the old PaymentIntent"]
-    O -->|"unknown"| R["retrieve the old PaymentIntent"]
+    O -->|"unknown, ID saved"| R["retrieve the old PaymentIntent"]
+    O -->|"unknown, no ID"| RC["replay the old create<br/>with its own key: gives the ID"]
+    RC --> R
     O -->|"still running (young)"| W["202, no new try"]
     R -->|"succeeded"| OK["success rule: CONFIRMED<br/>the new card is not charged"]
     R -->|"declined or not charged"| C
     C -->|"cancelled, or already cancelled"| N
     C -->|"already succeeded"| OK
-    R & C -->|"no answer"| X["202: still checking the first payment<br/>no second payment starts"]
+    RC & R & C -->|"no answer"| X["202: still checking the first payment<br/>no second payment starts"]
 ```
 
 | Point | Rule |
@@ -1235,6 +1434,14 @@ flowchart TD
 | Database | `payment_attempt_one_open_per_order … WHERE live` works as planned, because the old try is closed first ([`schema.md`, section 9](schema.md#9-migrations)). A `SUCCEEDED` try makes the order final, so the status check refuses any later Pay |
 | New key | `commerce.order-processing.payment.max-tries: 5` |
 | Known gap | A criminal can create new orders. Limits for each customer and IP address belong to I6 |
+
+**What E1 must change in the I1 core (RV14).** The review found three places where the I1 rules would stop E1:
+
+| Place | I1 core | E1 |
+| --- | --- | --- |
+| Old try with no saved ID | Only `recover` replays a lost create | The new Pay does it too. A replayed create moves no money (M4). Without it, "retrieve the old PaymentIntent" has no ID to use |
+| Decision rows 1 and 2 ([7.3](#73-the-decision)) | "No attempt" | "No **live** attempt". Example: try 1 is declined and closed at 12:03, and the shopper leaves. No I1 row matches that order, so its hold would never end at 12:10 |
+| Checks in T2 ([6.2](#62-pay)) | Only `AWAITING_PAYMENT` can start a payment. Another key gets `409` | `PAYMENT_UNKNOWN` can too, before `expiresAt`. Otherwise the shopper with an unknown first try can never reach the flow above |
 
 Open for E1: the shopper's text with the number of tries left, and the new scenarios in the fault catalog.
 
@@ -1259,13 +1466,26 @@ Outline only. `ConfirmResult` gets a new case, `ActionRequired(redirect or clien
 | The four fault points with AOP | Each crash leaves the expected rows |
 | The ArchUnit rule for private sub-packages | Allows the public class, refuses the private one |
 
+**Tested on 2026-12-13**, after the review:
+
+| Claim | Result |
+| --- | --- |
+| The claim takes one order | `IN (SELECT … LIMIT 1 …)`: 1 order with the default plan, **20** with a forced plan. `= (SELECT …)`: 1 in both |
+| The speed of both forms | 1,000 claims in 29 ms and 27 ms, with 201,000 orders |
+| `CREATE INDEX CONCURRENTLY` with a statement limit, and with a lock limit | `57014` and `55P03`. Each leaves an `INVALID` index |
+| The overdue gauge | Index-only scan, 2 buffers |
+| "Passed 6 hours since the last check" | Finds only the new row, while the count shows both |
+| `HttpURLConnection` on JDK 25, the server closes with no reply | 2 POST requests for one call; 1 with `retryPost=false` |
+| `stripe-java` 31.2.0, source read | No retry for `429` without the header `Stripe-Should-Retry: true` |
+
 **Not tested yet**
 
 | Point | Slice |
 | --- | --- |
 | The contract validator in this project | S1 |
 | Every F01 buyer gets a real answer with 10 connections and a 2 s wait | S2 |
-| `stripe-java` 31.2.0: limits and tries for each request, its own waits, its `429` handling | S3 |
+| `stripe-java` 31.2.0: the real time of each limit, with SDK retries off | S3 |
+| The payment parameters of [4.2](#42-stripeadapter-how-a-stripe-answer-becomes-our-word) against Stripe test mode | S4 by hand, then S13 |
 
 **Open, outside this document**
 

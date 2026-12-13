@@ -458,4 +458,4 @@ components:
           description: >-
             How many matching calls the rule applies to. 1 or more, as stripe-mock accepts
             (ORD-I1-DEC-007); no upper limit here, because scenarios need more than a few
-            (F12: retrieve → error 500, 20 times; F08 (b): more times than the SDK retries).
+            (F12: retrieve → error 500, 20 times).

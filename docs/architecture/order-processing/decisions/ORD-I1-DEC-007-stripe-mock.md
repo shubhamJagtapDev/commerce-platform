@@ -4,6 +4,7 @@
 > **Amended:** 2026-12-07 (COM-101): the example scenario ID is now `F06-lost-confirm-reply`, as in the [catalog](../fault-testing.md). No rule changed.
 > **Amended:** 2026-12-11 (COM-105): the webhook path is `POST /webhooks/stripe`. No rule changed.
 > **Amended:** 2026-12-12, decisions 19 and 20, the label table and the open point, after COM-106 (choice L13 in [`lld.md`, section 17](../lld.md#17-choices-made-in-com-106)): the order service's label is the order ID, from `metadata[order_id]`. `metadata[scenario]` stays for stripe-mock's own tests. The product owner accepted the change on 2026-12-12.
+> **Amended:** 2026-12-13, "Errors to copy", after the PR #22 review (RV2 and RV3 in [`lld.md`, section 17](../lld.md#corrected-after-the-review-of-pr-22)): the `400` for a confirm without `allow_redirects=never`, and a `403` as a fault. The product owner accepted the change on 2026-12-13.
 > **Inputs:** [COM-98 spike](../spikes/stripe/README.md), [proposed subset](../spikes/stripe/fake-stripe-subset.md), [observed behaviour](../spikes/stripe/observed-behaviour.md), [ORD-I1-DEC-003](ORD-I1-DEC-003-payment-provider-and-fake-stripe.md), [ORD-I1-DEC-006](ORD-I1-DEC-006-testing-observability-ids-errors.md)
 
 **stripe-mock** is our stateful stand-in for Stripe. It is a separate Spring Boot application. Older records call it "fake-stripe"; the two names mean the same thing.
@@ -138,7 +139,7 @@ stateDiagram-v2
 | `pm_card_refundFail` | Refund replies `succeeded`. After the refund-fail delay (default 10 s; Stripe: a few minutes) it becomes `failed`, `failure_reason=expired_or_canceled_card`, then `refund.updated` and `refund.failed`. | seen |
 | `pm_card_pendingRefund` | Refund replies `pending`, `pending_reason=insufficient_funds`. After the pending-settle delay it becomes `succeeded`, then `refund.updated`. | seen (pending), [doc](https://docs.stripe.com/testing#refunds) (later success) |
 
-**Errors to copy.** `402 card_declined`; `400 payment_intent_unexpected_state`, `charge_already_refunded`, `parameter_missing`, `amount_too_small`, `idempotency_error`, and refund-after-failed-refund (no `code`, message "A previous attempt to refund charge … failed"); `401` bad key; `404 resource_missing`; `409 idempotency_key_in_use`. Fault-only: `500 api_error` and `429 rate_limit_error`, shapes from Stripe documentation.
+**Errors to copy.** `402 card_declined`; `400 payment_intent_unexpected_state`, `charge_already_refunded`, `parameter_missing`, `amount_too_small`, `idempotency_error`, and refund-after-failed-refund (no `code`, message "A previous attempt to refund charge … failed"); `401` bad key; `404 resource_missing`; on confirm, `400 invalid_request_error` with no `code` when the create did not send `automatic_payment_methods[allow_redirects]=never` and the confirm has no `return_url` (seen; RV2 in [`lld.md`](../lld.md#corrected-after-the-review-of-pr-22)); `409 idempotency_key_in_use`. Fault-only: `403` (the key has no permission), `500 api_error` and `429 rate_limit_error`, shapes from Stripe documentation.
 
 | # | Decision |
 | --- | --- |
@@ -218,6 +219,7 @@ DELETE /_control/faults?scenario=…
 | `delay`, `phase: after_processing`, `millis` | Processes and saves first (the charge exists), then waits before it replies. | Stripe charged the card, but the reply was lost on the network. |
 | `error`, `status: 500` | Does not process. Returns the documented `api_error` body. The reply is saved for the key, so a replay returns the same `500`. | Stripe internal error. |
 | `error`, `status: 429` | Does not process. Returns the documented `rate_limit_error` body. The reply is not saved. | Rate limit. |
+| `error`, `status: 400` or `403`, with a `code` | Does not process. Returns the given error. The reply is not saved. | `400`: Stripe refuses our request (F34 (a), (b)). `403`: our key has no permission (F34 (c)). |
 
 **Fault actions on `webhook.<event type>`.**
 

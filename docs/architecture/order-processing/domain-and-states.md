@@ -112,7 +112,7 @@ classDiagram
 | **Settled order** | `CONFIRMED` or `CANCELLED`, and no `PENDING` refund. Its `next_check_at` is `null`. |
 | **Lease** | The claim of a due order by a worker: `next_check_at` moves 2 minutes forward. It expires by itself. `recover` replaces only its own lease value, so a doorbell during the provider call is not lost. |
 | **Guarded change** | An update that applies only if the row is still in the expected state, for example `WHERE status = 'CREATED'`. A second try changes nothing. |
-| **Grace period** | 2 minutes: about twice the worst time of one Pay, every SDK retry included ([`lld.md`, 8.1](lld.md#81-provider-calls)). For a `CREATED` attempt younger than this, `recover` applies only a success (L11). |
+| **Grace period** | 2 minutes: about twice the worst time of one Pay, every second try included ([`lld.md`, 8.1](lld.md#81-provider-calls)). For a `CREATED` attempt younger than this, `recover` applies only a success (L11). |
 | **Success rule** | The one rule for a known success (DEC-005 rule 12): confirm, or cancel and refund. See [section 3](#success-rule). |
 
 ## 3. Order
@@ -136,7 +136,7 @@ stateDiagram-v2
 | --- | --- | --- | --- | --- | --- | --- |
 | 1 | — | `AWAITING_PAYMENT` | `POST /checkouts` | Request | Every line reserved | Lines, reservations `ACTIVE`, `expiresAt = now + 10 min`, `next_check_at = expiresAt` |
 | 2 | `AWAITING_PAYMENT` | `CONFIRMED` | Confirm reply `succeeded`, or `recover` finds success | Request or `recover` | Success rule: no cancel request, reservation `ACTIVE` | Attempt `SUCCEEDED`, allocate, notification, `next_check_at = null` |
-| 3 | `AWAITING_PAYMENT` | `PAYMENT_UNKNOWN` | No usable reply (timeout, `5xx`, `429` after SDK retries, lost create); or a `CREATED` attempt past grace with no answer (C3) | Request or `recover` | Attempt still `CREATED` | Attempt `UNKNOWN`, `next_check_at` = backoff |
+| 3 | `AWAITING_PAYMENT` | `PAYMENT_UNKNOWN` | No usable reply (timeout, `5xx`, `429` after the second try, lost create); or a `CREATED` attempt past grace with no answer (C3) | Request or `recover` | Attempt still `CREATED` | Attempt `UNKNOWN`, `next_check_at` = backoff |
 | 4 | `AWAITING_PAYMENT` | `CANCELLED (PAYMENT_DECLINED)` | `402` decline, then the PaymentIntent cancel works | Request or `recover` | No cancel request | Attempt `DECLINED` and closed, release, `next_check_at = null` |
 | 5 | `AWAITING_PAYMENT` | `CANCELLED (PAYMENT_NOT_COMPLETED)` | `recover` finds a never-charged attempt (F24) or the provider rejected the token (C5), and the cancel works | Request or `recover` | No cancel request | Attempt `NOT_CHARGED`, release, `next_check_at = null` |
 | 6 | `AWAITING_PAYMENT` | `CANCELLED (RESERVATION_EXPIRED)` | `now >= expiresAt` | `recover` | No attempt | Release, `next_check_at = null` |
@@ -216,7 +216,7 @@ stateDiagram-v2
 | `NOT_CHARGED` | No | Never charged; PaymentIntent cancelled | Final |
 | `SUCCEEDED` | No | Charged | Final. Refunds can follow |
 
-- The attempt has two provider keys: one for create, one for confirm. A lost create is replayed with its key. A confirm is never replayed by us; only the SDK's own retry within one call reuses its key.
+- The attempt has two provider keys: one for create, one for confirm. A lost create is replayed with its key. The Pay request sends a confirm at most twice, with one key ([`lld.md`, 8.1](lld.md#who-repeats-a-call-and-why-also-after-a-429)). Nothing sends it later.
 - `DECLINED → SUCCEEDED` happens only if a declined PaymentIntent is confirmed again. The I1 core never does that, so the guard exists for defence only.
 
 ## 5. What the provider says, and what we do
@@ -225,9 +225,9 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | Confirm `200`, `succeeded` | Charged | Success rule | `SUCCEEDED` |
 | Confirm `402 card_declined` | Declined | Cancel the PaymentIntent | `DECLINED` |
-| Confirm other `4xx` (for example, a rejected token) | Nothing happened | The request cancels the PaymentIntent (C5). If that cancel fails, the attempt stays `CREATED` and `recover` cancels after the grace period | `NOT_CHARGED` |
-| Create or confirm: timeout, `5xx`, `429` after SDK retries | Unknown | Mark unknown; `recover` later | `UNKNOWN` |
-| Create refused: `4xx` other than `409`, `429` and `idempotency_error` (Q15) | No PaymentIntent exists; nothing can be charged | Store the code; release; `ERROR` log, because it usually means a bug in our request | `NOT_CHARGED`, no PaymentIntent ID, `create_refused_code` set |
+| Confirm `400`, but not `idempotency_error` (for example, a rejected token) | Nothing happened | The request cancels the PaymentIntent (C5). If that cancel fails, the attempt stays `CREATED` and `recover` cancels after the grace period | `NOT_CHARGED` |
+| Create or confirm: timeout, `5xx`, `429`, after the second try | Unknown | Mark unknown; `recover` later | `UNKNOWN` |
+| Create refused: `400` or `402`, but not `idempotency_error` (Q15) | No PaymentIntent exists; nothing can be charged | Store the code; release; `ERROR` log, because it usually means a bug in our request | `NOT_CHARGED`, no PaymentIntent ID, `create_refused_code` set |
 | Retrieve `succeeded` | Charged | Success rule | `SUCCEEDED` |
 | Retrieve `requires_payment_method` with `last_payment_error` | Declined | Cancel the PaymentIntent | `DECLINED` |
 | Retrieve `requires_payment_method`, no error | Never charged | Cancel the PaymentIntent | `NOT_CHARGED` |
@@ -237,7 +237,8 @@ stateDiagram-v2
 | Cancel `200` | PaymentIntent can never succeed | Close the attempt; release | As above |
 | Cancel `400 payment_intent_unexpected_state`, intent `succeeded` | It succeeded first | Success rule | `SUCCEEDED` |
 | Cancel `400 payment_intent_unexpected_state`, intent `canceled` | Already cancelled | As cancel `200` | As above |
-| Any call: timeout, `5xx`, `429` | Unknown | Keep the stock; next backoff step | No change |
+| Any call: timeout, `5xx`, `409`, `424`, `429`, or an answer that no row names | Unknown | Keep the stock; next backoff step | No change |
+| Any call: `401`, `403` | Our API key is wrong | No state change; `ERROR` log; try again later | No change |
 | Create replay: the saved `500` again | Known gap F31 | Keep the stock; alert at 6 hours | `UNKNOWN` |
 
 ## 6. Refund
@@ -247,7 +248,7 @@ stateDiagram-v2
     [*] --> PENDING: created in a guarded change<br/>(cancel request, late success,<br/>or stock unavailable)
     PENDING --> PENDING: timeout, 5xx, 429,<br/>or provider says pending
     PENDING --> SUCCEEDED: provider says succeeded
-    PENDING --> FAILED: provider says failed,<br/>or refuses the create (4xx, Q15)
+    PENDING --> FAILED: provider says failed,<br/>or refuses the create (400 or 402, Q15)
     SUCCEEDED --> FAILED: provider reports failed later<br/>(found after a refund webhook)
     SUCCEEDED --> [*]
     FAILED --> [*]
@@ -255,7 +256,7 @@ stateDiagram-v2
 
 | State | Order due? | Exit | Alert |
 | --- | --- | --- | --- |
-| `PENDING` | Yes, backoff | `recover` creates (same key) or retrieves | After 6 hours |
+| `PENDING` | Yes, backoff | `recover` creates (same key), then retrieves. Only the retrieve decides the state | After 6 hours |
 | `SUCCEEDED` | No | A refund webhook makes the order due; `recover` retrieves | — |
 | `FAILED` | No | Final. Never retried. A person acts (process is map fog) | At once; failed-refunds gauge |
 

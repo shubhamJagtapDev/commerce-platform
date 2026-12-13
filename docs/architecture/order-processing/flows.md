@@ -169,7 +169,7 @@ sequenceDiagram
     Note over S,DB: T2 committed: attempt CREATED
     alt create reply lost (F05)
         P->>M: create PaymentIntent (create key)
-        M--xP: no usable reply after SDK retries
+        M--xP: no usable reply after the second try
         O->>DB: attempt UNKNOWN (only if still CREATED), no PaymentIntent ID,<br/>PAYMENT_UNKNOWN, next_check_at = +30 s
         O-->>S: 202 PAYMENT_UNKNOWN, poll GET /orders/{id}
         R->>M: replay create with the same key
@@ -358,14 +358,22 @@ sequenceDiagram
     Note over R,DB: Refund PENDING committed in the guarded change that created it
     R->>P: create refund (refund key, amount, payment_intent)
     P->>M: POST /v1/refunds
-    alt succeeded
-        R->>DB: Refund SUCCEEDED. Order settled: next_check_at = null
-    else pending
-        R->>DB: stays PENDING, next refund backoff step (F23)
-    else failed
-        R->>DB: Refund FAILED, alert at once, gauge + 1, order settled
+    alt 200, any status in the reply
+        R->>DB: save the refund ID, stays PENDING
+        R->>M: retrieve the refund
+        alt succeeded
+            R->>DB: Refund SUCCEEDED. Order settled: next_check_at = null
+        else pending, or no answer
+            R->>DB: stays PENDING, next refund backoff step (F23)
+        else failed
+            R->>DB: Refund FAILED, alert at once, gauge + 1, order settled
+        end
+    else refused (400 or 402)
+        R->>DB: Refund FAILED with the code, alert at once, order settled (F34 b)
     else timeout, 5xx, 429, or lost reply
         R->>DB: stays PENDING, next backoff step. Next try uses the same key (F21)
+    else 401 or 403, our API key is wrong
+        R->>R: ERROR log, no state change. Due again after the lease (F34 c)
     end
     Note over R,DB: Later, for a SUCCEEDED refund
     M--)R: webhook refund.updated or refund.failed, the order becomes due
@@ -377,6 +385,7 @@ sequenceDiagram
     end
 ```
 
+- **Why retrieve after a create?** A repeated create returns the saved first reply. It can say `succeeded` for a refund that failed later ([`lld.md`, 4.1](lld.md#41-paymentgateway)).
 - A refund still `PENDING` after 6 hours raises an alert (EC59).
 - `FAILED` is never retried. A same-key retry returns the saved first reply, and a new key is refused (COM-98 spike). A person acts; that process is map fog (EC63).
 - Known gaps: a lost `refund.failed` event (F32) and a saved `500` for the refund key (F31 (b)).
@@ -408,7 +417,7 @@ sequenceDiagram
 - **Commit before the call.** Without the committed `CREATED` row, the sweep could see no attempt during the call and release the stock.
 - **Clock after the lock.** A time read before waiting for the lock is old (EC74).
 - **Grace period.** P can pass with 1 second left. For an attempt younger than the grace period, the sweep applies only a success. It never cancels a PaymentIntent while P's call can still run (F18 c).
-- **Row lock order.** Every transaction locks the order row first, then stock rows in SKU order, then reservations, attempts and refunds (S7). Two transactions then never wait for each other in a cycle.
+- **Row lock order.** Every transaction locks the order row first, then stock rows in SKU order (S7). The other rows of the order change only under the order lock. Two transactions then never wait for each other in a cycle.
 
 ## 11. Paid, but no stock, and late success
 

@@ -3,6 +3,7 @@
 > **Status:** Proposed, 2026-12-11 ([COM-105](https://shubhamjagtap.atlassian.net/browse/COM-105))
 > **Map:** [Order processing I1 — wayfinder map](https://shubhamjagtap.atlassian.net/browse/COM-91)
 > **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): `type` of a notification has a second value, `ORDER_STOCK_UNAVAILABLE` (3.6, L12); dev operations declare `400` (3.8); the contract test tool and the scenario label are decided (section 7, L13 and L15).
+> **Amended:** 2026-12-13 (review of PR #22): a replayed `price-changed` answer for a removed product gets `400` (3.1); the arm endpoint has no `400` (S10 card).
 > **Contracts:** [`order-processing-v1.yaml`](../../../contracts/openapi/order-processing-v1.yaml) (shopper API and webhook) · [`order-processing-dev-v1.yaml`](../../../contracts/openapi/order-processing-dev-v1.yaml) (`/dev` only)
 > **Sources:** [`hld.md`](hld.md), [`flows.md`](flows.md), [`schema.md`](schema.md), [ORD-I1-DEC-004](decisions/ORD-I1-DEC-004-checkout-reservation-and-states.md), [ORD-I1-DEC-006](decisions/ORD-I1-DEC-006-testing-observability-ids-errors.md), the [COM-100 record](discussion-records/2026-12-07-com-100-ui-prototype.md)
 > **Reasons and worked examples:** [COM-105 discussion record](discussion-records/2026-12-11-com-105-api-design.md)
@@ -114,7 +115,7 @@ The common replies come from shared code. The first slice that adds an endpoint 
 | --- | --- |
 | **Endpoints** | `POST /dev/orders/{orderId}/faults` · `POST /dev/fault-points/{name}/arm` |
 | **Out** | `204` · `404 fault-point-not-found` (arm) |
-| **Common** | `400 invalid-request` · `404 order-not-found` (faults) · `503` + `Retry-After: 5` |
+| **Common** | `400 invalid-request` (faults) · `404 order-not-found` (faults) · `503` + `Retry-After: 5` |
 | **Read** | [3.8](#38-dev-endpoints) |
 
 ### S11 — Prototype UI
@@ -323,7 +324,7 @@ Content-Type: application/json
 | Status | Problem type | When | Body | UI does | Key |
 | --- | --- | --- | --- | --- | --- |
 | `201` | — | Order created, all lines reserved. `Location: /api/v1/orders/{orderId}` | Order (`AWAITING_PAYMENT`, `expiresAt`) | Goes to the payment page | Forget |
-| `400` | `invalid-request` | Missing or bad key or customer; no lines; more than 50 lines; quantity outside 1–99; the same SKU twice (C7, `DUPLICATE`); unknown SKU (`UNKNOWN`); unknown field | Violations | Fixes the request (a UI bug) | Keep |
+| `400` | `invalid-request` | Missing or bad key or customer; no lines; more than 50 lines; quantity outside 1–99; the same SKU twice (C7, `DUPLICATE`); unknown SKU (`UNKNOWN`), also when a `price-changed` answer is replayed and the product was removed in the meantime; unknown field | Violations | Fixes the request (a UI bug) | Keep |
 | `409` | `insufficient-stock` | A line has not enough stock. No order exists (EC1) | `rejectedSku` | Names the SKU, goes back to the cart, re-reads availability | Forget |
 | `409` | `price-changed` | The re-priced total differs from `expectedTotal`. No order exists (EC2) | `expectedTotal`, `currentTotal`, `lines[{sku, unitPrice}]` | Shows the new prices, asks again | Forget |
 | `409` | `idempotency-key-in-progress` | The same key is still running (EC3) | `Retry-After: 1` | Waits, sends again | Keep |

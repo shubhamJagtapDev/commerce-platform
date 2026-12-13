@@ -4,6 +4,7 @@
 > **Map:** [Order processing I1 — wayfinder map](https://shubhamjagtap.atlassian.net/browse/COM-91)
 > **Amended:** 2026-12-11 (COM-105, [`api.md`](api.md)): a changed price is `409 price-changed`, not `422` (EC2, C12); EC5, EC47 and EC64 name their statuses; C9 names its statuses (PR #21 review); the webhook path is `POST /webhooks/stripe`; section 14 records the API as done and adds the contract drift test to the LLD. The product owner accepted the changes on 2026-12-11.
 > **Amended:** 2026-12-12 (COM-106, [`lld.md`](lld.md)): the job takes one order at a time and a run stops after 5 minutes (section 7, EC85); a young attempt that a webhook or a cancel wakes is retrieved, and `succeeded` is applied at once (section 7, EC26, EC35, choice C9b); the values that the LLD had to set; ports and the start script (section 8); the columns of EC36 and EC36a and one table row in section 6 are repaired. The product owner accepted the changes on 2026-12-12.
+> **Amended:** 2026-12-13 (review of PR #22, [`lld.md`, 17](lld.md#corrected-after-the-review-of-pr-22)): S7, M1 and M3 say exactly what they fix; the claim uses `id = (SELECT …)`; a refund create is followed by a retrieve (section 7, EC54); which errors are refusals (EC21, EC32a, EC32b, EC58a); one alert for each case and the new alert "Orders overdue" (section 9)
 > **Sources:** [ORD-I1-DEC-001](decisions/ORD-I1-DEC-001-scope-and-iteration-ladder.md) to [ORD-I1-DEC-007](decisions/ORD-I1-DEC-007-stripe-mock.md), the [charting record](discussion-records/2026-12-03-i1-charting.md), the [COM-100 record](discussion-records/2026-12-07-com-100-ui-prototype.md), the [COM-101 record](discussion-records/2026-12-07-com-101-fault-testing.md), [`fault-testing.md`](fault-testing.md), [`security-seams.md`](security-seams.md)
 > **Companion documents:** [`domain-and-states.md`](domain-and-states.md) (domain model and state machines), [`flows.md`](flows.md) (sequence diagrams)
 
@@ -67,15 +68,15 @@ These facts are always true. Every one has an owner that enforces it and evidenc
 | S4 | A reservation leaves `ACTIVE` once only: to `ALLOCATED` or to `RELEASED` | `inventory`: guard `status = 'ACTIVE'` on every change | F28 |
 | S5 | A confirmed order's units are allocated in the confirm transaction | `ordering` + `inventory`: one transaction | F26 |
 | S6 | A stock reservation holds no database lock. A database lock lasts one short transaction and never spans a provider call | `TransactionFreeGateway` throws when a provider call starts inside a transaction ([`lld.md`, 4.3](lld.md#43-transactionfreegateway)) | S4 test; connection hold time metric; F01 timings |
-| S7 | Rows are locked in one fixed order: order row, then stock rows by SKU, then reservations, attempts, refunds | Every use case | F01, F18 (no deadlock) |
+| S7 | Rows are locked in one fixed order: the order row, then stock rows by SKU. The attempt, reservations and refunds of an order change only under its order lock, so their sequence is free | Every use case | F01, F18 (no deadlock) |
 
 ### Money
 
 | # | Always true | Enforced by | Proven by |
 | --- | --- | --- | --- |
-| M1 | At most one charge per order | One payment attempt per order (I1 core); confirm is never replayed; a Pay replay never calls the provider (C8a) | F05, F06, F25, F33; global invariant 2 |
+| M1 | At most one charge per order | One payment attempt per order (I1 core); confirm is never replayed with a new key or after Pay ends; a Pay replay never calls the provider (C8a) | F05, F06, F25, F33; global invariant 2 |
 | M2 | A payment attempt is committed as `CREATED` before any provider call | `payment`: own short transaction before the call | F24 |
-| M3 | Confirm is sent once per attempt. A lost confirm reply is settled only by retrieve | `payment` + `recover` | F06 |
+| M3 | Only one Pay request confirms an attempt. It sends the confirm at most twice, with one key ([`lld.md`, 8.1](lld.md#who-repeats-a-call-and-why-also-after-a-429)). After that, a lost confirm reply is settled only by retrieve | `payment` + `recover` | F06 |
 | M4 | A lost create reply is settled by a create replay with the same idempotency key. A replay moves no money | `recover` | F05 |
 | M5 | A new payment request (a new Pay key) after `expiresAt` gets `409` and never reaches the provider. A same-key replay answers from the current state (C8a) | `ordering`: clock read after the order lock | F18 (b), F19 |
 | M6 | The customer is never charged a total they did not see | `ordering`: re-price at checkout; the attempt charges the order's saved total | S2 checkout test (`price-changed`) |
@@ -201,7 +202,7 @@ Arrows show "depends on". `ordering` is the saga orchestrator in I1: it is the o
 | `devcatalog` | Seeded SKUs and prices behind `ProductPricing`; product list | Dev products | Exist after the catalog adapter |
 
 - `PaymentGateway` speaks in our words (payment attempt, amount, token). `StripeAdapter` maps it to Stripe. A later Razorpay adapter changes no domain code.
-- `/dev/...` endpoints live in the module that owns the data, under the `dev-ui` profile: expiry in `ordering`, attempts, journal and fault rules in `payment`, stock in `inventory`.
+- `/dev/...` endpoints live in the module that owns the data, under the `dev-ui` profile: stock in `inventory`, and every endpoint with an order ID in `ordering`. For fault rules and the journal, `ordering` checks that the order exists and then calls `payment` ([`lld.md`, 6.6](lld.md#66-reads-and-dev-endpoints)).
 - The webhook endpoint `POST /webhooks/stripe` belongs to `ordering`, because it changes an order's `next_check_at`. `payment` checks the signature and stores the event. See [section 12](#12-choices-this-design-makes), choice C6.
 
 ### Why `ordering` owns the webhook endpoint (C6)
@@ -312,7 +313,7 @@ flowchart LR
     R -->|"guarded change<br/>under the order lock"| DB[("database")]
 ```
 
-- **Claim.** `UPDATE … WHERE id IN (SELECT … WHERE next_check_at <= now FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id`. The update moves `next_check_at` forward as a lease. The job claims one order, handles it, then claims the next. A run stops when nothing is due, or after 5 minutes ([`lld.md`, 7.2](lld.md#72-the-job), L7). The immediate path claims one order through the same lease.
+- **Claim.** `UPDATE … WHERE id = (SELECT … WHERE next_check_at <= now LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED) RETURNING id`. With `IN` instead of `=`, it could take more than one order ([`schema.md`, 7.5](schema.md#75-lease-claim)). The update moves `next_check_at` forward as a lease. The job claims one order, handles it, then claims the next. A run stops when nothing is due, or after 5 minutes ([`lld.md`, 7.2](lld.md#72-the-job), L7). The immediate path claims one order through the same lease.
 - **Crash.** A dead worker's lease runs out, and the order is due again. Correctness comes from guarded changes, not from the lease.
 - **Tests.** The test profile turns `@Scheduled` off. Tests call `recoveryJob.runOnce()`.
 - **Young attempts belong to their request, with one exception (C9b, amended by L11).** A `CREATED` attempt younger than the grace period is due early only because a webhook or a cancel request woke it. `recover` then retrieves the PaymentIntent, if its ID is saved. It applies the success rule on `succeeded`. Any other answer changes nothing: the confirm can still be on its way. The grace period is 2 minutes, about twice the worst time of one Pay (DEC-004 rule 15; [`lld.md`, 8.1](lld.md#81-provider-calls)).
@@ -329,7 +330,7 @@ flowchart LR
 | Webhook received (any order that is not `CONFIRMED`; refund events always) | now |
 | Final, with a `PENDING` refund | now + next refund backoff step |
 | Settled | `null` |
-| Claimed by a worker | now + lease (2 minutes; one `recover` run takes 33 s at worst, [`lld.md`, 8.1](lld.md#81-provider-calls)) |
+| Claimed by a worker | now + lease (2 minutes; one `recover` run takes 40 s at worst, [`lld.md`, 8.1](lld.md#81-provider-calls)) |
 
 ### What `recover` does
 
@@ -381,8 +382,8 @@ Cancel reasons for the "close attempt" box:
 
 | Refund | Provider step | Result |
 | --- | --- | --- |
-| `PENDING`, no provider refund ID | Create the refund with its own key (a replay returns the saved reply) | `SUCCEEDED`, `FAILED`, still `PENDING`, or no answer |
-| `PENDING`, provider ID saved | Retrieve | Same |
+| `PENDING`, no provider refund ID | Create the refund with its own key. The reply gives only the ID: a replay returns the saved first reply, which can be old ([`lld.md`, 4.1](lld.md#41-paymentgateway)) | Still `PENDING`, now with the ID, then the next row. `FAILED` if the create is refused |
+| `PENDING`, provider ID saved | Retrieve | `SUCCEEDED`, `FAILED`, still `PENDING`, or no answer |
 | `SUCCEEDED` (woken by a refund webhook) | Retrieve | `FAILED` if the provider says so, else no change |
 | `FAILED` | None | Final |
 | `CANCELLED` order that still has a live attempt, woken by a webhook | Retrieve the PaymentIntent | `succeeded`: attempt `SUCCEEDED`, order stays `CANCELLED`, create a refund (late success, DEC-005 rule 7). Otherwise close the attempt as above |
@@ -500,7 +501,9 @@ flowchart LR
 | Stage timers: reserve, provider call, confirm, recover (p95, p99) | Where time goes; F00 and F01 baselines |
 | Outcome counters, labelled by result only | Rates of success, decline, unknown, expiry |
 | Gauge: oldest non-final order age | Stuck orders |
+| Gauge: how late the most overdue order is | The job cannot keep up, for example because the provider is slow ([`lld.md`, 7.2](lld.md#72-the-job)) |
 | Gauge: oldest live attempt age: `CREATED` past grace, `UNKNOWN`, or `DECLINED` with an open PaymentIntent (C1) | Stuck payments, including a decline whose PaymentIntent cancel keeps failing |
+| Gauges: live attempts, and pending refunds, older than 6 hours | How many cases a person must look at |
 | Gauge: `FAILED` refunds not yet handled by a person | Money owed to customers |
 | Counter: resolver tasks rejected (queue full) | F29 |
 | Hikari pool metrics, connection hold time | The hot-SKU and Shopify lesson |
@@ -513,8 +516,11 @@ flowchart LR
 | Payment unresolved | A live attempt is older than 6 hours: `UNKNOWN`, `CREATED` past grace, or `DECLINED` with an open PaymentIntent (`recovery.unresolved-alert-after`, default 6 hours). DEC-004 rule 13 requires this alert while stock is held for an unsettled payment | Named owner (to name) |
 | Database unavailable | The readiness check fails, or job runs fail in a row | Named owner |
 | Recovery job stalled | No job run has finished for 10 minutes ([`lld.md`, 7.2](lld.md#72-the-job)) | Named owner |
+| Orders overdue | The most overdue order is more than 5 minutes late (`recovery.overdue-alert-after`). Expired stock then stays reserved too long | Named owner |
 | Refund unresolved | A refund is `PENDING` for 6 hours | Named owner |
 | Refund failed | A refund becomes `FAILED` | Named owner, at once |
+
+The alerts for a payment or a refund fire once for **each** payment or refund. So an old open case never hides a new one ([`lld.md`, 14](lld.md#alerts-one-for-each-case-rv4)).
 
 The dashboards and alert rules arrive in the first slice of I2.
 
@@ -564,7 +570,7 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC18 | Create reply lost (no PaymentIntent ID) | `202`. `recover` replays the create, finds it never confirmed, cancels it: `NOT_CHARGED`, `PAYMENT_NOT_COMPLETED` | DEC-005 rules 9, 11 | [Lost reply](flows.md#4-pay-lost-reply); F05 |
 | EC19 | Confirm reply lost after the charge | `202`, `PAYMENT_UNKNOWN`. `recover` retrieves `succeeded`: `CONFIRMED`. One charge | DEC-005 rule 9 | [Lost reply](flows.md#4-pay-lost-reply); F06 |
 | EC20 | Confirm gets `500` and nothing was charged | `202`. `recover` finds "not charged", cancels: `NOT_CHARGED` | DEC-005 rule 11 | F07 |
-| EC21 | Confirm gets `429` | The SDK retries with the same key. If all retries fail: as EC20 | DEC-005 rule 11 | F08 |
+| EC21 | Confirm gets `429` | Our adapter sends it once more, with the same key, after 0.5 to 1 s. If that fails too: as EC20 | DEC-005 rule 11; [`lld.md`, 8.1](lld.md#who-repeats-a-call-and-why-also-after-a-429) | F08 |
 | EC22 | The provider is slow and acts after our timeout | The provider decides. `recover` reads the outcome, or its cancel wins and the late confirm is refused | Charting record E8 | F09 |
 | EC23 | Provider down for hours | Stock stays reserved after `expiresAt`. Other buyers get `insufficient-stock`. Alert at 6 hours | DEC-004 rule 13 | F12 |
 | EC24 | Retrieve shows `canceled` (our cancel worked, but we did not save its result) | Same as "cancel works" | Choice C4 | — |
@@ -577,7 +583,8 @@ Each row names the rule that handles the case and the flow or scenario that show
 | EC30 | The server stops inside the confirm transaction | Nothing of it is saved. `recover` confirms later, with one notification | O6 | F26 |
 | EC31 | A `CREATED` attempt passes the grace period and the provider gives no answer | Attempt `UNKNOWN`, order `PAYMENT_UNKNOWN`, backoff | Choice C3 | — |
 | EC32 | Stripe saved a `500` for our create key | Every replay gets the same `500`. Stock stays reserved; alert at 6 hours. Known gap | DEC-005 open point 2 | F31 (a) |
-| EC32a | Stripe refuses our PaymentIntent create with a `4xx` (not `409`, `429` or `idempotency_error`) | No PaymentIntent exists. Attempt `NOT_CHARGED` with `create_refused_code`, order `CANCELLED (PAYMENT_NOT_COMPLETED)` (or `CUSTOMER_CANCELLED` after a cancel request), stock released, `ERROR` log | Q15 in [`schema.md`](schema.md#10-choices-made-in-com-104) | F34 (a) |
+| EC32a | Stripe refuses our PaymentIntent create (`400` or `402`, but not `idempotency_error`) | No PaymentIntent exists. Attempt `NOT_CHARGED` with `create_refused_code`, order `CANCELLED (PAYMENT_NOT_COMPLETED)` (or `CUSTOMER_CANCELLED` after a cancel request), stock released, `ERROR` log | Q15 in [`schema.md`](schema.md#10-choices-made-in-com-104) | F34 (a) |
+| EC32b | Our API key is wrong (`401`) or has no permission for a call (`403`) | A defect in our setup, not a payment result. No state changes and no refund becomes `FAILED`. `ERROR` log. After the key is corrected, `recover` finishes the work | [`lld.md`, 4.2](lld.md#42-stripeadapter-how-a-stripe-answer-becomes-our-word) | F34 (c) |
 | EC33 | Resolution takes longer than 24 hours | Stripe can forget the key. The 6-hour alert fires first. Residual risk | DEC-005 rule 9 | — |
 
 ### Races
@@ -620,12 +627,12 @@ Each row names the rule that handles the case and the flow or scenario that show
 | # | Edge case | What happens | Rule | Flow / scenario |
 | --- | --- | --- | --- | --- |
 | EC53 | Refund create times out or gets `429` | Stays `PENDING`; retried with the same key | M11 | [Refund](flows.md#9-refund-and-its-retries); F21 |
-| EC54 | Refund create reply lost | The same-key retry gets the saved reply | M11 | F21 (b) |
+| EC54 | Refund create reply lost | The same-key retry gets the saved reply, which can be old. `recover` takes only the ID from it, then retrieves the refund | M11 | F21 (b), (c) |
 | EC55 | Refund is `pending` at the provider | Order stays due until it settles | DEC-005 rule 10 | F23 |
 | EC56 | Refund `succeeded`, then `failed` minutes later | The refund webhook makes the order due; `recover` sets `FAILED`; alert; gauge | M12 | [Refund](flows.md#9-refund-and-its-retries); F22 |
 | EC57 | That `refund.failed` event is lost | Nobody notices. Known gap until the bulk reconciliation job exists (section 13) | DEC-005 open point 1 | F32 |
 | EC58 | Stripe saved a `500` for our refund key | Every retry gets it. Alert at 6 hours. Known gap | DEC-005 open point 3 | F31 (b) |
-| EC58a | Stripe refuses our refund create with a `4xx` (not `409`, `429` or `idempotency_error`), for example `charge_already_refunded` after a manual Dashboard refund | No refund object exists. Refund `FAILED` with `create_refused_code`; the `FAILED` alert and gauge; a person acts | Q15 | F34 (b) |
+| EC58a | Stripe refuses our refund create (`400` or `402`, but not `idempotency_error`), for example `charge_already_refunded` after a manual Dashboard refund | No refund object exists. Refund `FAILED` with `create_refused_code`; the `FAILED` alert and gauge; a person acts | Q15 | F34 (b) |
 | EC59 | Refund still `PENDING` after 6 hours | Alert with a named owner | DEC-005 rule 10 | — |
 | EC60 | A refund event carries no `order_id` | The order is found by the saved PaymentIntent ID | DEC-005 rule 4 | [Webhook](flows.md#6-webhook-doorbell) |
 | EC61 | A bug asks for more refund than was captured | The database check refuses it | M10 | — |
@@ -688,7 +695,7 @@ The decision records did not settle these points. The product owner confirmed ev
 | C2 | Cancel reason when a cancel was requested and the card is then declined | `CUSTOMER_CANCELLED` | One rule: when `cancel_requested_at` is set, the reason is `CUSTOMER_CANCELLED` for success, decline and never charged. The customer's request came first. The attempt still records `DECLINED` and its code |
 | C3 | A `CREATED` attempt after the grace period, and the provider gives no answer | Attempt `UNKNOWN`, order `PAYMENT_UNKNOWN`, backoff. The 6-hour alert threshold is a config property | `UNKNOWN` is the state for "we do not know": the shopper sees "Checking payment", and the gauge and alert watch it. A quiet `CREATED` would hide a stuck payment |
 | C4 | Retrieve shows `canceled` or `requires_action` | `canceled`: a cancel that worked (`DECLINED` closed if `last_payment_error`, else `NOT_CHARGED`). `requires_action` (not reachable in I1 core): the never-charged rule | No money moved in either case. A `canceled` PaymentIntent can never charge |
-| C5 | Bad payment token | Format check (`ctoken_` or `pm_`) before the attempt: `400`, no attempt. A token that the provider rejects with a non-`402` `4xx`: the never-charged path | A rejected confirm moves no money; the I1 core has one attempt per order |
+| C5 | Bad payment token | Format check (`ctoken_` or `pm_`) before the attempt: `400`, no attempt. A token that the provider rejects with a `400`: the never-charged path | A rejected confirm moves no money; the I1 core has one attempt per order |
 | C6 | Module placement of the webhook | `ordering` owns the endpoint and the doorbell use case. `payment` checks the signature, stores the event, and returns the order ID | Five reasons in [section 4](#why-ordering-owns-the-webhook-endpoint-c6): one dependency direction, rule 7 is order data, the secret stays in `payment`, one commit, a clean I2 cut |
 | C7 | The same SKU on two lines in one checkout | `400` that names the SKU | One line = one SKU = one reservation keeps allocate and release simple and allows `UNIQUE (order_id, sku)`. The stored order equals the request, so the fingerprint needs no merge rule. The later cart service merges repeated items, so this check is defence in depth; until then it is the only server-side guard |
 | C8 | Pay with a new key on an order that already has an attempt (I1 core) | `409 payment-already-attempted` while the order is `AWAITING_PAYMENT`, no provider call. Once the first payment has moved the order on, the status check answers first: `409 order-not-payable`. Checked under the order lock after status and expiry; a database guard allows one attempt per order (E1 later allows one non-final attempt) | DEC-004 rule 5: one attempt per order until E1. Two layers stop a second PaymentIntent. The status check alone is not enough: after C1 a declined order with an open PaymentIntent is still `AWAITING_PAYMENT` |
