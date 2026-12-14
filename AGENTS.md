@@ -4,9 +4,14 @@
 
 This Java 25 Gradle monorepo contains Spring Boot services under `services/`: `identity-access-service` and `catalog-service`. Each owns `src/main/java`, resources and Flyway migrations under `src/main/resources`, tests in `src/test/java`, its build, container, and PostgreSQL database. Wire contracts live in `contracts/`; deployment assets in `deployment/`; checks in `scripts/`; guidance in `docs/`.
 
-The Catalog gateway runs inside `identity-access-service`: package `edgegateway`, routes under `commerce.gateway.routes` in `application.yml`. A new route also changes the gateway `SecurityConfiguration`, the route counts in `./dev`, both OpenAPI contracts, and the Postman collection. In Postman, each catalog command has its own folder, with a description, under `07 - Catalog maintenance`. Catalog tickets also follow "Rules for every catalog ticket" in `docs/architecture/product-catalog/design.md`.
+Before you read or change a service, read its `AGENTS.md`. It adds the rules for that service:
 
-Do not add cross-service Gradle dependencies, shared domain models, cross-database joins, or shared migrations. Keep application classes in service root packages and organize by business capability, not global framework packages.
+- `services/catalog-service/AGENTS.md` — catalog content and maintenance.
+- `services/identity-access-service/AGENTS.md` — customer accounts, login, and the gateway. Also read it when you add a gateway route.
+
+Put a rule here only if it applies to every service. A new service adds its own `AGENTS.md` and a line in this list.
+
+Do not add cross-service Gradle dependencies, shared domain models, cross-database joins, or shared migrations. Keep application classes in service root packages and organize by business capability, not global framework packages. A service `AGENTS.md` can record an approved exception to the package layout.
 
 ## Build, Test & Development Commands
 

@@ -262,24 +262,7 @@ Old code that works now, but must change before a non-local deployment. Each ite
 
 ## Rules for every catalog ticket
 
-These rules apply to each new ticket. A ticket that adds a failure or a route follows them without a new decision.
-
-```mermaid
-flowchart LR
-    F["New failure"] --> PC["Add a ProblemCode constant"] --> EX["Throw a CatalogProblemException subclass"] --> GH["GlobalProblemHandler maps it"]
-```
-
-| When the ticket adds | Do this | Enforced by |
-|---|---|---|
-| A failure the client sees | Add one `ProblemCode` constant. It sets status, title, and the `urn:commerce:problem:` type. Throw a `CatalogProblemException` subclass. Do not add an `@ExceptionHandler` | `ArchitectureRulesTest` |
-| A problem with extra data, such as `violations` | Add the field to `CatalogProblemException` and map it once in `GlobalProblemHandler`. `PUBLICATION_INCOMPLETE` and `DRAFT_INVALID` are the first users | Review |
-| A gateway route | Add the route in `application.yml`. Add the same method and path to the maintainer rules in the gateway `SecurityConfiguration`. For a change, also add it to the CSRF rule for local bearer access | `MaintainerRouteSecurityTest` checks the maintainer rule. `MaintainerWriteCsrfTest` checks the CSRF rule |
-| A catalog command | Add a numbered folder under `07 - Catalog maintenance` in the Postman collection. Give it a description with the sequence and the expected results. Make it create its own data | Review |
-| A state or status value | Use an enum, not a string literal | Review |
-| A new `*Exception` class | It extends `CatalogProblemException` | `ArchitectureRulesTest` |
-| A command or a request check | Follow the check order in [api.md](api.md#status-code-glossary). That table is the one source: change it first, then make other documents and contracts match it | Review |
-
-Add each new code to the status table in [api.md](api.md#status-code-glossary).
+The rules for failures, commands, enums, and Postman are in [the Catalog `AGENTS.md`](../../../services/catalog-service/AGENTS.md). The gateway route steps are in [the Identity Access `AGENTS.md`](../../../services/identity-access-service/AGENTS.md#add-a-catalog-route).
 
 ## Security and privacy
 
