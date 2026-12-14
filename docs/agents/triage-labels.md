@@ -13,10 +13,6 @@ Use these exact strings when a skill refers to a triage role.
 Each triaged issue carries one triage-state label. Preserve unrelated
 labels. Surface conflicting triage-state labels before changing them.
 
-These five labels are an explicitly approved addition to the label
-vocabulary in `agents/technical-pm/references/jira-delivery-workflow.md`.
-Its other field and label rules still apply.
-
 Labels express triage state; they do not replace Jira statuses,
 issue types, or resolution fields. In particular, `wontfix` alone
 does not close or resolve an issue.

@@ -10,8 +10,7 @@ Work items live in the Jira Commerce project, with keys such as
   issue types, statuses, or assignees.
 - Search existing work before creating an issue.
 - Read acceptance criteria and linked approved sources before
-  implementation. Follow `docs/product/AGENTS.md` for product and
-  delivery work.
+  implementation.
 - Follow `docs/development/github-jira-workflow.md` for branch,
   commit, PR, and delivery-status conventions.
 - Interpret `COM-123` as a Jira key. Clarify an ambiguous bare `#123`
