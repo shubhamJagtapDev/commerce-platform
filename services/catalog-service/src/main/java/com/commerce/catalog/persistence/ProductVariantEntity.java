@@ -1,7 +1,7 @@
 package com.commerce.catalog.persistence;
 
-import com.commerce.catalog.domain.Draft;
 import com.commerce.catalog.domain.Money;
+import com.commerce.catalog.domain.Variant;
 import jakarta.persistence.Column;
 import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
@@ -44,7 +44,7 @@ public class ProductVariantEntity {
     protected ProductVariantEntity() {}
 
     /** A variant of the first publish: it is listed. */
-    ProductVariantEntity(UUID productId, List<String> optionNames, Draft.Variant variant) {
+    ProductVariantEntity(UUID productId, List<String> optionNames, Variant variant) {
         this.id = new ProductVariantId(productId, variant.variantId());
         this.optionNames = optionNames;
         this.optionValues = variant.optionValues();
@@ -57,7 +57,7 @@ public class ProductVariantEntity {
         return optionNames;
     }
 
-    Draft.Variant toVariant() {
-        return new Draft.Variant(id.variantId(), optionValues, sellable, price == null ? null : new Money(price));
+    Variant toVariant() {
+        return new Variant(id.variantId(), optionValues, sellable, price == null ? null : new Money(price));
     }
 }

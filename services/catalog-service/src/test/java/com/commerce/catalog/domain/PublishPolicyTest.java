@@ -56,11 +56,11 @@ class PublishPolicyTest {
     }
 
     private static Draft draft(
-            @Nullable String name, @Nullable String description, @Nullable UUID brandId, Draft.Variant... variants) {
+            @Nullable String name, @Nullable String description, @Nullable UUID brandId, Variant... variants) {
         return new Draft(name, description, brandId, UUID.randomUUID(), List.of(), null, List.of(), List.of(variants));
     }
 
-    private static Draft.Variant variant(boolean sellable, @Nullable Money price) {
-        return new Draft.Variant(UUID.randomUUID(), List.of(), sellable, price);
+    private static Variant variant(boolean sellable, @Nullable Money price) {
+        return new Variant(UUID.randomUUID(), List.of(), sellable, price);
     }
 }

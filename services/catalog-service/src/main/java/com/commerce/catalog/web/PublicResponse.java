@@ -19,7 +19,7 @@ record PublicResponse(
         List<String> optionNames,
 
         @Schema(description = "Listed variants in variant ID order.")
-        List<DraftResponse.VariantResponse> variants) {
+        List<VariantResponse> variants) {
 
     static PublicResponse of(PublicContent content) {
         return new PublicResponse(
@@ -31,8 +31,6 @@ record PublicResponse(
                 content.imageUrls(),
                 content.longDescription(),
                 content.optionNames(),
-                content.variants().stream()
-                        .map(DraftResponse.VariantResponse::of)
-                        .toList());
+                content.variants().stream().map(VariantResponse::of).toList());
     }
 }

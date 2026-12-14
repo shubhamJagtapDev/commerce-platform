@@ -19,7 +19,7 @@ public record PublicContent(
         List<String> imageUrls,
         @Nullable String longDescription,
         List<String> optionNames,
-        List<Draft.Variant> variants) {
+        List<Variant> variants) {
 
     public PublicContent {
         imageUrls = List.copyOf(imageUrls);

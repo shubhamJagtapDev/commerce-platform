@@ -21,7 +21,7 @@ public final class PublishPolicy {
         }
         boolean sellable = false;
         for (int index = 0; index < draft.variants().size(); index++) {
-            Draft.Variant variant = draft.variants().get(index);
+            Variant variant = draft.variants().get(index);
             sellable |= variant.sellable();
             if (variant.sellable() && variant.price() == null) {
                 missing.add(new Violation("variants[" + index + "].price.amount", ViolationCode.REQUIRED));
