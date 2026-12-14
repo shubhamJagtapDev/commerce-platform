@@ -1,3 +1,5 @@
+import java.time.Duration
+
 plugins {
     base
     alias(libs.plugins.spring.boot) apply false
@@ -12,6 +14,14 @@ allprojects {
 
     repositories {
         mavenCentral()
+    }
+}
+
+// A test that waits for a lock must fail, not hang. JUnit stops one test; Gradle stops a task that JUnit cannot stop.
+subprojects {
+    tasks.withType<Test>().configureEach {
+        timeout = Duration.ofMinutes(10)
+        systemProperty("junit.jupiter.execution.timeout.default", "2 m")
     }
 }
 

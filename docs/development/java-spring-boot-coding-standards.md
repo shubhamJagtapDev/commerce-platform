@@ -339,6 +339,7 @@ Do not use `@SpringBootTest` for logic that can be tested without the full appli
 - Cover success, boundary values, invalid input, authorization denial, concurrency, duplicate/retry behavior, dependency failure, and rollback when relevant.
 - Tests MUST be deterministic and independent. Control time with `Clock`; do not use sleeps, real external services, execution order, or shared mutable fixtures.
 - A production bug fix MUST include a regression test that fails for the original defect.
+- Tests in one class share one database. Compare row counts with a count taken before the action. Use fixed IDs when the response order depends on them.
 - Test data builders or fixtures SHOULD expose meaningful defaults and make scenario-specific differences obvious. Avoid giant shared fixtures whose irrelevant fields obscure the test.
 - Mocks are appropriate at owned boundaries. Excessive mocking that mirrors every internal call signals excessive coupling or tests tied to implementation.
 

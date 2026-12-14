@@ -277,6 +277,7 @@ flowchart LR
 | A catalog command | Add a numbered folder under `07 - Catalog maintenance` in the Postman collection. Give it a description with the sequence and the expected results. Make it create its own data | Review |
 | A state or status value | Use an enum, not a string literal | Review |
 | A new `*Exception` class | It extends `CatalogProblemException` | `ArchitectureRulesTest` |
+| A command or a request check | Follow the check order in [api.md](api.md#status-code-glossary). That table is the one source: change it first, then make other documents and contracts match it | Review |
 
 Add each new code to the status table in [api.md](api.md#status-code-glossary).
 

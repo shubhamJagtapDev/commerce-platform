@@ -13,6 +13,7 @@ Do not add cross-service Gradle dependencies, shared domain models, cross-databa
 - `./dev start` — create local configuration and start PostgreSQL, Keycloak, and both services.
 - `./dev test` — run a clean Gradle `check`, including tests, contract checks, architecture boundaries, and secret scanning.
 - `./dev verify` — check database isolation, readiness, APIs, and runtime canaries; services must be running.
+- CI (`.github/workflows/ci.yml`) runs `./gradlew clean check`, `./dev start`, and `./dev verify` on each PR. Read `gh pr checks` before you report a check as not run.
 - `./dev status` / `./dev stop` — inspect or stop the stack.
 - `./gradlew :services:catalog-service:test` — run one service's tests directly when JDK 25 is available.
 - `./dev-order-service start|stop|status|reset|test|verify` — the same for order processing and stripe-mock only. Order-processing slice S1 adds this script; see `docs/architecture/order-processing/lld.md`, section 15.
