@@ -281,9 +281,10 @@ Catalog checks a maintenance request in this order. The first failed check decid
 | 2 | Active maintainer grant | `403`, also when the request is broken |
 | 3 | Body is JSON and at most 256 KiB | `415`, `413` |
 | 4 | Key, parameters, and JSON are readable | `400` |
-| 5 | Product exists | `404` |
-| 6 | Key and version fit | `409` |
-| 7 | Draft values obey the rules | `422` |
+| 5 | Key is not used by another request | `409` |
+| 6 | Product exists | `404` |
+| 7 | Version fits | `409` |
+| 8 | Draft values obey the rules | `422` |
 
 A caller without a grant therefore learns nothing about the request rules. The gateway checks its own size limit before Catalog, so it can return `413` first.
 

@@ -237,8 +237,8 @@ paths:
       description: >-
         Allowed in every product state. The version increases by exactly 1, also when the
         content does not change. The public content does not change. Catalog locks the
-        active maintainer grant, then the product. It checks in this order: the product
-        exists, the key and version fit, the draft values obey the rules.
+        active maintainer grant, then the product. It checks in this order: the key is not used
+        by another request, the product exists, the version fits, the draft values obey the rules.
       security:
         - catalogBearer: []
       parameters:
@@ -294,8 +294,8 @@ paths:
         Allowed for a product that was never published. All content and variants become public in
         one commit, or nothing changes. The version increases by exactly 1. A published or
         withdrawn product returns 409 LIFECYCLE_CONFLICT. Catalog locks the active maintainer
-        grant, then the product. It checks in this order: the product exists, the key and version
-        fit, the state allows publish, the draft is complete.
+        grant, then the product. It checks in this order: the key is not used by another request,
+        the product exists, the version fits, the state allows publish, the draft is complete.
       security:
         - catalogBearer: []
       parameters:

@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -81,26 +82,12 @@ public class ProductCommands {
     @Transactional
     public CommandReceipt replaceDraft(
             CommandRequest request, UUID productId, long expectedVersion, DraftProposal proposal) {
-        // The lock order is always grant, then product.
-        UUID grantId = maintainerCheck.lockActive(request.issuer(), request.subject());
-        Optional<ProductCommandEntity> applied =
-                commands.findByGrantIdAndIdempotencyKey(grantId, request.idempotencyKey());
-        // A retry gets its receipt without a look at the product, which can have changed since.
-        if (applied.isPresent() && applied.get().hasRequestHash(request.requestHash())) {
-            return receipt(applied.get(), true);
-        }
-        ProductEntity product = products.lockById(productId).orElseThrow(ProductNotFoundException::new);
-        // The key belongs to another request. An unknown product is reported before this.
-        if (applied.isPresent()) {
-            throw new IdempotencyConflictException();
-        }
-        if (product.getVersion() != expectedVersion) {
-            throw new VersionConflictException(product.getVersion());
-        }
-        Draft draft = validDraft(proposal);
-        Instant now = now();
-        store.replaceDraft(product, draft, now);
-        return recordCommand(grantId, request, CommandOperation.REPLACE_DRAFT, product, now);
+        return changeProduct(
+                request,
+                productId,
+                expectedVersion,
+                CommandOperation.REPLACE_DRAFT,
+                (product, now) -> store.replaceDraft(product, validDraft(proposal), now));
     }
 
     /**
@@ -109,34 +96,49 @@ public class ProductCommands {
      */
     @Transactional
     public CommandReceipt publish(CommandRequest request, UUID productId, long expectedVersion) {
+        return changeProduct(request, productId, expectedVersion, CommandOperation.PUBLISH, this::publishDraft);
+    }
+
+    /**
+     * The steps of every command on an existing product, inside the transaction of the caller: lock the grant,
+     * answer a used key, lock the product, compare the version, apply the change, record the command.
+     */
+    private CommandReceipt changeProduct(
+            CommandRequest request,
+            UUID productId,
+            long expectedVersion,
+            CommandOperation operation,
+            BiConsumer<ProductEntity, Instant> change) {
         // The lock order is always grant, then product.
         UUID grantId = maintainerCheck.lockActive(request.issuer(), request.subject());
         Optional<ProductCommandEntity> applied =
                 commands.findByGrantIdAndIdempotencyKey(grantId, request.idempotencyKey());
-        // A retry gets its receipt without a look at the product, which can have changed since.
-        if (applied.isPresent() && applied.get().hasRequestHash(request.requestHash())) {
-            return receipt(applied.get(), true);
+        // A used key decides the response without a look at the product: a retry gets its receipt, even if the
+        // product changed since, and another request gets a conflict.
+        if (applied.isPresent()) {
+            return replay(applied.get(), request);
         }
         ProductEntity product = products.lockById(productId).orElseThrow(ProductNotFoundException::new);
-        if (applied.isPresent()) {
-            throw new IdempotencyConflictException();
-        }
         if (product.getVersion() != expectedVersion) {
             throw new VersionConflictException(product.getVersion());
         }
+        Instant now = now();
+        change.accept(product, now);
+        return recordCommand(grantId, request, operation, product, now);
+    }
+
+    private void publishDraft(ProductEntity product, Instant now) {
         // Publishing a product that is already published is a change of a published product: a later slice (COM-40).
         // A withdrawn product can only be reactivated.
         if (product.getState() != ProductState.DRAFT) {
             throw new LifecycleConflictException();
         }
-        Draft draft = store.readDraft(productId);
+        Draft draft = store.readDraft(product.getId());
         List<Violation> missing = PublishPolicy.missingParts(draft);
         if (!missing.isEmpty()) {
             throw new PublicationIncompleteException(missing);
         }
-        Instant now = now();
         store.publish(product, draft, brandNameOf(draft), now);
-        return recordCommand(grantId, request, CommandOperation.PUBLISH, product, now);
     }
 
     /** A complete draft has a brand, and the foreign key of the draft keeps it. */
