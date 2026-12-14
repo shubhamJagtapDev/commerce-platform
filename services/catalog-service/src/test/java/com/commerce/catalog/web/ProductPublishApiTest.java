@@ -1,49 +1,27 @@
 package com.commerce.catalog.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 import com.commerce.catalog.catalogsecurity.models.GrantStatus;
-import java.nio.charset.StandardCharsets;
-import java.sql.Connection;
-import java.sql.PreparedStatement;
-import java.sql.SQLException;
-import java.sql.Timestamp;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.Callable;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import javax.sql.DataSource;
-import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.JwtRequestPostProcessor;
-import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
-/** First publish of a draft, through the Catalog HTTP API with PostgreSQL, and the database rules of public content. */
+/** First publish of a draft: what a maintainer sends and receives, through the Catalog HTTP API. */
 @SpringBootTest(
         properties = {
             "commerce.local-bearer.enabled=false",
@@ -51,43 +29,10 @@ import tools.jackson.databind.ObjectMapper;
         })
 @AutoConfigureMockMvc
 @Testcontainers(disabledWithoutDocker = true)
-class ProductPublishApiTest {
-    private static final String ISSUER = "http://issuer.example";
-    private static final String PRODUCTS = "/api/v1/catalog/maintenance/products";
-    private static final String RUNNING = "c06d9ed6-c9bb-4167-8b88-bc671d7d6885";
-    private static final String STRIDEWELL = "37a75c04-777c-4785-8db6-7723773408bc";
-    private static final String VARIANT = "d0087074-1f29-4ca4-ac87-3582d1770765";
-    private static final String COMPLETE =
-            """
-            {"draft": {
-              "name": "Cloud Runner",
-              "shortDescription": "Everyday running shoe",
-              "brandId": "%s",
-              "categoryId": "%s",
-              "imageUrls": ["https://img.example/front.png"],
-              "longDescription": {"care": {"wash": "cold"}},
-              "optionNames": ["Size", "Colour"],
-              "variants": [
-                {"variantId": "%s", "optionValues": ["M", "Red"], "sellable": true,
-                 "price": {"amount": "800.5", "currency": "INR"}},
-                {"variantId": "%s", "optionValues": ["L", "Red"], "sellable": false}
-              ]
-            }}""".formatted(STRIDEWELL, RUNNING, VARIANT, "0e5f1b52-3b50-4d3b-8a4a-5d4a0a1c2b11");
-
+class ProductPublishApiTest extends ProductPublishTestSupport {
     @Container
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
-
-    @Autowired
-    private MockMvc mvc;
-
-    @Autowired
-    private JdbcTemplate jdbc;
-
-    @Autowired
-    private DataSource dataSource;
-
-    private final ObjectMapper json = new ObjectMapper();
 
     @Test
     void publishMakesTheWholeOfferPublicAndKeepsTheDraft() throws Exception {
@@ -196,71 +141,6 @@ class ProductPublishApiTest {
     }
 
     @Test
-    @Timeout(30)
-    void readerSeesNoPublicContentBeforeTheCommitAndAllOfItAfter() throws Exception {
-        String subject = activeMaintainer();
-        String productId = createdProductId(subject, COMPLETE);
-        int variantsBefore = count("product_variant");
-        jdbc.execute("create function pause_command() returns trigger language plpgsql as"
-                + " $$ begin perform pg_advisory_xact_lock(4242); return new; end $$");
-        jdbc.execute("create trigger pause_command before insert on product_command"
-                + " for each row execute function pause_command()");
-        try (ExecutorService caller = Executors.newSingleThreadExecutor();
-                Connection gate = dataSource.getConnection()) {
-            gate.createStatement().execute("select pg_advisory_lock(4242)");
-            try {
-                // Every write of the publish has happened when the command row waits for the gate.
-                Future<MockHttpServletResponse> command = caller.submit(() -> publish(subject, productId, newKey(), 0));
-                awaitBlockedCommands(1);
-
-                JsonNode before = body(read(subject, productId));
-                assertThat(before.get("state").asString()).isEqualTo("DRAFT");
-                assertThat(before.get("public").isNull()).isTrue();
-                assertThat(count("product_variant")).isEqualTo(variantsBefore);
-
-                gate.createStatement().execute("select pg_advisory_unlock(4242)");
-                assertThat(command.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
-            } finally {
-                // The pool keeps the connection, so the session lock must be released here.
-                gate.createStatement().execute("select pg_advisory_unlock_all()");
-            }
-        } finally {
-            jdbc.execute("drop trigger pause_command on product_command");
-            jdbc.execute("drop function pause_command()");
-        }
-
-        JsonNode after = body(read(subject, productId));
-        assertThat(after.get("state").asString()).isEqualTo("PUBLISHED");
-        assertThat(after.get("public").get("variants")).hasSize(2);
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {"product", "product_variant", "product_command"})
-    void failureAtEachWriteLeavesTheProductADraft(String failingTable) throws Exception {
-        String subject = activeMaintainer();
-        String productId = createdProductId(subject, COMPLETE);
-        String key = newKey();
-        JsonNode draftBefore = body(read(subject, productId));
-        Counts before = counts();
-        String event = "product".equals(failingTable) ? "update" : "insert";
-
-        jdbc.execute("create function fail_write() returns trigger language plpgsql as"
-                + " $$ begin raise exception 'injected failure'; end $$");
-        jdbc.execute("create trigger fail_write before " + event + " on " + failingTable
-                + " for each row execute function fail_write()");
-        try {
-            assertThatThrownBy(() -> publish(subject, productId, key, 0)).hasStackTraceContaining("injected failure");
-        } finally {
-            jdbc.execute("drop trigger fail_write on " + failingTable);
-            jdbc.execute("drop function fail_write()");
-        }
-
-        assertThat(body(read(subject, productId))).isEqualTo(draftBefore);
-        assertThat(counts()).isEqualTo(before);
-        assertThat(publish(subject, productId, key, 0).getStatus()).isEqualTo(200);
-    }
-
-    @Test
     void retryReturnsTheStoredReceiptAndPublishesOnce() throws Exception {
         String subject = activeMaintainer();
         String productId = createdProductId(subject, COMPLETE);
@@ -278,27 +158,6 @@ class ProductPublishApiTest {
     }
 
     @Test
-    void samePublishTwiceAtOnceIsAppliedOnce() throws Exception {
-        String subject = activeMaintainer();
-        String productId = createdProductId(subject, COMPLETE);
-        String key = newKey();
-        int variantsBefore = count("product_variant");
-        List<MockHttpServletResponse> responses = new ArrayList<>();
-
-        try (ExecutorService callers = Executors.newFixedThreadPool(2)) {
-            Callable<MockHttpServletResponse> command = () -> publish(subject, productId, key, 0);
-            for (Future<MockHttpServletResponse> result : callers.invokeAll(List.of(command, command))) {
-                responses.add(result.get(10, TimeUnit.SECONDS));
-            }
-        }
-
-        assertThat(responses).extracting(MockHttpServletResponse::getStatus).containsExactly(200, 200);
-        assertThat(body(responses.get(0))).isEqualTo(body(responses.get(1)));
-        assertThat(count("product_variant")).isEqualTo(variantsBefore + 2);
-        assertThat(body(read(subject, productId)).get("version").asLong()).isEqualTo(1);
-    }
-
-    @Test
     void sameKeyForAnotherRequestIsAConflict() throws Exception {
         String subject = activeMaintainer();
         String productId = createdProductId(subject, COMPLETE);
@@ -307,6 +166,7 @@ class ProductPublishApiTest {
         publish(subject, productId, key, 0);
 
         assertProblem(publish(subject, otherProductId, key, 0), 409, "IDEMPOTENCY_CONFLICT");
+        assertProblem(publish(subject, UUID.randomUUID().toString(), key, 0), 409, "IDEMPOTENCY_CONFLICT");
         assertThat(body(read(subject, otherProductId)).get("state").asString()).isEqualTo("DRAFT");
     }
 
@@ -339,7 +199,7 @@ class ProductPublishApiTest {
     }
 
     @Test
-    void publishChecksTheProductThenTheKeyAndVersionThenTheState() throws Exception {
+    void publishChecksTheProductThenTheVersionThenTheDraft() throws Exception {
         String subject = activeMaintainer();
         String incomplete = createdProductId(subject, draft("\"variants\": [" + sellableVariant() + "]"));
 
@@ -393,97 +253,6 @@ class ProductPublishApiTest {
         assertThat(count("product_variant")).isEqualTo(variantsBefore);
     }
 
-    @Test
-    void grantRevokedWhilePublishWaitsMeansNoChange() throws Exception {
-        String subject = activeMaintainer();
-        String productId = createdProductId(subject, COMPLETE);
-        Counts before = counts();
-
-        try (ExecutorService caller = Executors.newSingleThreadExecutor();
-                Connection revocation = dataSource.getConnection()) {
-            revocation.setAutoCommit(false);
-            update(
-                    revocation,
-                    "update catalog_maintainer_grant set status = 'REVOKED', revoked_at = now() where subject = ?",
-                    subject);
-            Future<MockHttpServletResponse> command = caller.submit(() -> publish(subject, productId, newKey(), 0));
-            awaitBlockedCommands(1);
-            revocation.commit();
-
-            assertProblem(command.get(10, TimeUnit.SECONDS), 403, "FORBIDDEN");
-        }
-        assertThat(counts()).isEqualTo(before);
-        assertThat(jdbc.queryForObject("select state from product where id = ?::uuid", String.class, productId))
-                .isEqualTo("DRAFT");
-    }
-
-    @Test
-    void publishThatWinsTheGrantLockCommitsBeforeALaterRevocation() throws Exception {
-        String subject = activeMaintainer();
-        String productId = createdProductId(subject, COMPLETE);
-
-        assertThat(publish(subject, productId, newKey(), 0).getStatus()).isEqualTo(200);
-        jdbc.update(
-                "update catalog_maintainer_grant set status = 'REVOKED', revoked_at = now() where subject = ?",
-                subject);
-
-        assertThat(jdbc.queryForObject("select state from product where id = ?::uuid", String.class, productId))
-                .isEqualTo("PUBLISHED");
-    }
-
-    @Test
-    void databaseRejectsDeletionOfPublicContent() throws Exception {
-        String productId = publishedProduct();
-
-        assertRejected("delete from product_variant where product_id = ?::uuid", productId);
-        assertThatThrownBy(() -> jdbc.update("delete from product where id = ?::uuid", productId))
-                .hasMessageContaining("a published product cannot be deleted");
-        assertRejected("delete from product_variant where product_id = ?::uuid and sellable", productId);
-    }
-
-    @Test
-    void databaseRejectsAChangeOfTheIdentityOrOptionsOfAPublicVariant() throws Exception {
-        String productId = publishedProduct();
-
-        assertRejected(
-                "update product_variant set variant_id = gen_random_uuid() where product_id = ?::uuid", productId);
-        assertRejected("update product_variant set option_values = '{XL,Red}' where product_id = ?::uuid", productId);
-        assertRejected(
-                "update product_variant set option_names = '{Width,Colour}' where product_id = ?::uuid", productId);
-        assertThat(jdbc.update(
-                        "update product_variant set price = 900 where product_id = ?::uuid and sellable", productId))
-                .isEqualTo(1);
-    }
-
-    @Test
-    void databaseRejectsAReturnToDraftAndAPublishedProductWithoutASellableVariant() throws Exception {
-        String productId = publishedProduct();
-
-        assertRejected("update product set state = 'DRAFT' where id = ?::uuid", productId);
-        assertRejected(
-                "update product set state = 'DRAFT', name = null, short_description = null, brand_id = null,"
-                        + " brand_name = null, category_id = null, image_urls = null, first_published_at = null"
-                        + " where id = ?::uuid",
-                productId);
-        assertRejected(
-                "update product_variant set sellable = false where product_id = ?::uuid and sellable", productId);
-    }
-
-    @Test
-    void databaseRejectsAPublishedProductThatHasNoVariant() {
-        UUID productId = UUID.randomUUID();
-        jdbc.update(
-                "insert into product (id, state, version, created_at, updated_at) values (?, 'DRAFT', 0, now(), now())",
-                productId);
-
-        assertThatThrownBy(() -> jdbc.update("""
-                        update product set state = 'PUBLISHED', name = 'A', short_description = 'B', brand_id = ?::uuid,
-                            brand_name = 'Stridewell', category_id = ?::uuid, image_urls = '{}',
-                            first_published_at = now() where id = ?
-                        """, STRIDEWELL, RUNNING, productId))
-                .hasMessageContaining("no sellable variant");
-    }
-
     private void assertIncomplete(String subject, String productId, List<String> expected) throws Exception {
         Counts before = counts();
 
@@ -502,136 +271,5 @@ class ProductPublishApiTest {
         assertThat(product.get("state").asString()).isEqualTo("DRAFT");
         assertThat(product.get("version").asLong()).isZero();
         assertThat(product.get("public").isNull()).isTrue();
-    }
-
-    private String publishedProduct() throws Exception {
-        String subject = activeMaintainer();
-        String productId = createdProductId(subject, COMPLETE);
-        assertThat(publish(subject, productId, newKey(), 0).getStatus()).isEqualTo(200);
-        return productId;
-    }
-
-    private void assertRejected(String sql, String productId) {
-        assertThatThrownBy(() -> jdbc.update(sql, productId)).isInstanceOf(Exception.class);
-        assertThat(jdbc.queryForObject("select state from product where id = ?::uuid", String.class, productId))
-                .isEqualTo("PUBLISHED");
-    }
-
-    private MockHttpServletResponse publish(String subject, String productId, String key, long expectedVersion)
-            throws Exception {
-        return publishRaw(subject, productId, key, "{\"expectedVersion\": " + expectedVersion + "}");
-    }
-
-    private MockHttpServletResponse publishRaw(String subject, String productId, String key, String request)
-            throws Exception {
-        return mvc.perform(post(PRODUCTS + "/" + productId + "/publish")
-                        .with(token(subject))
-                        .header("Idempotency-Key", key)
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andReturn()
-                .getResponse();
-    }
-
-    private String createdProductId(String subject, String request) throws Exception {
-        MockHttpServletResponse response = mvc.perform(post(PRODUCTS)
-                        .with(token(subject))
-                        .header("Idempotency-Key", newKey())
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .content(request))
-                .andReturn()
-                .getResponse();
-        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(201);
-        return body(response).get("productId").asString();
-    }
-
-    private MockHttpServletResponse read(String subject, String productId) throws Exception {
-        return mvc.perform(get(PRODUCTS + "/" + productId).with(token(subject)))
-                .andReturn()
-                .getResponse();
-    }
-
-    private JsonNode body(MockHttpServletResponse response) throws Exception {
-        return json.readTree(response.getContentAsString(StandardCharsets.UTF_8));
-    }
-
-    private void assertProblem(MockHttpServletResponse response, int status, String code) throws Exception {
-        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(status);
-        assertThat(response.getContentType()).startsWith("application/problem+json");
-        assertThat(body(response).get("code").asString()).isEqualTo(code);
-    }
-
-    private void awaitBlockedCommands(int expected) {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-        while (System.nanoTime() < deadline) {
-            Integer blocked = jdbc.queryForObject(
-                    "select count(*) from pg_stat_activity where cardinality(pg_blocking_pids(pid)) > 0",
-                    Integer.class);
-            if (blocked != null && blocked >= expected) {
-                return;
-            }
-            Thread.onSpinWait();
-        }
-        throw new AssertionError("The commands did not wait for a lock");
-    }
-
-    private static void update(Connection connection, String sql, String parameter) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement(sql)) {
-            statement.setString(1, parameter);
-            assertThat(statement.executeUpdate()).isEqualTo(1);
-        }
-    }
-
-    private static String draft(String fields) {
-        return "{\"draft\": {\"categoryId\": \"" + RUNNING + "\", " + fields + "}}";
-    }
-
-    private static String sellableVariant() {
-        return "{\"variantId\": \"" + UUID.randomUUID() + "\", \"optionValues\": [], \"sellable\": true,"
-                + " \"price\": {\"amount\": \"10.00\", \"currency\": \"INR\"}}";
-    }
-
-    private static String noPriceVariant() {
-        return "{\"variantId\": \"" + UUID.randomUUID() + "\", \"optionValues\": [], \"sellable\": true}";
-    }
-
-    private static String newKey() {
-        return UUID.randomUUID().toString();
-    }
-
-    private Counts counts() {
-        return new Counts(
-                count("product"),
-                count("product_draft"),
-                count("product_draft_variant"),
-                count("product_variant"),
-                count("product_command"));
-    }
-
-    private int count(String table) {
-        Integer rows = jdbc.queryForObject("select count(*) from " + table, Integer.class);
-        return rows == null ? 0 : rows;
-    }
-
-    private record Counts(int products, int drafts, int draftVariants, int publicVariants, int commands) {}
-
-    private String activeMaintainer() {
-        String subject = "maintainer-" + UUID.randomUUID();
-        insertGrant(subject, GrantStatus.ACTIVE);
-        return subject;
-    }
-
-    private void insertGrant(String subject, GrantStatus status) {
-        Timestamp now = Timestamp.from(Instant.now());
-        @Nullable Timestamp revokedAt = status == GrantStatus.REVOKED ? now : null;
-        jdbc.update("""
-                insert into catalog_maintainer_grant
-                    (id, issuer, subject, status, version, created_at, updated_at, revoked_at)
-                values (?, ?, ?, ?, 0, ?, ?, ?)
-                """, UUID.randomUUID(), ISSUER, subject, status.name(), now, now, revokedAt);
-    }
-
-    private JwtRequestPostProcessor token(String subject) {
-        return jwt().jwt(token -> token.issuer(ISSUER).subject(subject));
     }
 }
