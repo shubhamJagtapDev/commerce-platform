@@ -10,6 +10,7 @@ deployment/local/generated/
 docs/product/acceptance/evidence/generated/
 docs/product
 docs/prompts
-agents/
+/agents/
 docs/product/AGENTS.md
+codex-created
 gemini-created
