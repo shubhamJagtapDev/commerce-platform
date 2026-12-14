@@ -1,5 +1,5 @@
 $kind: http-request
-order: 2960
+order: 4000
 url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}/publish"
 method: POST
 settings:
@@ -8,10 +8,10 @@ settings:
 headers:
   Content-Type: application/json
   Idempotency-Key: "{{publishKey}}"
-  Authorization: "Bearer {{copiedAccessToken}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
 body:
   type: json
-  content: '{"expectedVersion":2}'
+  content: '{"expectedVersion":1}'
 scripts:
   - type: beforeRequest
     language: text/javascript
@@ -25,7 +25,7 @@ scripts:
         const receipt = pm.response.json();
         pm.expect(receipt.operation).to.eql('PUBLISH');
         pm.expect(receipt.state).to.eql('PUBLISHED');
-        pm.expect(receipt.version).to.eql(3);
+        pm.expect(receipt.version).to.eql(2);
         pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false);
         pm.variables.set('publishReceipt', JSON.stringify(receipt));
       });

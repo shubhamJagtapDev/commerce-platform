@@ -1,0 +1,9 @@
+$kind: collection
+description: |-
+  Reference data for a draft. The requests are independent.
+
+  | Request | Expected |
+  |---|---|
+  | 01 List categories | 200, one page in ID order |
+  | 02 List brands | 200, one page in ID order |
+order: 1000

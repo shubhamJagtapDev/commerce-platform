@@ -1,3 +1,3 @@
 $kind: collection
-description: Unauthenticated health checks from both OpenAPI contracts.
+description: Unauthenticated health checks from both OpenAPI contracts, and the Keycloak provider metadata. The requests are independent.
 order: 1000

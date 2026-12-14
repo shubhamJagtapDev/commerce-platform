@@ -1,4 +1,22 @@
 $kind: collection
 name: 05 - Local maintainer bearer access
-description: Run the folder in order against an explicitly enabled local stack.
+description: |-
+  Authentication checks for the local maintainer: login, refusal, and logout. Catalog commands are in `07 - Catalog maintenance`.
+
+  **Before you run**
+
+  1. Start the stack: `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev start`.
+  2. Select the `Commerce Platform - Local` environment.
+  3. Set `localMaintainerClientSecret` and `fixtureMaintainerPassword` from `.env`.
+  4. Set `fixtureCustomerPassword` from `.env`.
+
+  **Run** the whole folder in order. Do not send one request by itself; the tokens last for one run.
+
+  | Requests | What they prove |
+  |---|---|
+  | 01-02 | A login works through the gateway |
+  | 03-05 | Forged headers, a bad signature, and a customer login are refused |
+  | 06 | A second login is independent |
+  | 07-11 | After logout, the first token and refresh are refused; repeat logout succeeds |
+  | 12-13 | The second login still works, then logs out |
 order: 5000

@@ -1,0 +1,53 @@
+$kind: collection
+name: 07 - Catalog maintenance
+description: |-
+  Catalog maintainer commands and reads, through the gateway. There is one folder for each command.
+
+  **Before you run**
+
+  1. Start the stack: `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev start`.
+  2. Select the `Commerce Platform - Local` environment.
+  3. Set `localMaintainerClientSecret` and `fixtureMaintainerPassword` from `.env`.
+
+  **Token.** You do not send a login request. A script on this folder gets a maintainer token before the first request. The token stays in memory and is not saved.
+
+  **Run.** Run this folder, or one folder in it, with the Collection Runner. Each folder is independent. A request that uses a product ID needs the earlier requests in its folder.
+
+  | Folder | What it proves |
+  |---|---|
+  | 01 - Categories and brands | The maintainer reads the reference data |
+  | 02 - Create draft | `POST /products` and the draft reads |
+  | 03 - Replace draft | `PUT /products/{id}/draft` |
+  | 04 - Publish draft | `POST /products/{id}/publish` |
+
+  **New command.** Add the next numbered folder. Give it a description with the sequence, and make it create its own data.
+scripts:
+  - type: http:beforeRequest
+    language: text/javascript
+    code: |-
+      // Gets one maintainer token for the run. The token stays in run-local variables.
+      if (!pm.variables.get('maintainerAccessToken')) {
+        const credentials = 'identity-access-local-maintainer:' + pm.variables.get('localMaintainerClientSecret');
+        pm.sendRequest({
+          url: pm.variables.replaceIn('{{keycloakBaseUrl}}/realms/{{realm}}/protocol/openid-connect/token'),
+          method: 'POST',
+          header: { Authorization: 'Basic ' + btoa(credentials) },
+          body: {
+            mode: 'urlencoded',
+            urlencoded: [
+              { key: 'grant_type', value: 'password' },
+              { key: 'username', value: 'synthetic-maintainer' },
+              { key: 'password', value: pm.variables.get('fixtureMaintainerPassword') }
+            ]
+          }
+        }, (error, response) => {
+          if (error || response.code !== 200) {
+            pm.test('Keycloak issued a maintainer token', function () {
+              pm.expect.fail('No token. Check that local bearer access is enabled and the two secrets are set.');
+            });
+            return;
+          }
+          pm.variables.set('maintainerAccessToken', response.json().access_token);
+        });
+      }
+order: 7000

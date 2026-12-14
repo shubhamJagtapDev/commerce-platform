@@ -1,5 +1,5 @@
 $kind: http-request
-order: 2940
+order: 2000
 url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}/publish"
 method: POST
 settings:
@@ -8,10 +8,10 @@ settings:
 headers:
   Content-Type: application/json
   Idempotency-Key: "{{incompletePublishKey}}"
-  Authorization: "Bearer {{copiedAccessToken}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
 body:
   type: json
-  content: '{"expectedVersion":1}'
+  content: '{"expectedVersion":0}'
 scripts:
   - type: beforeRequest
     language: text/javascript

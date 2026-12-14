@@ -1,12 +1,12 @@
 $kind: http-request
-order: 2970
+order: 5000
 url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}"
 method: GET
 settings:
   disableCookies: true
   followRedirects: false
 headers:
-  Authorization: "Bearer {{copiedAccessToken}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
 scripts:
   - type: afterResponse
     language: text/javascript

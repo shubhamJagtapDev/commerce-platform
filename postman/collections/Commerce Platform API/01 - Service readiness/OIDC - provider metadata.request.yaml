@@ -10,4 +10,4 @@ scripts:
       pm.test('publishes authorization and token endpoints', function () { pm.expect(metadata.authorization_endpoint).to.be.a('string'); pm.expect(metadata.token_endpoint).to.be.a('string'); });
       pm.test('supports S256 PKCE', function () { pm.expect(metadata.code_challenge_methods_supported).to.include('S256'); });
     language: text/javascript
-order: 1000
+order: 5000

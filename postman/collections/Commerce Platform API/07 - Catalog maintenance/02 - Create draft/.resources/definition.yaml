@@ -1,0 +1,13 @@
+$kind: collection
+description: |-
+  `POST /api/v1/catalog/maintenance/products`, and the reads of the draft. Run in order.
+
+  | Request | Expected |
+  |---|---|
+  | 01 Create a private draft | 201, version 0 |
+  | 02 Retry the creation with the same key | 201, same receipt, `Idempotency-Replayed: true` |
+  | 03 Reject the same key with another request | 409 `IDEMPOTENCY_CONFLICT` |
+  | 04 Reject an invalid draft with a field list | 422 `DRAFT_INVALID` |
+  | 05 Read the private draft | 200, `DRAFT`, no public content |
+  | 06 List the draft products | 200, `DRAFT` products in ID order |
+order: 2000

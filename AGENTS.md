@@ -4,7 +4,7 @@
 
 This Java 25 Gradle monorepo contains Spring Boot services under `services/`: `identity-access-service` and `catalog-service`. Each owns `src/main/java`, resources and Flyway migrations under `src/main/resources`, tests in `src/test/java`, its build, container, and PostgreSQL database. Wire contracts live in `contracts/`; deployment assets in `deployment/`; checks in `scripts/`; guidance in `docs/`.
 
-The Catalog gateway runs inside `identity-access-service`: package `edgegateway`, routes under `commerce.gateway.routes` in `application.yml`. A new route also changes the gateway `SecurityConfiguration`, the route counts in `./dev`, both OpenAPI contracts, and the Postman collection. Catalog tickets also follow "Rules for every catalog ticket" in `docs/architecture/product-catalog/design.md`.
+The Catalog gateway runs inside `identity-access-service`: package `edgegateway`, routes under `commerce.gateway.routes` in `application.yml`. A new route also changes the gateway `SecurityConfiguration`, the route counts in `./dev`, both OpenAPI contracts, and the Postman collection. In Postman, each catalog command has its own folder, with a description, under `07 - Catalog maintenance`. Catalog tickets also follow "Rules for every catalog ticket" in `docs/architecture/product-catalog/design.md`.
 
 Do not add cross-service Gradle dependencies, shared domain models, cross-database joins, or shared migrations. Keep application classes in service root packages and organize by business capability, not global framework packages.
 

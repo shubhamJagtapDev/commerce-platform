@@ -16,6 +16,9 @@ scripts:
       const location = pm.response.headers.get('Location');
       const expectedAuthBase = pm.variables.replaceIn('{{keycloakBaseUrl}}/realms/{{realm}}/protocol/openid-connect/auth');
       pm.test('redirect targets the configured Keycloak realm', function () { pm.expect(location).to.include(expectedAuthBase); });
+      pm.test('authorization request uses code flow', function () { pm.expect(location).to.include('response_type=code'); });
+      pm.test('authorization request uses S256 PKCE', function () { pm.expect(location).to.include('code_challenge_method=S256'); });
+      pm.test('authorization request asks for openid and roles', function () { pm.expect(new URL(location).searchParams.get('scope').split(' ')).to.include.members(['openid', 'roles']); });
       pm.collectionVariables.set('authorizationUrl', location);
     language: text/javascript
 settings:

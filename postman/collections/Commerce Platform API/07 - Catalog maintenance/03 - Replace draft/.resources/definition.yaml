@@ -1,0 +1,11 @@
+$kind: collection
+description: |-
+  `PUT /api/v1/catalog/maintenance/products/{id}/draft`. Run in order.
+
+  | Request | Expected |
+  |---|---|
+  | 01 Set up a new draft | 201, version 0 |
+  | 02 Replace the private draft | 200, version 1 |
+  | 03 Reject an edit of an old version | 409 `VERSION_CONFLICT` |
+  | 04 Retry the replacement with the same key | 200, same receipt, `Idempotency-Replayed: true` |
+order: 3000

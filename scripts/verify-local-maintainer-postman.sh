@@ -37,4 +37,5 @@ PY
 
 postman collection run 'postman/collections/Commerce Platform API' \
   -i '05 - Local maintainer bearer access' \
+  -i '07 - Catalog maintenance' \
   -e "$runtime_environment" --no-report-events --timeout-request 5000 --bail

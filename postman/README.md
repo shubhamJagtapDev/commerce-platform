@@ -61,10 +61,11 @@ The [BFF runbook](../docs/development/gate2-bff-local-runbook.md#customer-owners
 2. Set the local `localMaintainerClientSecret` value from `IDENTITY_LOCAL_BEARER_CLIENT_SECRET` in `.env`.
 3. Set the local maintainer and customer fixture password values from `.env`.
 4. Run `05 - Local maintainer bearer access` in collection order with the local environment.
+5. Run `07 - Catalog maintenance`, or one folder in it, for the catalog commands.
 
-The folder gets two separate Keycloak logins. It commits a Catalog probe through the gateway. Requests `02c` to `02h` are the COM-33 demonstration: create a private draft, retry with the same key, reject another request with that key, reject an invalid draft, read the draft, and list it. The folder then logs out the first login, and tries its copied access token before it expires. It also verifies that the first login cannot refresh and that the second login can still commit a probe. The runner keeps tokens in run-local variables.
+Folder `05` gets two separate Keycloak logins. It commits a Catalog probe through the gateway. The folder then logs out the first login, and tries its copied access token before it expires. It also verifies that the first login cannot refresh and that the second login can still commit a probe. The runner keeps tokens in run-local variables.
 
-Run the same assertions from the repository root with:
+Run folders `05` and `07` from the repository root with:
 
 ```sh
 scripts/verify-local-maintainer-postman.sh
@@ -75,6 +76,12 @@ The script uses a temporary local environment file and disables run reporting. T
 Start with `./dev start` to return to the default BFF path. The local Keycloak provider denies password logins in this mode. The bootstrap also disables any previously enabled local password client. The `stg` and `prd` profiles reject local bearer enablement.
 
 Run `scripts/verify-local-maintainer-runtime.py` against the enabled Docker stack to verify grant denial and logout across restarts. This verification temporarily changes the synthetic Catalog grant and restarts Keycloak, Identity Access, and Catalog. Run it without concurrent use of the synthetic fixture.
+
+## Catalog maintenance folders
+
+`07 - Catalog maintenance` has one folder for each command. A script on the folder gets a maintainer token, so you do not send a login request. The token stays in run-local variables. The script does not log out; the local Keycloak session expires by itself.
+
+Each folder creates the data that it needs. Run a folder with the Collection Runner. The description of each folder gives the sequence and the expected results. A new command gets the next numbered folder with its own description.
 
 ## COM-86 local customer ownership
 
