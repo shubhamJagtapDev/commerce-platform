@@ -40,7 +40,7 @@ public final class DraftRules {
         List<String> imageUrls = check.imageUrls(proposal.imageUrls());
         String longDescription = check.longDescription(proposal.longDescription());
         List<String> optionNames = check.optionNames(proposal.optionNames());
-        List<Draft.Variant> variants =
+        List<Variant> variants =
                 check.variants(proposal.variants(), proposal.optionNames().size());
 
         if (categoryId == null || !check.violations.isEmpty()) {
@@ -178,7 +178,7 @@ public final class DraftRules {
             return names;
         }
 
-        private List<Draft.Variant> variants(List<DraftProposal.@Nullable Variant> values, int optionCount) {
+        private List<Variant> variants(List<DraftProposal.@Nullable Variant> values, int optionCount) {
             if (values.isEmpty()) {
                 reject("variants", ViolationCode.REQUIRED);
                 return List.of();
@@ -189,7 +189,7 @@ public final class DraftRules {
             }
             Set<UUID> seenIds = new HashSet<>();
             Set<List<String>> seenOptions = new HashSet<>();
-            List<Draft.Variant> variants = new ArrayList<>();
+            List<Variant> variants = new ArrayList<>();
             for (int index = 0; index < values.size(); index++) {
                 String field = "variants[" + index + "]";
                 DraftProposal.Variant value = values.get(index);
@@ -210,7 +210,7 @@ public final class DraftRules {
                 }
                 Money price = value.price() == null ? null : price(field + ".price", value.price());
                 if (variantId != null && optionValues != null && value.sellable() != null) {
-                    variants.add(new Draft.Variant(variantId, optionValues, value.sellable(), price));
+                    variants.add(new Variant(variantId, optionValues, value.sellable(), price));
                 }
             }
             return variants;

@@ -24,14 +24,4 @@ public record Draft(
         optionNames = List.copyOf(optionNames);
         variants = List.copyOf(variants);
     }
-
-    public record Variant(
-            UUID variantId,
-            List<String> optionValues,
-            boolean sellable,
-            @Nullable Money price) {
-        public Variant {
-            optionValues = List.copyOf(optionValues);
-        }
-    }
 }

@@ -14,9 +14,11 @@ public enum ProblemCode {
     PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "Product not found"),
     VERSION_CONFLICT(HttpStatus.CONFLICT, "Version conflict"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "Idempotency conflict"),
+    LIFECYCLE_CONFLICT(HttpStatus.CONFLICT, "The product state does not allow this command"),
     REQUEST_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "Request too large"),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported media type"),
-    DRAFT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The draft has invalid values");
+    DRAFT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The draft has invalid values"),
+    PUBLICATION_INCOMPLETE(HttpStatus.UNPROCESSABLE_CONTENT, "The draft is not complete");
 
     private final HttpStatus status;
     private final String title;

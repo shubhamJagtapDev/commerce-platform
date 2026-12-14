@@ -1,0 +1,29 @@
+$kind: http-request
+order: 2940
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}/publish"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{incompletePublishKey}}"
+  Authorization: "Bearer {{copiedAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":1}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('incompletePublishKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The incomplete draft is refused with a field list', function () {
+        pm.response.to.have.status(422);
+        const problem = pm.response.json();
+        pm.expect(problem.code).to.eql('PUBLICATION_INCOMPLETE');
+        pm.expect(problem.violations).to.deep.include({ field: 'shortDescription', code: 'REQUIRED' });
+        pm.expect(problem.violations).to.deep.include({ field: 'brandId', code: 'REQUIRED' });
+      });

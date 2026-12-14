@@ -38,6 +38,8 @@ public class SecurityConfiguration {
                         .authenticated()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/catalog/maintenance/products/{productId}/draft")
                         .authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/catalog/maintenance/products/{productId}/publish")
+                        .authenticated()
                         .anyRequest()
                         .denyAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer

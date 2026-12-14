@@ -722,7 +722,7 @@ class ProductDraftApiTest {
     }
 
     @Test
-    void replaceChecksTheProductThenTheKeyAndVersionThenTheDraft() throws Exception {
+    void replaceChecksTheKeyThenTheProductAndVersionThenTheDraft() throws Exception {
         String subject = activeMaintainer();
         String productId = createdProductId(subject, COMPLETE);
         String usedKey = newKey();
@@ -732,7 +732,7 @@ class ProductDraftApiTest {
         Counts before = counts();
 
         assertProblem(replace(subject, unknown, newKey(), replacement(0, invalid)), 404, "PRODUCT_NOT_FOUND");
-        assertProblem(replace(subject, unknown, usedKey, replacement(0, COMPLETE)), 404, "PRODUCT_NOT_FOUND");
+        assertProblem(replace(subject, unknown, usedKey, replacement(0, COMPLETE)), 409, "IDEMPOTENCY_CONFLICT");
         assertProblem(replace(subject, productId, usedKey, replacement(0, invalid)), 409, "IDEMPOTENCY_CONFLICT");
         assertProblem(replace(subject, productId, newKey(), replacement(0, invalid)), 409, "VERSION_CONFLICT");
         assertProblem(replace(subject, productId, newKey(), replacement(1, invalid)), 422, "DRAFT_INVALID");

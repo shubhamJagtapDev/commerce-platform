@@ -17,9 +17,9 @@ record ProductResponse(
         DraftResponse draft,
 
         @Schema(description = "Null before the first publish.") @JsonProperty("public") @Nullable
-        DraftResponse publicContent) {
+        PublicResponse publicContent) {
 
-    /** Publish does not exist yet, so no product has public content. */
+    /** The public content is present from the first publish. */
     static ProductResponse of(ProductView product) {
         return new ProductResponse(
                 product.productId(),
@@ -27,6 +27,6 @@ record ProductResponse(
                 product.version(),
                 product.firstPublishedAt(),
                 DraftResponse.of(product.draft()),
-                null);
+                product.publicContent() == null ? null : PublicResponse.of(product.publicContent()));
     }
 }

@@ -134,12 +134,55 @@ public class ProductsController {
         CommandRequestReader.Command<ReplaceDraftRequest> command =
                 requestReader.read(httpRequest, authentication, ReplaceDraftRequest.class);
         UUID id = parseProductId(productId);
-        Long expectedVersion = command.body().expectedVersion();
-        if (expectedVersion == null || expectedVersion < 0) {
-            throw new InvalidRequestException("The expected version is missing or negative");
-        }
+        long expectedVersion = requireVersion(command.body().expectedVersion());
         DraftRequest draft = requireDraft(command.body().draft());
         CommandReceipt receipt = commands.replaceDraft(command.request(), id, expectedVersion, draft.toProposal());
+        return receiptResponse(ResponseEntity.ok(), receipt);
+    }
+
+    @PostMapping("/{productId}/publish")
+    @Operation(
+            summary = "Publish the complete draft of one version",
+            description = "All content and variants become public together, or nothing changes. Safe to retry: the"
+                    + " same key with the same bytes returns the same receipt.")
+    @Parameter(
+            name = "Idempotency-Key",
+            in = ParameterIn.HEADER,
+            required = true,
+            description = "A new random key for each new command.",
+            schema = @Schema(type = "string", pattern = "^[A-Za-z0-9_-]{16,128}$"))
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            required = true,
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = PublishProductRequest.class)))
+    @ApiResponse(
+            responseCode = "200",
+            description = "The product is published and the version increased by one.",
+            useReturnTypeSchema = true,
+            headers = @Header(name = REPLAYED_HEADER, description = "true on a retry. Otherwise absent."))
+    @ApiResponse(responseCode = "404", description = "No product has this ID.", content = @Content)
+    @ApiResponse(
+            responseCode = "409",
+            description = "The version is old (the problem has currentVersion), the key was used for another request,"
+                    + " or the product state does not allow publish (LIFECYCLE_CONFLICT).",
+            content = @Content)
+    @ApiResponse(responseCode = "413", description = "The body is over 256 KiB.", content = @Content)
+    @ApiResponse(responseCode = "415", description = "The body is not JSON.", content = @Content)
+    @ApiResponse(
+            responseCode = "422",
+            description = "The draft is not complete. The violations list names each missing field.",
+            content = @Content)
+    ResponseEntity<ReceiptResponse> publish(
+            @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId,
+            JwtAuthenticationToken authentication,
+            @Parameter(hidden = true) HttpServletRequest httpRequest) {
+        CommandRequestReader.Command<PublishProductRequest> command =
+                requestReader.read(httpRequest, authentication, PublishProductRequest.class);
+        UUID id = parseProductId(productId);
+        CommandReceipt receipt = commands.publish(
+                command.request(), id, requireVersion(command.body().expectedVersion()));
         return receiptResponse(ResponseEntity.ok(), receipt);
     }
 
@@ -191,6 +234,13 @@ public class ProductsController {
 
     private static UUID parseProductId(String productId) {
         return UuidText.parse(productId).orElseThrow(() -> new InvalidRequestException("The product ID is malformed"));
+    }
+
+    private static long requireVersion(@Nullable Long expectedVersion) {
+        if (expectedVersion == null || expectedVersion < 0) {
+            throw new InvalidRequestException("The expected version is missing or negative");
+        }
+        return expectedVersion;
     }
 
     private static DraftRequest requireDraft(@Nullable DraftRequest draft) {
