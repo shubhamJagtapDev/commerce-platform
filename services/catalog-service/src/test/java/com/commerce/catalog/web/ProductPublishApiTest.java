@@ -54,17 +54,15 @@ class ProductPublishApiTest extends ProductPublishTestSupport {
     @Test
     void brandRenameWaitsForPublishEvenWithoutADraftChange() throws Exception {
         String subject = activeMaintainer();
-        String id = publishedProduct(subject);
-        jdbc.update("update brand set name = 'New Stride' where id = ?::uuid", STRIDEWELL);
-        try {
-            assertThat(body(read(subject, id)).at("/public/brandName").asString())
-                    .isEqualTo("Stridewell");
-            assertThat(publish(subject, id, newKey(), 1).getStatus()).isEqualTo(200);
-            assertThat(body(read(subject, id)).at("/public/brandName").asString())
-                    .isEqualTo("New Stride");
-        } finally {
-            jdbc.update("update brand set name = 'Stridewell' where id = ?::uuid", STRIDEWELL);
-        }
+        UUID brandId = UUID.randomUUID();
+        jdbc.update("insert into brand (id, name) values (?, 'Original Stride')", brandId);
+        String id = createdProductId(subject, COMPLETE.replace(STRIDEWELL, brandId.toString()));
+        assertThat(publish(subject, id, newKey(), 0).getStatus()).isEqualTo(200);
+
+        jdbc.update("update brand set name = 'New Stride' where id = ?", brandId);
+        assertThat(body(read(subject, id)).at("/public/brandName").asString()).isEqualTo("Original Stride");
+        assertThat(publish(subject, id, newKey(), 1).getStatus()).isEqualTo(200);
+        assertThat(body(read(subject, id)).at("/public/brandName").asString()).isEqualTo("New Stride");
     }
 
     @Test

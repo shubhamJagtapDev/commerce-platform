@@ -46,25 +46,10 @@ class ProductPublishAtomicityTest extends ProductPublishTestSupport {
         String changed = COMPLETE.replace("Cloud Runner", "New Runner")
                 .replace("800.5", "950.00")
                 .replace(VARIANT, "fa7ed7ec-c88e-4c7b-aafa-b64ca419c165");
-        try (ExecutorService writer = Executors.newSingleThreadExecutor()) {
-            for (int round = 0; round < 10; round++) {
-                long version = 2L * round + 2;
-                replace(subject, id, version - 1, round % 2 == 0 ? changed : COMPLETE);
-                JsonNode edited = body(read(subject, id));
-                JsonNode oldOffer = edited.get("public");
-                ObjectNode newOffer = (ObjectNode) edited.get("draft");
-                newOffer.put("brandName", "Stridewell");
-
-                var command = writer.submit(() -> publish(subject, id, newKey(), version));
-                do {
-                    JsonNode product = body(read(subject, id));
-                    long observed = product.get("version").asLong();
-                    assertThat(observed).isIn(version, version + 1);
-                    assertThat(product.get("public")).isEqualTo(observed == version ? oldOffer : newOffer);
-                } while (!command.isDone());
-                assertThat(command.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
-                assertThat(body(read(subject, id)).get("public")).isEqualTo(newOffer);
-            }
+        for (int round = 0; round < 10; round++) {
+            long version = 2L * round + 2;
+            replace(subject, id, version - 1, round % 2 == 0 ? changed : COMPLETE);
+            publishAndCheckReads(subject, id, version);
         }
     }
 
@@ -73,6 +58,13 @@ class ProductPublishAtomicityTest extends ProductPublishTestSupport {
     void readerSeesNoPublicContentBeforeTheCommitAndAllOfItAfter() throws Exception {
         String subject = activeMaintainer();
         String productId = createdProductId(subject, COMPLETE);
+        publishAndCheckReads(subject, productId, 0);
+    }
+
+    private void publishAndCheckReads(String subject, String productId, long version) throws Exception {
+        JsonNode before = body(read(subject, productId));
+        ObjectNode newOffer = (ObjectNode) before.get("draft").deepCopy();
+        newOffer.put("brandName", "Stridewell");
         int variantsBefore = count("product_variant");
         jdbc.execute("create function pause_command() returns trigger language plpgsql as"
                 + " $$ begin perform pg_advisory_xact_lock(4242); return new; end $$");
@@ -83,15 +75,20 @@ class ProductPublishAtomicityTest extends ProductPublishTestSupport {
             gate.createStatement().execute("select pg_advisory_lock(4242)");
             try {
                 // Every write of the publish has happened when the command row waits for the gate.
-                Future<MockHttpServletResponse> command = caller.submit(() -> publish(subject, productId, newKey(), 0));
+                Future<MockHttpServletResponse> command =
+                        caller.submit(() -> publish(subject, productId, newKey(), version));
                 awaitBlockedCommands(1);
 
-                JsonNode before = body(read(subject, productId));
-                assertThat(before.get("state").asString()).isEqualTo("DRAFT");
-                assertThat(before.get("public").isNull()).isTrue();
+                assertThat(body(read(subject, productId))).isEqualTo(before);
                 assertThat(count("product_variant")).isEqualTo(variantsBefore);
 
                 gate.createStatement().execute("select pg_advisory_unlock(4242)");
+                do {
+                    JsonNode product = body(read(subject, productId));
+                    long observed = product.get("version").asLong();
+                    assertThat(observed).isIn(version, version + 1);
+                    assertThat(product.get("public")).isEqualTo(observed == version ? before.get("public") : newOffer);
+                } while (!command.isDone());
                 assertThat(command.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
             } finally {
                 // The pool keeps the connection, so the session lock must be released here.
@@ -104,7 +101,7 @@ class ProductPublishAtomicityTest extends ProductPublishTestSupport {
 
         JsonNode after = body(read(subject, productId));
         assertThat(after.get("state").asString()).isEqualTo("PUBLISHED");
-        assertThat(after.get("public").get("variants")).hasSize(2);
+        assertThat(after.get("public")).isEqualTo(newOffer);
     }
 
     @ParameterizedTest
