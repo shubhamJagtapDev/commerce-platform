@@ -92,7 +92,7 @@ public class ProductCommands {
 
     /**
      * Publishes the draft of one version: all content and variants become public in this transaction, or nothing
-     * changes. Only a product that was never published can be published here.
+     * changes. The same command publishes later edits.
      */
     @Transactional
     public CommandReceipt publish(CommandRequest request, UUID productId, long expectedVersion) {
@@ -128,9 +128,8 @@ public class ProductCommands {
     }
 
     private void publishDraft(ProductEntity product, Instant now) {
-        // Publishing a product that is already published is a change of a published product: a later slice (COM-40).
         // A withdrawn product can only be reactivated.
-        if (product.getState() != ProductState.DRAFT) {
+        if (product.getState() == ProductState.WITHDRAWN) {
             throw new LifecycleConflictException();
         }
         Draft draft = store.readDraft(product.getId());

@@ -2,6 +2,7 @@ package com.commerce.catalog.persistence;
 
 import com.commerce.catalog.domain.Money;
 import com.commerce.catalog.domain.Variant;
+import com.commerce.catalog.problem.VariantIdentityConflictException;
 import jakarta.persistence.Column;
 import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
@@ -43,11 +44,25 @@ public class ProductVariantEntity {
 
     protected ProductVariantEntity() {}
 
-    /** A variant of the first publish: it is listed. */
     ProductVariantEntity(UUID productId, List<String> optionNames, Variant variant) {
         this.id = new ProductVariantId(productId, variant.variantId());
         this.optionNames = optionNames;
         this.optionValues = variant.optionValues();
+        updateOffer(variant);
+    }
+
+    UUID variantId() {
+        return id.variantId();
+    }
+
+    void relist(List<String> draftOptionNames, Variant variant) {
+        if (!optionNames.equals(draftOptionNames) || !optionValues.equals(variant.optionValues())) {
+            throw new VariantIdentityConflictException();
+        }
+        updateOffer(variant);
+    }
+
+    private void updateOffer(Variant variant) {
         this.price = variant.price() == null ? null : variant.price().amount();
         this.sellable = variant.sellable();
         this.listed = true;

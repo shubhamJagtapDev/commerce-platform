@@ -20,8 +20,9 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
-/** First publish of a draft: what a maintainer sends and receives, through the Catalog HTTP API. */
+/** Publish of a draft: what a maintainer sends and receives, through the Catalog HTTP API. */
 @SpringBootTest(
         properties = {
             "commerce.local-bearer.enabled=false",
@@ -33,6 +34,117 @@ class ProductPublishApiTest extends ProductPublishTestSupport {
     @Container
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+
+    @Test
+    void newIdsAllowNewOptionNamesButRemovedIdsKeepTheirMeaning() throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        String changed = COMPLETE.replace("Size", "Fit")
+                .replace(VARIANT, UUID.randomUUID().toString())
+                .replace(LARGE, UUID.randomUUID().toString());
+        replace(subject, id, 1, changed);
+        assertThat(publish(subject, id, newKey(), 2).getStatus()).isEqualTo(200);
+        JsonNode published = body(read(subject, id)).get("public");
+        assertThat(published.at("/optionNames/0").asString()).isEqualTo("Fit");
+        replace(subject, id, 3, COMPLETE.replace("Size", "Fit"));
+        assertProblem(publish(subject, id, newKey(), 4), 409, "VARIANT_IDENTITY_CONFLICT");
+        assertThat(body(read(subject, id)).get("public")).isEqualTo(published);
+    }
+
+    @Test
+    void brandRenameWaitsForPublishEvenWithoutADraftChange() throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        jdbc.update("update brand set name = 'New Stride' where id = ?::uuid", STRIDEWELL);
+        try {
+            assertThat(body(read(subject, id)).at("/public/brandName").asString())
+                    .isEqualTo("Stridewell");
+            assertThat(publish(subject, id, newKey(), 1).getStatus()).isEqualTo(200);
+            assertThat(body(read(subject, id)).at("/public/brandName").asString())
+                    .isEqualTo("New Stride");
+        } finally {
+            jdbc.update("update brand set name = 'Stridewell' where id = ?::uuid", STRIDEWELL);
+        }
+    }
+
+    @Test
+    void maintainerCanRestoreTheLastPublicContentAfterAnIncompleteEdit() throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        JsonNode original = body(read(subject, id));
+        replace(subject, id, 1, COMPLETE.replace("\"Cloud Runner\"", "null"));
+        assertProblem(publish(subject, id, newKey(), 2), 422, "PUBLICATION_INCOMPLETE");
+        JsonNode edited = body(read(subject, id));
+        assertThat(edited.get("public")).isEqualTo(original.get("public"));
+
+        ObjectNode restored = (ObjectNode) edited.get("public");
+        restored.remove("brandName");
+        ObjectNode request = json.createObjectNode();
+        request.set("draft", restored);
+        replace(subject, id, 2, request.toString());
+        assertThat(body(read(subject, id)).get("draft")).isEqualTo(original.get("draft"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"Size,Fit", "Red,Blue"})
+    void changingPublicOptionsRollsBackTheEntirePublish(String oldOption, String newOption) throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        String changed = COMPLETE.replace(oldOption, newOption)
+                .replace("Cloud Runner", "Other")
+                .replace(LARGE, UUID.randomUUID().toString());
+        replace(subject, id, 1, changed);
+        JsonNode before = body(read(subject, id));
+        Counts rows = counts();
+        assertProblem(publish(subject, id, newKey(), 2), 409, "VARIANT_IDENTITY_CONFLICT");
+        assertThat(body(read(subject, id))).isEqualTo(before);
+        assertThat(counts()).isEqualTo(rows);
+    }
+
+    @Test
+    void replacementCanReuseOptionsAndTheOriginalCanBeListedAgain() throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        String replacement = "fa7ed7ec-c88e-4c7b-aafa-b64ca419c165";
+        replace(subject, id, 1, COMPLETE.replace(VARIANT, replacement));
+        assertThat(publish(subject, id, newKey(), 2).getStatus()).isEqualTo(200);
+        JsonNode variants = body(read(subject, id)).at("/public/variants");
+        assertThat(variants).hasSize(2);
+        assertThat(variants.at("/1/variantId").asString()).isEqualTo(replacement);
+        // Unlisted variants are intentionally absent from the HTTP representation.
+        assertThat(jdbc.queryForObject("""
+                select not listed and not sellable from product_variant
+                where product_id = ?::uuid and variant_id = ?::uuid
+                """, Boolean.class, id, VARIANT)).isTrue();
+
+        replace(subject, id, 3, COMPLETE);
+        assertThat(publish(subject, id, newKey(), 4).getStatus()).isEqualTo(200);
+        JsonNode restored = body(read(subject, id));
+        assertThat(restored.at("/public/variants")).isEqualTo(restored.at("/draft/variants"));
+        assertThat(restored.at("/public/variants/1/variantId").asString()).isEqualTo(VARIANT);
+    }
+
+    @Test
+    void priceAndNameStayPrivateUntilTheNextPublish() throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        JsonNode original = body(read(subject, id));
+        replace(subject, id, 1, COMPLETE.replace("800.5", "950.00").replace("Cloud Runner", "Runner II"));
+        JsonNode edited = body(read(subject, id));
+        assertThat(edited.get("public")).isEqualTo(original.get("public"));
+        assertThat(edited.at("/draft/variants/1/price/amount").asString()).isEqualTo("950.00");
+
+        String key = newKey();
+        var receipt = publish(subject, id, key, 2);
+        assertThat(receipt.getStatus()).isEqualTo(200);
+        assertThat(body(receipt).get("version").asLong()).isEqualTo(3);
+        assertThat(body(publish(subject, id, key, 2))).isEqualTo(body(receipt));
+        JsonNode result = body(read(subject, id));
+        assertThat(result.get("firstPublishedAt")).isEqualTo(original.get("firstPublishedAt"));
+        assertThat(result.at("/public/name").asString()).isEqualTo("Runner II");
+        assertThat(result.at("/public/variants/1/variantId").asString()).isEqualTo(VARIANT);
+        assertThat(result.at("/public/variants")).isEqualTo(edited.at("/draft/variants"));
+    }
 
     @Test
     void publishMakesTheWholeOfferPublicAndKeepsTheDraft() throws Exception {

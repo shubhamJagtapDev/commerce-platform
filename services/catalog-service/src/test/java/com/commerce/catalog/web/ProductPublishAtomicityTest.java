@@ -23,6 +23,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /** A publish changes all or nothing: failed writes, readers during the commit, retries, and grant revocation. */
 @SpringBootTest(
@@ -36,6 +37,36 @@ class ProductPublishAtomicityTest extends ProductPublishTestSupport {
     @Container
     @ServiceConnection
     static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18-alpine");
+
+    @Test
+    @Timeout(30)
+    void everyReadDuringRepeatedPublishesSeesOneCompleteOffer() throws Exception {
+        String subject = activeMaintainer();
+        String id = publishedProduct(subject);
+        String changed = COMPLETE.replace("Cloud Runner", "New Runner")
+                .replace("800.5", "950.00")
+                .replace(VARIANT, "fa7ed7ec-c88e-4c7b-aafa-b64ca419c165");
+        try (ExecutorService writer = Executors.newSingleThreadExecutor()) {
+            for (int round = 0; round < 10; round++) {
+                long version = 2L * round + 2;
+                replace(subject, id, version - 1, round % 2 == 0 ? changed : COMPLETE);
+                JsonNode edited = body(read(subject, id));
+                JsonNode oldOffer = edited.get("public");
+                ObjectNode newOffer = (ObjectNode) edited.get("draft");
+                newOffer.put("brandName", "Stridewell");
+
+                var command = writer.submit(() -> publish(subject, id, newKey(), version));
+                do {
+                    JsonNode product = body(read(subject, id));
+                    long observed = product.get("version").asLong();
+                    assertThat(observed).isIn(version, version + 1);
+                    assertThat(product.get("public")).isEqualTo(observed == version ? oldOffer : newOffer);
+                } while (!command.isDone());
+                assertThat(command.get(10, TimeUnit.SECONDS).getStatus()).isEqualTo(200);
+                assertThat(body(read(subject, id)).get("public")).isEqualTo(newOffer);
+            }
+        }
+    }
 
     @Test
     @Timeout(30)

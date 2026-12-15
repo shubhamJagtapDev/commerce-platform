@@ -10,4 +10,8 @@ description: |-
   | 04 Publish the complete draft | 200, `PUBLISHED`, version 2 |
   | 05 Read the draft and the public content | 200, both are present |
   | 06 Retry the publish with the same key | 200, same receipt, `Idempotency-Replayed: true` |
+  | 07 Change the draft price to 950 | 200, version 3 |
+  | 08 Read draft 950 and public 800 | 200, the new price is private |
+  | 09 Publish the price change | 200, version 4 |
+  | 10 Read draft 950 and public 950 | 200, the same variant now costs 950 INR |
 order: 4000

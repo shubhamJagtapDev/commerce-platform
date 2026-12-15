@@ -143,7 +143,7 @@ public class ProductsController {
     @PostMapping("/{productId}/publish")
     @Operation(
             summary = "Publish the complete draft of one version",
-            description = "All content and variants become public together, or nothing changes. Safe to retry: the"
+            description = "Publish a draft or replace published content in one commit. Safe to retry: the"
                     + " same key with the same bytes returns the same receipt.")
     @Parameter(
             name = "Idempotency-Key",
@@ -166,7 +166,8 @@ public class ProductsController {
     @ApiResponse(
             responseCode = "409",
             description = "The version is old (the problem has currentVersion), the key was used for another request,"
-                    + " or the product state does not allow publish (LIFECYCLE_CONFLICT).",
+                    + " the product is withdrawn (LIFECYCLE_CONFLICT), or a public variant changes options"
+                    + " (VARIANT_IDENTITY_CONFLICT).",
             content = @Content)
     @ApiResponse(responseCode = "413", description = "The body is over 256 KiB.", content = @Content)
     @ApiResponse(responseCode = "415", description = "The body is not JSON.", content = @Content)

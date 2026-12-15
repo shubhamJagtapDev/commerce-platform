@@ -291,11 +291,13 @@ paths:
       operationId: publishCatalogProduct
       summary: Publish the complete draft of one version.
       description: >-
-        Allowed for a product that was never published. All content and variants become public in
-        one commit, or nothing changes. The version increases by exactly 1. A published or
+        Allowed in DRAFT and PUBLISHED. All edits become public in one commit or nothing changes.
+        Omitted variants become unlisted and unsellable. A returning ID must keep its option names
+        and values. The version increases by exactly 1. The first publish time stays fixed. A
         withdrawn product returns 409 LIFECYCLE_CONFLICT. Catalog locks the active maintainer
         grant, then the product. It checks in this order: the key is not used by another request,
-        the product exists, the version fits, the state allows publish, the draft is complete.
+        the product exists, the version fits, the state allows publish, the draft is complete,
+        and public variant options are unchanged.
       security:
         - catalogBearer: []
       parameters:
@@ -937,7 +939,8 @@ components:
       description: >-
         VERSION_CONFLICT: the expected version is not current, and currentVersion names the
         current one. IDEMPOTENCY_CONFLICT: the key was used for another request.
-        LIFECYCLE_CONFLICT: the product is already published or is withdrawn.
+        LIFECYCLE_CONFLICT: the product is withdrawn.
+        VARIANT_IDENTITY_CONFLICT: a public variant ID was reused with different option names or values.
       content:
         application/problem+json:
           schema:
@@ -948,7 +951,7 @@ components:
                 properties:
                   code:
                     type: string
-                    enum: [VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, LIFECYCLE_CONFLICT]
+                    enum: [VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, LIFECYCLE_CONFLICT, VARIANT_IDENTITY_CONFLICT]
                   currentVersion:
                     description: Present only with VERSION_CONFLICT.
                     type: integer

@@ -19,5 +19,6 @@ scripts:
         pm.expect(product.draft.name).to.eql('Cloud Runner 2');
         pm.expect(product.public.name).to.eql('Cloud Runner 2');
         pm.expect(product.public.brandName).to.eql('Stridewell');
-        pm.expect(product.public.variants[0].price).to.eql({ amount: '950.00', currency: 'INR' });
+        pm.expect(product.draft.variants[0].price.amount).to.eql('800.00');
+        pm.expect(product.public.variants[0].price).to.eql({ amount: '800.00', currency: 'INR' });
       });

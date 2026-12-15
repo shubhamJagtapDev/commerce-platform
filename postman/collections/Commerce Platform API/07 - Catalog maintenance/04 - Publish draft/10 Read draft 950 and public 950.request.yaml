@@ -1,0 +1,22 @@
+$kind: http-request
+order: 10000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{maintainerAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Draft 950 INR, public 950 INR', function () {
+        pm.response.to.have.status(200);
+        const product = pm.response.json();
+        const variant = product.public.variants[0];
+        pm.expect(variant.variantId).to.eql('d0087074-1f29-4ca4-ac87-3582d1770765');
+        pm.expect(product.draft.variants[0].variantId).to.eql(variant.variantId);
+        pm.expect(product.draft.variants[0].price).to.eql({ amount: '950.00', currency: 'INR' });
+        pm.expect(variant.price).to.eql({ amount: '950.00', currency: 'INR' });
+      });

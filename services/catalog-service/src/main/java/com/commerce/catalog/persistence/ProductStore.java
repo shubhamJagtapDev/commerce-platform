@@ -3,10 +3,14 @@ package com.commerce.catalog.persistence;
 import com.commerce.catalog.domain.Draft;
 import com.commerce.catalog.domain.ProductState;
 import com.commerce.catalog.domain.PublicContent;
+import com.commerce.catalog.domain.Variant;
 import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Repository;
 
@@ -52,9 +56,35 @@ public class ProductStore {
      */
     public void publish(ProductEntity product, Draft draft, String brandName, Instant now) {
         product.publish(draft, brandName, now);
-        draft.variants()
-                .forEach(variant ->
-                        entities.persist(new ProductVariantEntity(product.getId(), draft.optionNames(), variant)));
+        UUID productId = product.getId();
+        List<UUID> variantIds =
+                draft.variants().stream().map(Variant::variantId).toList();
+        // Release listed options before a new or returning ID claims them.
+        entities.createQuery("""
+                update ProductVariantEntity v set v.listed = false, v.sellable = false
+                where v.id.productId = :productId and v.listed = true and v.id.variantId not in :variantIds
+                """)
+                .setParameter("productId", productId)
+                .setParameter("variantIds", variantIds)
+                .executeUpdate();
+        Map<UUID, ProductVariantEntity> existing = entities
+                .createQuery("""
+                select v from ProductVariantEntity v
+                where v.id.productId = :productId and v.id.variantId in :variantIds
+                """, ProductVariantEntity.class)
+                .setParameter("productId", productId)
+                .setParameter("variantIds", variantIds)
+                .getResultList()
+                .stream()
+                .collect(Collectors.toMap(ProductVariantEntity::variantId, Function.identity()));
+        for (Variant variant : draft.variants()) {
+            ProductVariantEntity current = existing.get(variant.variantId());
+            if (current == null) {
+                entities.persist(new ProductVariantEntity(productId, draft.optionNames(), variant));
+            } else {
+                current.relist(draft.optionNames(), variant);
+            }
+        }
     }
 
     private void insertVariants(UUID productId, Draft draft) {
