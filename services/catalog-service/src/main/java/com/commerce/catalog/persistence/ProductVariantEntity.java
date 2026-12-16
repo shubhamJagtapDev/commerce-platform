@@ -68,6 +68,15 @@ public class ProductVariantEntity {
         this.listed = true;
     }
 
+    public boolean isSellable() {
+        return sellable;
+    }
+
+    /** Stops the sale now. The variant stays listed and is shown as unavailable. */
+    void stopSale() {
+        this.sellable = false;
+    }
+
     List<String> optionNames() {
         return optionNames;
     }

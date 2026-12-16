@@ -66,6 +66,7 @@ public class ProductCommandEntity {
             RequestHash requestHash,
             CommandOperation operation,
             ProductEntity product,
+            @Nullable UUID variantId,
             Instant appliedAt) {
         this.id = id;
         this.grantId = grantId;
@@ -73,6 +74,7 @@ public class ProductCommandEntity {
         this.requestHash = requestHash.bytes();
         this.operation = operation;
         this.productId = product.getId();
+        this.variantId = variantId;
         this.resultState = product.getState();
         this.resultVersion = product.getVersion();
         this.appliedAt = appliedAt;

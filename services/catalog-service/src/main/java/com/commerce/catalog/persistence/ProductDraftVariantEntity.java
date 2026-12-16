@@ -42,6 +42,11 @@ public class ProductDraftVariantEntity {
         this.sellable = variant.sellable();
     }
 
+    /** Makes the next publish keep the sale of this variant stopped. */
+    void stopSale() {
+        this.sellable = false;
+    }
+
     Variant toVariant() {
         return new Variant(id.variantId(), optionValues, sellable, price == null ? null : new Money(price));
     }

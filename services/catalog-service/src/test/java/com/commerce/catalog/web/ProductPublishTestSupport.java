@@ -27,7 +27,10 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-/** The requests, assertions, and database helpers of the publish tests. Each test class has its own database. */
+/**
+ * The requests, assertions, and database helpers of the publish and withdraw tests. Each test class has its own
+ * database.
+ */
 abstract class ProductPublishTestSupport {
     static final String ISSUER = "http://issuer.example";
     static final String PRODUCTS = "/api/v1/catalog/maintenance/products";
@@ -50,6 +53,9 @@ abstract class ProductPublishTestSupport {
                 {"variantId": "%s", "optionValues": ["L", "Red"], "sellable": false}
               ]
             }}""".formatted(STRIDEWELL, RUNNING, VARIANT, LARGE);
+    /** COMPLETE, but size L is also sellable, for 900 INR. */
+    static final String TWO_SELLABLE = COMPLETE.replace(
+            "\"sellable\": false}", "\"sellable\": true, \"price\": {\"amount\": \"900.00\", \"currency\": \"INR\"}}");
 
     @Autowired
     MockMvc mvc;
@@ -68,7 +74,21 @@ abstract class ProductPublishTestSupport {
     }
 
     MockHttpServletResponse publishRaw(String subject, String productId, String key, String request) throws Exception {
-        return mvc.perform(post(PRODUCTS + "/" + productId + "/publish")
+        return command(subject, PRODUCTS + "/" + productId + "/publish", key, request);
+    }
+
+    MockHttpServletResponse withdrawVariant(
+            String subject, String productId, String variantId, String key, long expectedVersion) throws Exception {
+        return withdrawVariantRaw(subject, productId, variantId, key, "{\"expectedVersion\": " + expectedVersion + "}");
+    }
+
+    MockHttpServletResponse withdrawVariantRaw(
+            String subject, String productId, String variantId, String key, String request) throws Exception {
+        return command(subject, PRODUCTS + "/" + productId + "/variants/" + variantId + "/withdraw", key, request);
+    }
+
+    private MockHttpServletResponse command(String subject, String path, String key, String request) throws Exception {
+        return mvc.perform(post(path)
                         .with(token(subject))
                         .header("Idempotency-Key", key)
                         .contentType(MediaType.APPLICATION_JSON)
@@ -91,7 +111,12 @@ abstract class ProductPublishTestSupport {
     }
 
     String publishedProduct(String subject) throws Exception {
-        String id = createdProductId(subject, COMPLETE);
+        return publishedProduct(subject, COMPLETE);
+    }
+
+    /** A product at version 1, published from the given create request. */
+    String publishedProduct(String subject, String request) throws Exception {
+        String id = createdProductId(subject, request);
         assertThat(publish(subject, id, newKey(), 0).getStatus()).isEqualTo(200);
         return id;
     }

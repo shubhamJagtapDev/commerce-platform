@@ -1,0 +1,16 @@
+$kind: collection
+description: |-
+  `POST /api/v1/catalog/maintenance/products/{id}/variants/{variantId}/withdraw`. Run in order.
+
+  | Request | Expected |
+  |---|---|
+  | 01 Set up a draft with sizes M and L | 201, version 0 |
+  | 02 Publish sizes M and L | 200, `PUBLISHED`, version 1 |
+  | 03 Rename the product in the private draft | 200, version 2 |
+  | 04 Withdraw size M | 200, `PUBLISHED`, version 3 |
+  | 05 Read size M off sale and the rename still private | 200, public M not sellable, public name unchanged |
+  | 06 Retry the withdrawal of size M with the same key | 200, same receipt, `Idempotency-Replayed: true` |
+  | 07 Reject a second withdrawal of size M | 409 `LIFECYCLE_CONFLICT` |
+  | 08 Withdraw size L, the last sellable variant | 200, `WITHDRAWN`, version 4 |
+  | 09 Read the withdrawn product | 200, `WITHDRAWN`, no sellable variant |
+order: 5000

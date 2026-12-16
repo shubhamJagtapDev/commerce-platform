@@ -12,6 +12,7 @@ public enum ProblemCode {
     INVALID_REQUEST(HttpStatus.BAD_REQUEST, "Invalid request"),
     FORBIDDEN(HttpStatus.FORBIDDEN, "Forbidden"),
     PRODUCT_NOT_FOUND(HttpStatus.NOT_FOUND, "Product not found"),
+    VARIANT_NOT_FOUND(HttpStatus.NOT_FOUND, "Variant not found"),
     VERSION_CONFLICT(HttpStatus.CONFLICT, "Version conflict"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "Idempotency conflict"),
     LIFECYCLE_CONFLICT(HttpStatus.CONFLICT, "The product state does not allow this command"),

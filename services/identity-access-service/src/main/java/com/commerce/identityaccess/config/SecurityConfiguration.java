@@ -60,7 +60,10 @@ public class SecurityConfiguration {
                 paths.matcher(HttpMethod.POST, "/api/v1/catalog/authorization-probes"),
                 paths.matcher(HttpMethod.POST, "/api/v1/catalog/maintenance/products"),
                 paths.matcher(HttpMethod.PUT, "/api/v1/catalog/maintenance/products/{productId}/draft"),
-                paths.matcher(HttpMethod.POST, "/api/v1/catalog/maintenance/products/{productId}/publish"));
+                paths.matcher(HttpMethod.POST, "/api/v1/catalog/maintenance/products/{productId}/publish"),
+                paths.matcher(
+                        HttpMethod.POST,
+                        "/api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw"));
         var customerReads = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
         var customerWrites = PathPatternRequestMatcher.withDefaults()

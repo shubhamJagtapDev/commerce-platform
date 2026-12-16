@@ -156,6 +156,15 @@ commerce:
         max-request-bytes: 262144
         max-header-bytes: 16384
         admission-capacity: 20
+      - id: withdraw-catalog-variant
+        method: POST
+        path: /api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw
+        target: ${CATALOG_PRIVATE_URI:http://catalog-service:8081}
+        access: MAINTAINER
+        deadline: PT1S
+        max-request-bytes: 262144
+        max-header-bytes: 16384
+        admission-capacity: 20
 
 management:
   otlp:

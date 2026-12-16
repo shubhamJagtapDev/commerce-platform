@@ -1,0 +1,21 @@
+$kind: http-request
+order: 9000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{withdrawProductId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{maintainerAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The product is withdrawn and no variant is sellable', function () {
+        pm.response.to.have.status(200);
+        const product = pm.response.json();
+        pm.expect(product.state).to.eql('WITHDRAWN');
+        pm.expect(product.version).to.eql(4);
+        pm.expect(product.public.variants.map((v) => v.sellable)).to.eql([false, false]);
+        pm.expect(product.draft.name).to.eql('Cloud Runner 2');
+      });

@@ -1,0 +1,23 @@
+$kind: http-request
+order: 5000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{withdrawProductId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{maintainerAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Only size M changed in public; the rename is still private', function () {
+        pm.response.to.have.status(200);
+        const product = pm.response.json();
+        const sellable = (variants) => Object.fromEntries(variants.map((v) => [v.optionValues[0], v.sellable]));
+        pm.expect(product.state).to.eql('PUBLISHED');
+        pm.expect(product.public.name).to.eql('Cloud Runner');
+        pm.expect(product.draft.name).to.eql('Cloud Runner 2');
+        pm.expect(sellable(product.public.variants)).to.eql({ L: true, M: false });
+        pm.expect(sellable(product.draft.variants)).to.eql({ L: true, M: false });
+      });

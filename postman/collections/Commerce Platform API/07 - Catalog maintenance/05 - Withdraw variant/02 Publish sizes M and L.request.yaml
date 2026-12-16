@@ -1,0 +1,27 @@
+$kind: http-request
+order: 2000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{withdrawProductId}}/publish"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{withdrawPublishKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":0}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('withdrawPublishKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Both sizes are public and sellable', function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json().state).to.eql('PUBLISHED');
+        pm.expect(pm.response.json().version).to.eql(1);
+      });

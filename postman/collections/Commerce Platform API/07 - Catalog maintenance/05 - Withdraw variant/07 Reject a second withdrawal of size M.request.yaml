@@ -1,0 +1,26 @@
+$kind: http-request
+order: 7000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{withdrawProductId}}/variants/d0087074-1f29-4ca4-ac87-3582d1770765/withdraw"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{withdrawAgainKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":3}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('withdrawAgainKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('A variant that is not sellable cannot be withdrawn', function () {
+        pm.response.to.have.status(409);
+        pm.expect(pm.response.json().code).to.eql('LIFECYCLE_CONFLICT');
+      });
