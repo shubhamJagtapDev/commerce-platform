@@ -1,0 +1,30 @@
+$kind: http-request
+order: 9000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{draftProductId}}/publish"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{republishKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":3}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('republishKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The price change is published', function () {
+        pm.response.to.have.status(200);
+        const receipt = pm.response.json();
+        pm.expect(receipt.operation).to.eql('PUBLISH');
+        pm.expect(receipt.state).to.eql('PUBLISHED');
+        pm.expect(receipt.version).to.eql(4);
+        pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false);
+      });

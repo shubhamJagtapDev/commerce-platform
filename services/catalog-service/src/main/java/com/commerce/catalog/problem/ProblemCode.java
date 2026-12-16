@@ -15,6 +15,7 @@ public enum ProblemCode {
     VERSION_CONFLICT(HttpStatus.CONFLICT, "Version conflict"),
     IDEMPOTENCY_CONFLICT(HttpStatus.CONFLICT, "Idempotency conflict"),
     LIFECYCLE_CONFLICT(HttpStatus.CONFLICT, "The product state does not allow this command"),
+    VARIANT_IDENTITY_CONFLICT(HttpStatus.CONFLICT, "A public variant must keep its options"),
     REQUEST_TOO_LARGE(HttpStatus.CONTENT_TOO_LARGE, "Request too large"),
     UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "Unsupported media type"),
     DRAFT_INVALID(HttpStatus.UNPROCESSABLE_CONTENT, "The draft has invalid values"),

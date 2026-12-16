@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 
 import com.commerce.catalog.catalogsecurity.models.GrantStatus;
 import java.nio.charset.StandardCharsets;
@@ -24,6 +25,7 @@ import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequ
 import org.springframework.test.web.servlet.MockMvc;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /** The requests, assertions, and database helpers of the publish tests. Each test class has its own database. */
 abstract class ProductPublishTestSupport {
@@ -32,6 +34,7 @@ abstract class ProductPublishTestSupport {
     static final String RUNNING = "c06d9ed6-c9bb-4167-8b88-bc671d7d6885";
     static final String STRIDEWELL = "37a75c04-777c-4785-8db6-7723773408bc";
     static final String VARIANT = "d0087074-1f29-4ca4-ac87-3582d1770765";
+    static final String LARGE = "0e5f1b52-3b50-4d3b-8a4a-5d4a0a1c2b11";
     static final String COMPLETE = """
             {"draft": {
               "name": "Cloud Runner",
@@ -46,7 +49,7 @@ abstract class ProductPublishTestSupport {
                  "price": {"amount": "800.5", "currency": "INR"}},
                 {"variantId": "%s", "optionValues": ["L", "Red"], "sellable": false}
               ]
-            }}""".formatted(STRIDEWELL, RUNNING, VARIANT, "0e5f1b52-3b50-4d3b-8a4a-5d4a0a1c2b11");
+            }}""".formatted(STRIDEWELL, RUNNING, VARIANT, LARGE);
 
     @Autowired
     MockMvc mvc;
@@ -72,6 +75,25 @@ abstract class ProductPublishTestSupport {
                         .content(request))
                 .andReturn()
                 .getResponse();
+    }
+
+    void replace(String subject, String productId, long version, String request) throws Exception {
+        var payload = (ObjectNode) json.readTree(request);
+        payload.put("expectedVersion", version);
+        MockHttpServletResponse response = mvc.perform(put(PRODUCTS + "/" + productId + "/draft")
+                        .with(token(subject))
+                        .header("Idempotency-Key", newKey())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(payload.toString()))
+                .andReturn()
+                .getResponse();
+        assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(200);
+    }
+
+    String publishedProduct(String subject) throws Exception {
+        String id = createdProductId(subject, COMPLETE);
+        assertThat(publish(subject, id, newKey(), 0).getStatus()).isEqualTo(200);
+        return id;
     }
 
     String createdProductId(String subject, String request) throws Exception {

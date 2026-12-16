@@ -61,7 +61,7 @@ stateDiagram-v2
 - An invalid transition returns `409 Conflict`.
 - Discard works only before the first publish. A published product is never deleted.
 - Sellable does not mean in stock. Inventory is outside this scope.
-- **Exception until COM-40:** `PUBLISHED --> PUBLISHED: publish again` is not built yet. A publish of a product that is already `PUBLISHED` returns `409 LIFECYCLE_CONFLICT`. COM-32 does not define this case, so this is a deliberate stop. COM-40 replaces it with the republish copy.
+- Publishing again keeps the first publish time and copies the current brand name. Removed variants stay in the database with `listed` and `sellable` false.
 
 ## Publish
 

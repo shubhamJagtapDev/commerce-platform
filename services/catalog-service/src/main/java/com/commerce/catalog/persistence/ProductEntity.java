@@ -100,7 +100,9 @@ public class ProductEntity {
         this.imageUrls = draft.imageUrls();
         this.longDescription = draft.longDescription();
         this.state = ProductState.PUBLISHED;
-        this.firstPublishedAt = now;
+        if (firstPublishedAt == null) {
+            firstPublishedAt = now;
+        }
         advanceVersion(now);
     }
 

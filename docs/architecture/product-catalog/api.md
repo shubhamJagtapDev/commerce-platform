@@ -179,7 +179,7 @@ A missing or negative `expectedVersion` returns `400`. A `409 VERSION_CONFLICT` 
 }
 ```
 
-**Publish a product for the first time**
+**Publish a product or publish its changes**
 
 `POST …/publish` with `{ "expectedVersion": 2 }` copies the complete draft to the public content in one commit. The receipt has `operation` `PUBLISH`, `state` `PUBLISHED`, and the next version. Images and a long description are optional. A draft needs these parts:
 
@@ -189,7 +189,9 @@ A missing or negative `expectedVersion` returns `400`. A `409 VERSION_CONFLICT` 
 | No sellable variant | `variants` | `REQUIRED` |
 | Sellable variant without a price | `variants[0].price.amount` | `REQUIRED` |
 
-A draft with missing parts returns `422 PUBLICATION_INCOMPLETE` with all violations and changes nothing. A withdrawn product returns `409 LIFECYCLE_CONFLICT`. A product that is already published also returns `409 LIFECYCLE_CONFLICT` until the slice that changes a published product (COM-40) allows it. A retry with the same key returns the stored receipt and publishes nothing twice. The checks run in the order of the check table below, then the state, then the completeness of the draft.
+A draft with missing parts returns `422 PUBLICATION_INCOMPLETE` with all violations and changes nothing. A withdrawn product returns `409 LIFECYCLE_CONFLICT`. A retry with the same key returns the stored receipt and publishes nothing twice. The checks run in the order of the check table below, then the state, then the completeness of the draft, then variant identity.
+
+For a published product, publish replaces the public content and keeps `firstPublishedAt`. Omitted variants become unlisted and unsellable. A new ID can reuse their options. An existing ID, including an unlisted one, must keep its option names and values. A change returns `409 VARIANT_IDENTITY_CONFLICT` and leaves the previous public content intact.
 
 **Read one product**: `GET /products/{id}` returns the private draft and the public content from one snapshot.
 
