@@ -161,7 +161,7 @@ public class ProductCommands {
         store.publish(product, draft, brandNameOf(draft), now);
     }
 
-    /** The checks after the version: the product state, then the variant, then its sale. */
+    /** The checks that follow the check table of api.md, in the order that "Withdraw a variant" in api.md gives. */
     private void withdrawSellableVariant(ProductEntity product, UUID variantId, Instant now) {
         if (product.getState() != ProductState.PUBLISHED) {
             throw new LifecycleConflictException();

@@ -230,11 +230,11 @@ public class ProductsController {
             @Parameter(hidden = true) HttpServletRequest httpRequest) {
         CommandRequestReader.Command<ExpectedVersionRequest> command =
                 requestReader.read(httpRequest, authentication, ExpectedVersionRequest.class);
-        UUID id = parseProductId(productId);
-        UUID variant =
-                UuidText.parse(variantId).orElseThrow(() -> new InvalidRequestException("The variant ID is malformed"));
         CommandReceipt receipt = commands.withdrawVariant(
-                command.request(), id, variant, requireVersion(command.body().expectedVersion()));
+                command.request(),
+                parseId(productId, "product"),
+                parseId(variantId, "variant"),
+                requireVersion(command.body().expectedVersion()));
         return receiptResponse(ResponseEntity.ok(), receipt);
     }
 
@@ -285,7 +285,11 @@ public class ProductsController {
     }
 
     private static UUID parseProductId(String productId) {
-        return UuidText.parse(productId).orElseThrow(() -> new InvalidRequestException("The product ID is malformed"));
+        return parseId(productId, "product");
+    }
+
+    private static UUID parseId(String id, String kind) {
+        return UuidText.parse(id).orElseThrow(() -> new InvalidRequestException("The " + kind + " ID is malformed"));
     }
 
     private static long requireVersion(@Nullable Long expectedVersion) {
