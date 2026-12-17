@@ -1,0 +1,26 @@
+$kind: http-request
+order: 7000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{discardPublishedProductId}}/discard"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{discardRejectedKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":1}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('discardRejectedKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('A published product cannot be discarded', function () {
+        pm.response.to.have.status(409);
+        pm.expect(pm.response.json().code).to.eql('LIFECYCLE_CONFLICT');
+      });

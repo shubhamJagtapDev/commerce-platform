@@ -44,6 +44,8 @@ public class SecurityConfiguration {
                                 HttpMethod.POST,
                                 "/api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw")
                         .authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/catalog/maintenance/products/{productId}/discard")
+                        .authenticated()
                         .anyRequest()
                         .denyAll())
                 .oauth2ResourceServer(resourceServer -> resourceServer

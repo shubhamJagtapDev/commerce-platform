@@ -1,7 +1,7 @@
 package com.commerce.catalog.persistence;
 
 import com.commerce.catalog.domain.CommandOperation;
-import com.commerce.catalog.domain.ProductState;
+import com.commerce.catalog.domain.CommandResultState;
 import com.commerce.catalog.domain.RequestHash;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
@@ -49,7 +49,7 @@ public class ProductCommandEntity {
 
     @Enumerated(EnumType.STRING)
     @Column(name = "result_state", nullable = false)
-    private ProductState resultState;
+    private CommandResultState resultState;
 
     @Column(name = "result_version", nullable = false)
     private long resultVersion;
@@ -65,18 +65,20 @@ public class ProductCommandEntity {
             String idempotencyKey,
             RequestHash requestHash,
             CommandOperation operation,
-            ProductEntity product,
+            UUID productId,
             @Nullable UUID variantId,
+            CommandResultState resultState,
+            long resultVersion,
             Instant appliedAt) {
         this.id = id;
         this.grantId = grantId;
         this.idempotencyKey = idempotencyKey;
         this.requestHash = requestHash.bytes();
         this.operation = operation;
-        this.productId = product.getId();
+        this.productId = productId;
         this.variantId = variantId;
-        this.resultState = product.getState();
-        this.resultVersion = product.getVersion();
+        this.resultState = resultState;
+        this.resultVersion = resultVersion;
         this.appliedAt = appliedAt;
     }
 

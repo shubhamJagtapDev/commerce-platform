@@ -2,7 +2,7 @@ package com.commerce.catalog.web;
 
 import com.commerce.catalog.application.CommandReceipt;
 import com.commerce.catalog.domain.CommandOperation;
-import com.commerce.catalog.domain.ProductState;
+import com.commerce.catalog.domain.CommandResultState;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
 import java.util.UUID;
@@ -17,7 +17,7 @@ record ReceiptResponse(
         @Schema(description = "Only for a command on one variant.") @Nullable
         UUID variantId,
 
-        ProductState state,
+        CommandResultState state,
         long version,
         Instant appliedAt) {
 

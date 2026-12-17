@@ -405,6 +405,63 @@ paths:
           $ref: "#/components/responses/RequestTooLarge"
         "415":
           $ref: "#/components/responses/UnsupportedMediaType"
+  /api/v1/catalog/maintenance/products/{productId}/discard:
+    post:
+      operationId: discardCatalogDraft
+      summary: Delete a product that was never published, with its draft.
+      description: >-
+        Allowed only when the product is DRAFT. Catalog deletes the product and its draft, and keeps
+        the command record. A later read of the product returns 404. The receipt state is DISCARDED
+        and the version is the next one. A published or withdrawn product is never deleted. Catalog
+        locks the active maintainer grant, then the product. It checks in this order: the key is not
+        used by another request, the product exists, the version fits, and the product is DRAFT. A
+        failure before the commit keeps the product and the draft.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ProductId"
+        - $ref: "#/components/parameters/CommandIdempotencyKey"
+      requestBody:
+        required: true
+        description: At most 256 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpectedVersionRequest"
+      responses:
+        "200":
+          description: >-
+            The product and its draft are deleted. A retry with the same key and the same bytes
+            returns the same receipt with Idempotency-Replayed, even though the product no longer
+            exists.
+          headers:
+            Idempotency-Replayed:
+              description: Present only on a retry.
+              schema:
+                type: string
+                const: "true"
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandReceipt"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ProductNotFound"
+        "409":
+          $ref: "#/components/responses/DiscardConflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
   /actuator/health/liveness:
     get:
       operationId: catalogLiveness
@@ -562,6 +619,10 @@ components:
     ProductState:
       type: string
       enum: [DRAFT, PUBLISHED, WITHDRAWN]
+    CommandResultState:
+      description: The product state after the command. DISCARDED means the product no longer exists.
+      type: string
+      enum: [DRAFT, PUBLISHED, WITHDRAWN, DISCARDED]
     CreateProductRequest:
       type: object
       additionalProperties: false
@@ -792,7 +853,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [CREATE_DRAFT, REPLACE_DRAFT, PUBLISH, WITHDRAW_VARIANT]
+          enum: [CREATE_DRAFT, REPLACE_DRAFT, PUBLISH, WITHDRAW_VARIANT, DISCARD]
         productId:
           type: string
           format: uuid
@@ -800,7 +861,7 @@ components:
           type: [string, "null"]
           format: uuid
         state:
-          $ref: "#/components/schemas/ProductState"
+          $ref: "#/components/schemas/CommandResultState"
         version:
           type: integer
           format: int64
@@ -1044,6 +1105,27 @@ components:
         VERSION_CONFLICT: the expected version is not current, and currentVersion names the
         current one. IDEMPOTENCY_CONFLICT: the key was used for another request.
         LIFECYCLE_CONFLICT: the product is not PUBLISHED, or the variant is not sellable.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Problem"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, LIFECYCLE_CONFLICT]
+                  currentVersion:
+                    description: Present only with VERSION_CONFLICT.
+                    type: integer
+                    format: int64
+                    minimum: 0
+    DiscardConflict:
+      description: >-
+        VERSION_CONFLICT: the expected version is not current, and currentVersion names the
+        current one. IDEMPOTENCY_CONFLICT: the key was used for another request.
+        LIFECYCLE_CONFLICT: the product is PUBLISHED or WITHDRAWN. Nothing changes.
       content:
         application/problem+json:
           schema:

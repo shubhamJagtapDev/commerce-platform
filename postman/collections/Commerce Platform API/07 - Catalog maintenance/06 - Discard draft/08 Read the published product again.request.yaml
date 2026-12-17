@@ -1,0 +1,19 @@
+$kind: http-request
+order: 8000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{discardPublishedProductId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{maintainerAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The published product is unchanged', function () {
+        pm.response.to.have.status(200);
+        const product = pm.response.json();
+        pm.expect(product.state).to.eql('PUBLISHED');
+        pm.expect(product.version).to.eql(1);
+      });
