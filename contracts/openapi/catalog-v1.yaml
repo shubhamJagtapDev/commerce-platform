@@ -309,7 +309,7 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/PublishRequest"
+              $ref: "#/components/schemas/ExpectedVersionRequest"
       responses:
         "200":
           description: >-
@@ -345,6 +345,66 @@ paths:
           $ref: "#/components/responses/UnsupportedMediaType"
         "422":
           $ref: "#/components/responses/PublicationIncomplete"
+  /api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw:
+    post:
+      operationId: withdrawCatalogVariant
+      summary: Stop the sale of one public variant now.
+      description: >-
+        Allowed when the product is PUBLISHED and the public variant is sellable. The public
+        variant and the same draft variant become not sellable. A variant that the draft does not
+        have is not added to it. Other draft edits stay private and unchanged. The variant stays
+        listed. Without another sellable variant, the product becomes WITHDRAWN in the same
+        commit. The version increases by exactly 1. Catalog locks the active maintainer grant,
+        then the product. It checks in this order: the key is not used by another request, the
+        product exists, the version fits, the product is PUBLISHED, the public variant exists,
+        and the variant is sellable.
+      security:
+        - catalogBearer: []
+      parameters:
+        - $ref: "#/components/parameters/ProductId"
+        - $ref: "#/components/parameters/VariantId"
+        - $ref: "#/components/parameters/CommandIdempotencyKey"
+      requestBody:
+        required: true
+        description: At most 256 KiB.
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpectedVersionRequest"
+      responses:
+        "200":
+          description: >-
+            The variant is not sellable. The receipt has the variant ID, and the state WITHDRAWN when
+            no sellable variant is left. A retry with the same key and the same bytes returns the
+            same receipt with Idempotency-Replayed.
+          headers:
+            Idempotency-Replayed:
+              description: Present only on a retry.
+              schema:
+                type: string
+                const: "true"
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CommandReceipt"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/AuthenticationRequired"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/ProductOrVariantNotFound"
+        "409":
+          $ref: "#/components/responses/WithdrawVariantConflict"
+        "413":
+          $ref: "#/components/responses/RequestTooLarge"
+        "415":
+          $ref: "#/components/responses/UnsupportedMediaType"
   /actuator/health/liveness:
     get:
       operationId: catalogLiveness
@@ -396,6 +456,13 @@ components:
         pattern: "^[A-Za-z0-9_-]{16,128}$"
     ProductId:
       name: productId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    VariantId:
+      name: variantId
       in: path
       required: true
       schema:
@@ -514,7 +581,7 @@ components:
           minimum: 0
         draft:
           $ref: "#/components/schemas/Draft"
-    PublishRequest:
+    ExpectedVersionRequest:
       type: object
       additionalProperties: false
       required: [expectedVersion]
@@ -725,7 +792,7 @@ components:
           format: uuid
         operation:
           type: string
-          enum: [CREATE_DRAFT, REPLACE_DRAFT, PUBLISH]
+          enum: [CREATE_DRAFT, REPLACE_DRAFT, PUBLISH, WITHDRAW_VARIANT]
         productId:
           type: string
           format: uuid
@@ -923,6 +990,21 @@ components:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
+    ProductOrVariantNotFound:
+      description: >-
+        PRODUCT_NOT_FOUND: no product has this ID. VARIANT_NOT_FOUND: the product has no public
+        variant with this ID. A variant that only the draft has is not public.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Problem"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [PRODUCT_NOT_FOUND, VARIANT_NOT_FOUND]
     RequestTooLarge:
       description: "REQUEST_TOO_LARGE: the body is over 256 KiB."
       content:
@@ -952,6 +1034,27 @@ components:
                   code:
                     type: string
                     enum: [VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, LIFECYCLE_CONFLICT, VARIANT_IDENTITY_CONFLICT]
+                  currentVersion:
+                    description: Present only with VERSION_CONFLICT.
+                    type: integer
+                    format: int64
+                    minimum: 0
+    WithdrawVariantConflict:
+      description: >-
+        VERSION_CONFLICT: the expected version is not current, and currentVersion names the
+        current one. IDEMPOTENCY_CONFLICT: the key was used for another request.
+        LIFECYCLE_CONFLICT: the product is not PUBLISHED, or the variant is not sellable.
+      content:
+        application/problem+json:
+          schema:
+            allOf:
+              - $ref: "#/components/schemas/Problem"
+              - type: object
+                required: [code]
+                properties:
+                  code:
+                    type: string
+                    enum: [VERSION_CONFLICT, IDEMPOTENCY_CONFLICT, LIFECYCLE_CONFLICT]
                   currentVersion:
                     description: Present only with VERSION_CONFLICT.
                     type: integer

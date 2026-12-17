@@ -1,0 +1,29 @@
+$kind: http-request
+order: 8000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{withdrawProductId}}/variants/0e5f1b52-3b50-4d3b-8a4a-5d4a0a1c2b11/withdraw"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{withdrawSizeLKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":3}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('withdrawSizeLKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The last sellable variant withdraws the product', function () {
+        pm.response.to.have.status(200);
+        const receipt = pm.response.json();
+        pm.expect(receipt.variantId).to.eql('0e5f1b52-3b50-4d3b-8a4a-5d4a0a1c2b11');
+        pm.expect(receipt.state).to.eql('WITHDRAWN');
+        pm.expect(receipt.version).to.eql(4);
+      });

@@ -156,7 +156,7 @@ public class ProductsController {
             content =
                     @Content(
                             mediaType = MediaType.APPLICATION_JSON_VALUE,
-                            schema = @Schema(implementation = PublishProductRequest.class)))
+                            schema = @Schema(implementation = ExpectedVersionRequest.class)))
     @ApiResponse(
             responseCode = "200",
             description = "The product is published and the version increased by one.",
@@ -179,11 +179,62 @@ public class ProductsController {
             @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId,
             JwtAuthenticationToken authentication,
             @Parameter(hidden = true) HttpServletRequest httpRequest) {
-        CommandRequestReader.Command<PublishProductRequest> command =
-                requestReader.read(httpRequest, authentication, PublishProductRequest.class);
+        CommandRequestReader.Command<ExpectedVersionRequest> command =
+                requestReader.read(httpRequest, authentication, ExpectedVersionRequest.class);
         UUID id = parseProductId(productId);
         CommandReceipt receipt = commands.publish(
                 command.request(), id, requireVersion(command.body().expectedVersion()));
+        return receiptResponse(ResponseEntity.ok(), receipt);
+    }
+
+    @PostMapping("/{productId}/variants/{variantId}/withdraw")
+    @Operation(
+            summary = "Stop the sale of one public variant now",
+            description = "The public variant and the same draft variant become not sellable. Other draft edits"
+                    + " stay private. The withdrawal of the last sellable variant also withdraws the product, in"
+                    + " the same commit. Safe to retry: the same key with the same bytes returns the same receipt.")
+    @Parameter(
+            name = "Idempotency-Key",
+            in = ParameterIn.HEADER,
+            required = true,
+            description = "A new random key for each new command.",
+            schema = @Schema(type = "string", pattern = "^[A-Za-z0-9_-]{16,128}$"))
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            required = true,
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = ExpectedVersionRequest.class)))
+    @ApiResponse(
+            responseCode = "200",
+            description = "The variant is not sellable and the version increased by one. The receipt state is"
+                    + " WITHDRAWN when no sellable variant is left.",
+            useReturnTypeSchema = true,
+            headers = @Header(name = REPLAYED_HEADER, description = "true on a retry. Otherwise absent."))
+    @ApiResponse(
+            responseCode = "404",
+            description = "No product has this ID (PRODUCT_NOT_FOUND), or the product has no public variant with this"
+                    + " ID (VARIANT_NOT_FOUND).",
+            content = @Content)
+    @ApiResponse(
+            responseCode = "409",
+            description = "The version is old (the problem has currentVersion), the key was used for another request,"
+                    + " or the product is not published or the variant is not sellable (LIFECYCLE_CONFLICT).",
+            content = @Content)
+    @ApiResponse(responseCode = "413", description = "The body is over 256 KiB.", content = @Content)
+    @ApiResponse(responseCode = "415", description = "The body is not JSON.", content = @Content)
+    ResponseEntity<ReceiptResponse> withdrawVariant(
+            @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId,
+            @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String variantId,
+            JwtAuthenticationToken authentication,
+            @Parameter(hidden = true) HttpServletRequest httpRequest) {
+        CommandRequestReader.Command<ExpectedVersionRequest> command =
+                requestReader.read(httpRequest, authentication, ExpectedVersionRequest.class);
+        CommandReceipt receipt = commands.withdrawVariant(
+                command.request(),
+                parseId(productId, "product"),
+                parseId(variantId, "variant"),
+                requireVersion(command.body().expectedVersion()));
         return receiptResponse(ResponseEntity.ok(), receipt);
     }
 
@@ -234,7 +285,11 @@ public class ProductsController {
     }
 
     private static UUID parseProductId(String productId) {
-        return UuidText.parse(productId).orElseThrow(() -> new InvalidRequestException("The product ID is malformed"));
+        return parseId(productId, "product");
+    }
+
+    private static UUID parseId(String id, String kind) {
+        return UuidText.parse(id).orElseThrow(() -> new InvalidRequestException("The " + kind + " ID is malformed"));
     }
 
     private static long requireVersion(@Nullable Long expectedVersion) {

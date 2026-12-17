@@ -106,6 +106,17 @@ public class ProductEntity {
         advanceVersion(now);
     }
 
+    /**
+     * Records that the sale of one public variant stopped. Without another sellable variant, the product is withdrawn
+     * in the same commit, because a published product must have one.
+     */
+    void stopVariantSale(boolean anotherVariantIsSellable, Instant now) {
+        if (!anotherVariantIsSellable) {
+            this.state = ProductState.WITHDRAWN;
+        }
+        advanceVersion(now);
+    }
+
     /** The public content of a product that has been published. The variants are the listed ones. */
     PublicContent toPublicContent(List<ProductVariantEntity> variants) {
         // Every listed variant of a product has the same option names.

@@ -4,5 +4,6 @@ package com.commerce.catalog.domain;
 public enum CommandOperation {
     CREATE_DRAFT,
     REPLACE_DRAFT,
-    PUBLISH
+    PUBLISH,
+    WITHDRAW_VARIANT
 }

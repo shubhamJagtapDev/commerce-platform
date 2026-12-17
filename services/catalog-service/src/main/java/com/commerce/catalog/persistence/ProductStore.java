@@ -8,6 +8,7 @@ import jakarta.persistence.EntityManager;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -85,6 +86,37 @@ public class ProductStore {
                 current.relist(draft.optionNames(), variant);
             }
         }
+    }
+
+    /** The public variant with this ID, listed or not. Empty if the variant was never published. */
+    public Optional<ProductVariantEntity> findPublicVariant(UUID productId, UUID variantId) {
+        return Optional.ofNullable(
+                entities.find(ProductVariantEntity.class, new ProductVariantId(productId, variantId)));
+    }
+
+    /**
+     * Stops the sale of a sellable public variant of a product that the caller has locked, and of the same variant in
+     * the draft, if the draft has it. All other draft edits stay private. Without another sellable public variant, the
+     * product becomes withdrawn in the same commit.
+     */
+    public void withdrawVariant(ProductEntity product, ProductVariantEntity variant, Instant now) {
+        UUID productId = product.getId();
+        variant.stopSale();
+        ProductDraftVariantEntity draftVariant =
+                entities.find(ProductDraftVariantEntity.class, new ProductVariantId(productId, variant.variantId()));
+        if (draftVariant != null) {
+            draftVariant.stopSale();
+        }
+        boolean anotherVariantIsSellable = !entities.createQuery("""
+                        select v.id.variantId from ProductVariantEntity v
+                        where v.id.productId = :productId and v.sellable = true and v.id.variantId <> :variantId
+                        """, UUID.class)
+                .setParameter("productId", productId)
+                .setParameter("variantId", variant.variantId())
+                .setMaxResults(1)
+                .getResultList()
+                .isEmpty();
+        product.stopVariantSale(anotherVariantIsSellable, now);
     }
 
     private void insertVariants(UUID productId, Draft draft) {

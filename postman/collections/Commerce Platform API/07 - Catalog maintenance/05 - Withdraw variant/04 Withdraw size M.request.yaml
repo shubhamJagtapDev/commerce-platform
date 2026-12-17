@@ -1,0 +1,32 @@
+$kind: http-request
+order: 4000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{withdrawProductId}}/variants/d0087074-1f29-4ca4-ac87-3582d1770765/withdraw"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{withdrawSizeMKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":2}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('withdrawSizeMKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Size M is withdrawn and the product stays published', function () {
+        pm.response.to.have.status(200);
+        const receipt = pm.response.json();
+        pm.expect(receipt.operation).to.eql('WITHDRAW_VARIANT');
+        pm.expect(receipt.variantId).to.eql('d0087074-1f29-4ca4-ac87-3582d1770765');
+        pm.expect(receipt.state).to.eql('PUBLISHED');
+        pm.expect(receipt.version).to.eql(3);
+        pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false);
+        pm.variables.set('withdrawSizeMReceipt', JSON.stringify(receipt));
+      });

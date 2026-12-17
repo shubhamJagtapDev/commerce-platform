@@ -17,10 +17,12 @@ import com.commerce.catalog.persistence.ProductCommandRepository;
 import com.commerce.catalog.persistence.ProductEntity;
 import com.commerce.catalog.persistence.ProductRepository;
 import com.commerce.catalog.persistence.ProductStore;
+import com.commerce.catalog.persistence.ProductVariantEntity;
 import com.commerce.catalog.problem.DraftInvalidException;
 import com.commerce.catalog.problem.LifecycleConflictException;
 import com.commerce.catalog.problem.ProductNotFoundException;
 import com.commerce.catalog.problem.PublicationIncompleteException;
+import com.commerce.catalog.problem.VariantNotFoundException;
 import com.commerce.catalog.problem.VersionConflictException;
 import java.time.Clock;
 import java.time.Instant;
@@ -30,6 +32,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.BiConsumer;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -75,7 +78,7 @@ public class ProductCommands {
         Draft draft = validDraft(proposal);
         Instant now = now();
         ProductEntity product = store.insert(UUID.randomUUID(), draft, now);
-        return recordCommand(grantId, request, CommandOperation.CREATE_DRAFT, product, now);
+        return recordCommand(grantId, request, CommandOperation.CREATE_DRAFT, product, null, now);
     }
 
     /** Replaces the complete draft of one version of a product. The version increases by exactly one. */
@@ -87,6 +90,7 @@ public class ProductCommands {
                 productId,
                 expectedVersion,
                 CommandOperation.REPLACE_DRAFT,
+                null,
                 (product, now) -> store.replaceDraft(product, validDraft(proposal), now));
     }
 
@@ -96,7 +100,23 @@ public class ProductCommands {
      */
     @Transactional
     public CommandReceipt publish(CommandRequest request, UUID productId, long expectedVersion) {
-        return changeProduct(request, productId, expectedVersion, CommandOperation.PUBLISH, this::publishDraft);
+        return changeProduct(request, productId, expectedVersion, CommandOperation.PUBLISH, null, this::publishDraft);
+    }
+
+    /**
+     * Stops the sale of one sellable public variant now, and of the same variant in the draft. Other draft edits stay
+     * private. The withdrawal of the last sellable variant also withdraws the product, in the same commit.
+     */
+    @Transactional
+    public CommandReceipt withdrawVariant(
+            CommandRequest request, UUID productId, UUID variantId, long expectedVersion) {
+        return changeProduct(
+                request,
+                productId,
+                expectedVersion,
+                CommandOperation.WITHDRAW_VARIANT,
+                variantId,
+                (product, now) -> withdrawSellableVariant(product, variantId, now));
     }
 
     /**
@@ -108,6 +128,7 @@ public class ProductCommands {
             UUID productId,
             long expectedVersion,
             CommandOperation operation,
+            @Nullable UUID variantId,
             BiConsumer<ProductEntity, Instant> change) {
         // The lock order is always grant, then product.
         UUID grantId = maintainerCheck.lockActive(request.issuer(), request.subject());
@@ -124,7 +145,7 @@ public class ProductCommands {
         }
         Instant now = now();
         change.accept(product, now);
-        return recordCommand(grantId, request, operation, product, now);
+        return recordCommand(grantId, request, operation, product, variantId, now);
     }
 
     private void publishDraft(ProductEntity product, Instant now) {
@@ -138,6 +159,19 @@ public class ProductCommands {
             throw new PublicationIncompleteException(missing);
         }
         store.publish(product, draft, brandNameOf(draft), now);
+    }
+
+    /** The checks that follow the check table of api.md, in the order that "Withdraw a variant" in api.md gives. */
+    private void withdrawSellableVariant(ProductEntity product, UUID variantId, Instant now) {
+        if (product.getState() != ProductState.PUBLISHED) {
+            throw new LifecycleConflictException();
+        }
+        ProductVariantEntity variant =
+                store.findPublicVariant(product.getId(), variantId).orElseThrow(VariantNotFoundException::new);
+        if (!variant.isSellable()) {
+            throw new LifecycleConflictException();
+        }
+        store.withdrawVariant(product, variant, now);
     }
 
     /** A complete draft has a brand, and the foreign key of the draft keeps it. */
@@ -161,9 +195,21 @@ public class ProductCommands {
     }
 
     private CommandReceipt recordCommand(
-            UUID grantId, CommandRequest request, CommandOperation operation, ProductEntity product, Instant now) {
+            UUID grantId,
+            CommandRequest request,
+            CommandOperation operation,
+            ProductEntity product,
+            @Nullable UUID variantId,
+            Instant now) {
         ProductCommandEntity command = new ProductCommandEntity(
-                UUID.randomUUID(), grantId, request.idempotencyKey(), request.requestHash(), operation, product, now);
+                UUID.randomUUID(),
+                grantId,
+                request.idempotencyKey(),
+                request.requestHash(),
+                operation,
+                product,
+                variantId,
+                now);
         store.insert(command);
         return receipt(command, false);
     }

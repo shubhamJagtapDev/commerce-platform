@@ -193,6 +193,25 @@ A draft with missing parts returns `422 PUBLICATION_INCOMPLETE` with all violati
 
 For a published product, publish replaces the public content and keeps `firstPublishedAt`. Omitted variants become unlisted and unsellable. A new ID can reuse their options. An existing ID, including an unlisted one, must keep its option names and values. A change returns `409 VARIANT_IDENTITY_CONFLICT` and leaves the previous public content intact.
 
+**Withdraw a variant**
+
+`POST …/variants/{variantId}/withdraw` with `{ "expectedVersion": 4 }` stops the sale of one public variant now. It does not publish the draft.
+
+| Before | After, in one commit |
+|---|---|
+| Public variant `sellable` | `false`. The variant stays listed and keeps its price |
+| Same variant in the draft | `sellable` `false`. A variant that the draft does not have is not added |
+| Other draft edits | Unchanged and private |
+| Product state | `PUBLISHED` if another public variant is sellable, otherwise `WITHDRAWN` |
+
+The receipt has `operation` `WITHDRAW_VARIANT`, the `variantId`, the resulting `state`, and the next version. The checks run in the order of the check table below, then the state, then the variant:
+
+| Failure | Response |
+|---|---|
+| Product is not `PUBLISHED` | `409 LIFECYCLE_CONFLICT` |
+| No public variant has the ID. A variant only in the draft is not public | `404 VARIANT_NOT_FOUND` |
+| Variant is not sellable, also after a publish removed it | `409 LIFECYCLE_CONFLICT` |
+
 **Read one product**: `GET /products/{id}` returns the private draft and the public content from one snapshot.
 
 ```mermaid
