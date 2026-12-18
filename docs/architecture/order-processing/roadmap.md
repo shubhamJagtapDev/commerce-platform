@@ -146,6 +146,8 @@ Only the saga coordination changes, so only it can explain a difference.
 
 **Named owner of each alert.** The [HLD, section 13](hld.md#13-known-gaps-and-open-points) gives this to the roadmap or to operations. COM-102 did not decide it. The proposal is to decide it in the I2 map, which brings the observability platform.
 
+**Deployment step after I5 (decided 2026-12-18).** A complete cloud deployment of the whole system comes after I5 and before I6. Its own map decides the infrastructure. The MS project report comes after this step. The ladder in section 1, the iteration numbers and the `saga-baseline` tag do not show this step yet. The map that plans it decides them.
+
 ## 8. References
 
 | Used in | Source | What we take from it |
