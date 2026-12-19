@@ -1,0 +1,15 @@
+$kind: collection
+description: |-
+  `POST /api/v1/catalog/maintenance/products/{id}/discard`. Run in order.
+
+  | Request | Expected |
+  |---|---|
+  | 01 Set up a draft that was never published | 201, version 0 |
+  | 02 Discard the draft | 200, `DISCARD`, `DISCARDED`, version 1 |
+  | 03 Read the discarded product | 404 `PRODUCT_NOT_FOUND` |
+  | 04 Retry the discard with the same key | 200, same receipt, `Idempotency-Replayed: true` |
+  | 05 Set up and publish a second product | 201, version 0 |
+  | 06 Publish the second product | 200, `PUBLISHED`, version 1 |
+  | 07 Reject the discard of a published product | 409 `LIFECYCLE_CONFLICT` |
+  | 08 Read the published product again | 200, `PUBLISHED`, version 1 |
+order: 6000

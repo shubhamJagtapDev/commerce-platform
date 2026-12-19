@@ -19,6 +19,8 @@ description: |-
   | 02 - Create draft | `POST /products` and the draft reads |
   | 03 - Replace draft | `PUT /products/{id}/draft` |
   | 04 - Publish draft | `POST /products/{id}/publish` |
+  | 05 - Withdraw variant | `POST /products/{id}/variants/{variantId}/withdraw` |
+  | 06 - Discard draft | `POST /products/{id}/discard` |
 
   **New command.** Add the next numbered folder. Give it a description with the sequence, and make it create its own data.
 scripts:

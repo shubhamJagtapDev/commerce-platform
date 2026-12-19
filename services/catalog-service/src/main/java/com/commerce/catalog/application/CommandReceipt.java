@@ -1,7 +1,7 @@
 package com.commerce.catalog.application;
 
 import com.commerce.catalog.domain.CommandOperation;
-import com.commerce.catalog.domain.ProductState;
+import com.commerce.catalog.domain.CommandResultState;
 import java.time.Instant;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
@@ -16,7 +16,7 @@ public record CommandReceipt(
         CommandOperation operation,
         UUID productId,
         @Nullable UUID variantId,
-        ProductState state,
+        CommandResultState state,
         long version,
         Instant appliedAt,
         boolean replayed) {}

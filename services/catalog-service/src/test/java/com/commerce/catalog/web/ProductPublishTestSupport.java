@@ -87,6 +87,15 @@ abstract class ProductPublishTestSupport {
         return command(subject, PRODUCTS + "/" + productId + "/variants/" + variantId + "/withdraw", key, request);
     }
 
+    MockHttpServletResponse discard(String subject, String productId, String key, long expectedVersion)
+            throws Exception {
+        return discardRaw(subject, productId, key, "{\"expectedVersion\": " + expectedVersion + "}");
+    }
+
+    MockHttpServletResponse discardRaw(String subject, String productId, String key, String request) throws Exception {
+        return command(subject, PRODUCTS + "/" + productId + "/discard", key, request);
+    }
+
     private MockHttpServletResponse command(String subject, String path, String key, String request) throws Exception {
         return mvc.perform(post(path)
                         .with(token(subject))

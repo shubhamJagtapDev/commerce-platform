@@ -238,6 +238,48 @@ public class ProductsController {
         return receiptResponse(ResponseEntity.ok(), receipt);
     }
 
+    @PostMapping("/{productId}/discard")
+    @Operation(
+            summary = "Delete a product that was never published, with its draft",
+            description = "Only a product in the state DRAFT can be discarded. The command record stays, so a retry"
+                    + " with the same key and the same bytes returns the same receipt.")
+    @Parameter(
+            name = "Idempotency-Key",
+            in = ParameterIn.HEADER,
+            required = true,
+            description = "A new random key for each new command.",
+            schema = @Schema(type = "string", pattern = "^[A-Za-z0-9_-]{16,128}$"))
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(
+            required = true,
+            content =
+                    @Content(
+                            mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = ExpectedVersionRequest.class)))
+    @ApiResponse(
+            responseCode = "200",
+            description = "The product and its draft are deleted. The receipt state is DISCARDED.",
+            useReturnTypeSchema = true,
+            headers = @Header(name = REPLAYED_HEADER, description = "true on a retry. Otherwise absent."))
+    @ApiResponse(responseCode = "404", description = "No product has this ID.", content = @Content)
+    @ApiResponse(
+            responseCode = "409",
+            description = "The version is old (the problem has currentVersion), the key was used for another request,"
+                    + " or the product was published (LIFECYCLE_CONFLICT).",
+            content = @Content)
+    @ApiResponse(responseCode = "413", description = "The body is over 256 KiB.", content = @Content)
+    @ApiResponse(responseCode = "415", description = "The body is not JSON.", content = @Content)
+    ResponseEntity<ReceiptResponse> discard(
+            @Parameter(schema = @Schema(type = "string", format = "uuid")) @PathVariable String productId,
+            JwtAuthenticationToken authentication,
+            @Parameter(hidden = true) HttpServletRequest httpRequest) {
+        CommandRequestReader.Command<ExpectedVersionRequest> command =
+                requestReader.read(httpRequest, authentication, ExpectedVersionRequest.class);
+        UUID id = parseProductId(productId);
+        CommandReceipt receipt = commands.discard(
+                command.request(), id, requireVersion(command.body().expectedVersion()));
+        return receiptResponse(ResponseEntity.ok(), receipt);
+    }
+
     @GetMapping
     @Operation(summary = "List products of one state in ID order")
     @ApiResponse(responseCode = "200", description = "One page.", useReturnTypeSchema = true)

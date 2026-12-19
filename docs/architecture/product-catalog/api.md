@@ -212,6 +212,14 @@ The receipt has `operation` `WITHDRAW_VARIANT`, the `variantId`, the resulting `
 | No public variant has the ID. A variant only in the draft is not public | `404 VARIANT_NOT_FOUND` |
 | Variant is not sellable, also after a publish removed it | `409 LIFECYCLE_CONFLICT` |
 
+**Discard a draft**
+
+`POST …/discard` with `{ "expectedVersion": 0 }` deletes a product that was never published, with its draft and draft variants. The command row stays. The receipt has `operation` `DISCARD`, `state` `DISCARDED`, and the next version. A later `GET` of the product returns `404 PRODUCT_NOT_FOUND`. A retry with the same key and the same bytes returns the same receipt with `Idempotency-Replayed: true`. A failure before the commit keeps the product and the draft. The checks run in the order of the check table below, then the state:
+
+| Failure | Response |
+|---|---|
+| Product is `PUBLISHED` or `WITHDRAWN` | `409 LIFECYCLE_CONFLICT`. Nothing changes |
+
 **Read one product**: `GET /products/{id}` returns the private draft and the public content from one snapshot.
 
 ```mermaid

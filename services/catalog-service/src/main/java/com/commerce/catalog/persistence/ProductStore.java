@@ -119,6 +119,19 @@ public class ProductStore {
         product.stopVariantSale(anotherVariantIsSellable, now);
     }
 
+    /**
+     * Deletes a draft product that the caller has locked, with its draft. The database refuses to delete a product
+     * that was ever published.
+     */
+    public void discard(ProductEntity product) {
+        UUID productId = product.getId();
+        entities.createQuery("delete from ProductDraftVariantEntity variant where variant.id.productId = :productId")
+                .setParameter("productId", productId)
+                .executeUpdate();
+        entities.remove(draftOf(productId));
+        entities.remove(product);
+    }
+
     private void insertVariants(UUID productId, Draft draft) {
         draft.variants().forEach(variant -> entities.persist(new ProductDraftVariantEntity(productId, variant)));
     }

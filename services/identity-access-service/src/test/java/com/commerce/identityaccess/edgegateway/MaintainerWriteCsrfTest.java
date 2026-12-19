@@ -84,14 +84,15 @@ class MaintainerWriteCsrfTest {
     }
 
     @Test
-    void draftCreationReplacementPublishAndVariantWithdrawalAreWriteRoutes() {
+    void draftCreationReplacementPublishVariantWithdrawalAndDiscardAreWriteRoutes() {
         assertThat(writeRoutes)
                 .extracting(route -> route.method() + " " + route.path())
                 .contains(
                         "POST /api/v1/catalog/maintenance/products",
                         "PUT /api/v1/catalog/maintenance/products/{productId}/draft",
                         "POST /api/v1/catalog/maintenance/products/{productId}/publish",
-                        "POST /api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw");
+                        "POST /api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw",
+                        "POST /api/v1/catalog/maintenance/products/{productId}/discard");
     }
 
     @Test

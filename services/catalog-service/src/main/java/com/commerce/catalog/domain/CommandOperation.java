@@ -5,5 +5,6 @@ public enum CommandOperation {
     CREATE_DRAFT,
     REPLACE_DRAFT,
     PUBLISH,
-    WITHDRAW_VARIANT
+    WITHDRAW_VARIANT,
+    DISCARD
 }

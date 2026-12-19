@@ -63,7 +63,8 @@ public class SecurityConfiguration {
                 paths.matcher(HttpMethod.POST, "/api/v1/catalog/maintenance/products/{productId}/publish"),
                 paths.matcher(
                         HttpMethod.POST,
-                        "/api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw"));
+                        "/api/v1/catalog/maintenance/products/{productId}/variants/{variantId}/withdraw"),
+                paths.matcher(HttpMethod.POST, "/api/v1/catalog/maintenance/products/{productId}/discard"));
         var customerReads = PathPatternRequestMatcher.withDefaults()
                 .matcher(HttpMethod.GET, GatewayRouteRegistry.LOCAL_CUSTOMER_RESOURCE_PATH);
         var customerWrites = PathPatternRequestMatcher.withDefaults()

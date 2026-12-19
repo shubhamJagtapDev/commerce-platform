@@ -1,0 +1,17 @@
+$kind: http-request
+order: 3000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{discardProductId}}"
+method: GET
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Authorization: "Bearer {{maintainerAccessToken}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The product is gone', function () {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().code).to.eql('PRODUCT_NOT_FOUND');
+      });

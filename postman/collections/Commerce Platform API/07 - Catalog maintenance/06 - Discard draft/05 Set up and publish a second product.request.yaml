@@ -1,0 +1,26 @@
+$kind: http-request
+order: 5000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{discardPublishedSetupKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"draft":{"name":"Cloud Runner","shortDescription":"Everyday running shoe","brandId":"37a75c04-777c-4785-8db6-7723773408bc","categoryId":"c06d9ed6-c9bb-4167-8b88-bc671d7d6885","optionNames":["Size"],"variants":[{"variantId":"d0087074-1f29-4ca4-ac87-3582d1770765","optionValues":["M"],"sellable":true,"price":{"amount":"800.00","currency":"INR"}}]}}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('discardPublishedSetupKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Setup: a second draft exists', function () {
+        pm.response.to.have.status(201);
+        pm.variables.set('discardPublishedProductId', pm.response.json().productId);
+      });

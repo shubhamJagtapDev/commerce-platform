@@ -1,0 +1,32 @@
+$kind: http-request
+order: 2000
+url: "{{identityBaseUrl}}/api/v1/catalog/maintenance/products/{{discardProductId}}/discard"
+method: POST
+settings:
+  disableCookies: true
+  followRedirects: false
+headers:
+  Content-Type: application/json
+  Idempotency-Key: "{{discardKey}}"
+  Authorization: "Bearer {{maintainerAccessToken}}"
+body:
+  type: json
+  content: '{"expectedVersion":0}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('discardKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The draft is discarded', function () {
+        pm.response.to.have.status(200);
+        const receipt = pm.response.json();
+        pm.expect(receipt.operation).to.eql('DISCARD');
+        pm.expect(receipt.productId).to.eql(pm.variables.get('discardProductId'));
+        pm.expect(receipt.state).to.eql('DISCARDED');
+        pm.expect(receipt.version).to.eql(1);
+        pm.expect(pm.response.headers.has('Idempotency-Replayed')).to.eql(false);
+        pm.variables.set('discardReceipt', JSON.stringify(receipt));
+      });

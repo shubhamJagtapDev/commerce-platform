@@ -142,7 +142,7 @@ flowchart LR
 | Same grant + key twice | Rejected |
 | Discard a draft | Accepted; command row kept |
 
-Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Verified by COM-35 tests: version increments, and edits of one version at once. Verified by COM-32 tests: the first publish, a failure at each write, a read during publish, and the database rules of public content with direct SQL (migration V006). Verified by COM-38 tests: withdrawal of the last sellable variant together with `WITHDRAWN`, and two withdrawals at once. Not verified yet: query plans.
+Verified by COM-33 tests: JPA mapping of a draft, and two equal commands at once. Verified by COM-35 tests: version increments, and edits of one version at once. Verified by COM-32 tests: the first publish, a failure at each write, a read during publish, and the database rules of public content with direct SQL (migration V006). Verified by COM-38 tests: withdrawal of the last sellable variant together with `WITHDRAWN`, and two withdrawals at once. Verified by COM-34 tests: discard of a draft with the command row kept, and a failure at each delete. Not verified yet: query plans.
 
 JPA note: the driver returns each element of an `option_text[]` column as `PGobject`. The entities read these columns as `varchar[]`.
 
