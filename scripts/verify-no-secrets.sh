@@ -19,10 +19,11 @@ grep -R -n -E \
   '(BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY|AKIA[0-9A-Z]{16}|password:[[:space:]]+[A-Za-z0-9+/=_-]{12,}|client-secret:[[:space:]]+[A-Za-z0-9+/=_-]{12,})' \
   services/identity-access-service/src \
   services/catalog-service/src \
+  services/order-processing-service/src \
   services/identity-access-service/Dockerfile \
   services/catalog-service/Dockerfile \
   contracts deployment/local scripts .github gradle docs \
-  README.md build.gradle.kts settings.gradle.kts gradle.properties dev
+  README.md build.gradle.kts settings.gradle.kts gradle.properties dev dev-order-service
 grep_status=$?
 set -e
 

@@ -48,12 +48,19 @@ jobs:
       - name: Security-negative, readiness, and database-isolation checks
         run: ./dev verify
 
+      - name: Order processing start and verify
+        run: |
+          ./dev-order-service start
+          ./dev-order-service verify
+
       - name: Generate validation evidence manifest
         run: ./dev digest > validation-evidence.sha256
 
       - name: Stop local environment
         if: always()
-        run: ./dev stop
+        run: |
+          ./dev-order-service stop
+          ./dev stop
 
       - name: Upload validation evidence manifest
         if: always()

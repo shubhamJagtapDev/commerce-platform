@@ -3,6 +3,7 @@
 **/build/
 .idea/
 *.iml
+.dev-order-service/
 .env
 .env.*
 !.env.example

@@ -1,0 +1,3 @@
+# The development endpoints have no authentication, so they listen on this machine only.
+server:
+  address: 127.0.0.1

@@ -1,0 +1,10 @@
+# For a service that runs on the developer machine. ./dev-order-service uses this profile.
+spring:
+  config:
+    import: optional:file:.env[.properties]
+  datasource:
+    url: ${ORDER_DB_URL:jdbc:postgresql://localhost:${POSTGRES_HOST_PORT:55432}/order_processing}
+    username: ${ORDER_DB_USER:order_processing_app}
+
+server:
+  address: 127.0.0.1

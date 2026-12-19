@@ -32,7 +32,8 @@ spotless {
             "*.gradle.kts",
             "gradle/*.toml",
             "scripts/**/*.sh",
-            "dev")
+            "dev",
+            "dev-order-service")
         trimTrailingWhitespace()
         endWithNewline()
     }
@@ -61,5 +62,6 @@ tasks.named("check") {
     dependsOn(
         ":services:catalog-service:check",
         ":services:identity-access-service:check",
+        ":services:order-processing-service:check",
         ":extensions:keycloak-registration-gate:check")
 }
