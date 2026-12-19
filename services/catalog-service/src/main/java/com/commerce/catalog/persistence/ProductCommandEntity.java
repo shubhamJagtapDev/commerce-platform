@@ -1,6 +1,7 @@
 package com.commerce.catalog.persistence;
 
 import com.commerce.catalog.domain.CommandOperation;
+import com.commerce.catalog.domain.CommandOutcome;
 import com.commerce.catalog.domain.CommandResultState;
 import com.commerce.catalog.domain.RequestHash;
 import jakarta.persistence.Column;
@@ -65,20 +66,17 @@ public class ProductCommandEntity {
             String idempotencyKey,
             RequestHash requestHash,
             CommandOperation operation,
-            UUID productId,
-            @Nullable UUID variantId,
-            CommandResultState resultState,
-            long resultVersion,
+            CommandOutcome outcome,
             Instant appliedAt) {
         this.id = id;
         this.grantId = grantId;
         this.idempotencyKey = idempotencyKey;
         this.requestHash = requestHash.bytes();
         this.operation = operation;
-        this.productId = productId;
-        this.variantId = variantId;
-        this.resultState = resultState;
-        this.resultVersion = resultVersion;
+        this.productId = outcome.productId();
+        this.variantId = outcome.variantId();
+        this.resultState = outcome.state();
+        this.resultVersion = outcome.version();
         this.appliedAt = appliedAt;
     }
 

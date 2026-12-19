@@ -3,6 +3,7 @@ package com.commerce.catalog.application;
 import com.commerce.catalog.catalogsecurity.ActiveMaintainerCheck;
 import com.commerce.catalog.catalogsecurity.exceptions.IdempotencyConflictException;
 import com.commerce.catalog.domain.CommandOperation;
+import com.commerce.catalog.domain.CommandOutcome;
 import com.commerce.catalog.domain.CommandResultState;
 import com.commerce.catalog.domain.Draft;
 import com.commerce.catalog.domain.DraftProposal;
@@ -79,15 +80,9 @@ public class ProductCommands {
         Draft draft = validDraft(proposal);
         Instant now = now();
         ProductEntity product = store.insert(UUID.randomUUID(), draft, now);
-        return recordCommand(
-                grantId,
-                request,
-                CommandOperation.CREATE_DRAFT,
-                product.getId(),
-                null,
-                CommandResultState.of(product.getState()),
-                product.getVersion(),
-                now);
+        CommandOutcome outcome = new CommandOutcome(
+                product.getId(), null, CommandResultState.of(product.getState()), product.getVersion());
+        return recordCommand(grantId, request, CommandOperation.CREATE_DRAFT, outcome, now);
     }
 
     /** Replaces the complete draft of one version of a product. The version increases by exactly one. */
@@ -157,7 +152,8 @@ public class ProductCommands {
         Instant now = now();
         CommandResultState resultState = change.apply(product, now);
         // Each command adds exactly 1, also a discard, whose product row is gone.
-        return recordCommand(grantId, request, operation, productId, variantId, resultState, expectedVersion + 1, now);
+        CommandOutcome outcome = new CommandOutcome(productId, variantId, resultState, expectedVersion + 1);
+        return recordCommand(grantId, request, operation, outcome, now);
     }
 
     private CommandResultState publishDraft(ProductEntity product, Instant now) {
@@ -217,25 +213,9 @@ public class ProductCommands {
     }
 
     private CommandReceipt recordCommand(
-            UUID grantId,
-            CommandRequest request,
-            CommandOperation operation,
-            UUID productId,
-            @Nullable UUID variantId,
-            CommandResultState resultState,
-            long resultVersion,
-            Instant now) {
+            UUID grantId, CommandRequest request, CommandOperation operation, CommandOutcome outcome, Instant now) {
         ProductCommandEntity command = new ProductCommandEntity(
-                UUID.randomUUID(),
-                grantId,
-                request.idempotencyKey(),
-                request.requestHash(),
-                operation,
-                productId,
-                variantId,
-                resultState,
-                resultVersion,
-                now);
+                UUID.randomUUID(), grantId, request.idempotencyKey(), request.requestHash(), operation, outcome, now);
         store.insert(command);
         return receipt(command, false);
     }

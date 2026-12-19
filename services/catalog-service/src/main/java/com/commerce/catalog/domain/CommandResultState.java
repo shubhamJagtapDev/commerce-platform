@@ -8,6 +8,11 @@ public enum CommandResultState {
     DISCARDED;
 
     public static CommandResultState of(ProductState state) {
-        return valueOf(state.name());
+        // No default: a new or renamed ProductState constant must fail the build here, not a later request.
+        return switch (state) {
+            case DRAFT -> DRAFT;
+            case PUBLISHED -> PUBLISHED;
+            case WITHDRAWN -> WITHDRAWN;
+        };
     }
 }
