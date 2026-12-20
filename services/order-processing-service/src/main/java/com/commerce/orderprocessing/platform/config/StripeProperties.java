@@ -1,9 +1,7 @@
 package com.commerce.orderprocessing.platform.config;
 
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Positive;
 import java.net.URI;
 import java.time.Duration;
@@ -12,18 +10,13 @@ import org.hibernate.validator.constraints.time.DurationMin;
 /** The part {@code payment.stripe}: the address, the secrets and the time limits of each provider call. */
 public record StripeProperties(
         @NotNull URI baseUrl,
-        @NotNull @Pattern(regexp = SET, message = NOT_SET) String apiKey,
-        @NotNull @Pattern(regexp = SET, message = NOT_SET) String webhookSecret,
+        @NotNull String apiKey,
+        @NotNull String webhookSecret,
         @NotNull @DurationMin(millis = 1) Duration webhookTolerance,
         @NotNull @DurationMin(millis = 1) Duration connectTimeout,
         @NotNull @Valid ReplyTimeout replyTimeout,
         @NotNull @Valid PayTries payTries,
         @NotNull @Valid RetryWait payRetryWait) {
-
-    /** Spring binds a missing variable as the text "${NAME}", so "not blank" alone would accept it. */
-    private static final String SET = "(?!\\$\\{)\\S+";
-
-    private static final String NOT_SET = "is missing";
 
     public record ReplyTimeout(
             @NotNull @DurationMin(millis = 1) Duration create,
@@ -37,13 +30,7 @@ public record StripeProperties(
 
     public record RetryWait(
             @NotNull @DurationMin(millis = 1) Duration min,
-            @NotNull @DurationMin(millis = 1) Duration max) {
-
-        @AssertTrue(message = "min must not be more than max")
-        public boolean isOrdered() {
-            return min.compareTo(max) <= 0;
-        }
-    }
+            @NotNull @DurationMin(millis = 1) Duration max) {}
 
     /** The longest time that Pay can spend in provider calls: all tries, the waits between them, and the cancel. */
     public Duration payWorstCase() {
@@ -71,7 +58,8 @@ public record StripeProperties(
     /** Without the two secrets. */
     @Override
     public String toString() {
-        return "StripeProperties[baseUrl=" + baseUrl + ", connectTimeout=" + connectTimeout + ", replyTimeout="
-                + replyTimeout + ", payTries=" + payTries + ", payRetryWait=" + payRetryWait + "]";
+        return "StripeProperties[baseUrl=" + baseUrl + ", webhookTolerance=" + webhookTolerance + ", connectTimeout="
+                + connectTimeout + ", replyTimeout=" + replyTimeout + ", payTries=" + payTries + ", payRetryWait="
+                + payRetryWait + "]";
     }
 }

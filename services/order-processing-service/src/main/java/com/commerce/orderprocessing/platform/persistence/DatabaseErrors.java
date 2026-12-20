@@ -14,7 +14,7 @@ public final class DatabaseErrors {
 
     /**
      * The first SQLState in the cause chain, for example {@code 55P03} for a lock timeout (lld.md, 9.4). It is empty
-     * when PostgreSQL did not answer, for example when the pool has no free connection.
+     * when the pool has no free connection, and when the connection was lost inside a transaction.
      */
     public static Optional<String> sqlState(Throwable failure) {
         for (@Nullable Throwable cause = failure; cause != null; cause = cause.getCause()) {

@@ -37,9 +37,7 @@ class SchemaBoundaryTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
-        registry.add("ORDER_DB_URL", POSTGRES::getJdbcUrl);
-        registry.add("ORDER_DB_USER", POSTGRES::getUsername);
-        registry.add("ORDER_DB_PASSWORD", POSTGRES::getPassword);
+        OrderDatabaseVariables.register(registry, POSTGRES);
     }
 
     @Autowired

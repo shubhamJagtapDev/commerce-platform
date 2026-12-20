@@ -17,18 +17,26 @@ record DatabaseLimits(Duration lockWait, Duration statement, Duration network) {
     static final String OPTIONS = POOL_PROPERTIES + ".options";
     static final String SOCKET_TIMEOUT = POOL_PROPERTIES + ".socketTimeout";
 
+    /** The only accepted form. Text that this class cannot read could change a limit with no warning. */
+    private static final Pattern KNOWN_OPTIONS =
+            Pattern.compile("(\\s*-c (lock_timeout|statement_timeout)=\\d{1,9}(ms|s|min)?(?=\\s|$))+\\s*");
+
     static DatabaseLimits from(Environment environment) {
         Map<String, String> pool = Binder.get(environment)
                 .bind(POOL_PROPERTIES, Bindable.mapOf(String.class, String.class))
                 .orElse(Map.of());
         String options = pool.getOrDefault("options", "");
+        if (!KNOWN_OPTIONS.matcher(options).matches()) {
+            throw new InvalidConfigurationPropertyValueException(
+                    OPTIONS, options, "Use only \"-c lock_timeout=3s -c statement_timeout=5s\", with other numbers.");
+        }
         return new DatabaseLimits(
                 timeoutIn(options, "lock_timeout"), timeoutIn(options, "statement_timeout"), networkLimit(pool));
     }
 
     /** PostgreSQL reads a number with no unit as milliseconds, and uses the last value of a repeated option. */
     private static Duration timeoutIn(String options, String name) {
-        Matcher matcher = Pattern.compile("-c\\s*" + name + "=(\\d{1,9})(ms|s|min)?(?=\\s|$)")
+        Matcher matcher = Pattern.compile("-c " + name + "=(\\d{1,9})(ms|s|min)?(?=\\s|$)")
                 .matcher(options);
         MatchResult last = matcher.results()
                 .reduce((first, second) -> second)

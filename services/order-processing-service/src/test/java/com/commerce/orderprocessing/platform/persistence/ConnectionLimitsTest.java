@@ -1,7 +1,6 @@
 package com.commerce.orderprocessing.platform.persistence;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commerce.orderprocessing.platform.PlatformDatabaseTest;
 import com.zaxxer.hikari.HikariDataSource;
@@ -40,12 +39,10 @@ class ConnectionLimitsTest extends PlatformDatabaseTest {
         assertThat(limits).containsExactly("2s", "3s");
     }
 
+    /** {@link DatabaseErrorsTest} shows a statement that this limit stops. */
     @Test
-    void theStatementLimitStopsASlowStatement() {
+    void aStatementHasALimit() {
         assertThat(show("statement_timeout")).isEqualTo("5s");
-        assertThatThrownBy(() -> db.sql("SELECT pg_sleep(7)").query().singleRow())
-                .satisfies(
-                        failure -> assertThat(DatabaseErrors.sqlState(failure)).contains("57014"));
     }
 
     @Test

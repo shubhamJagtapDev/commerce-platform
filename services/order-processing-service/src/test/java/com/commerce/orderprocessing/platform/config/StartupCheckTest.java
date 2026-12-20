@@ -2,9 +2,11 @@ package com.commerce.orderprocessing.platform.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.InstanceOfAssertFactories.STRING;
 
 import com.commerce.orderprocessing.OrderProcessingApplication;
 import java.time.Duration;
+import org.assertj.core.util.Throwables;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -55,7 +57,8 @@ class StartupCheckTest {
                 // 5 min run + 2 min lease + 30 s delay: exactly the sum is still too short
                 "recovery.stalled-after | 450s",
                 "payment.stripe.base-url | http://api.stripe.com",
-                "payment.stripe.base-url | api.stripe.com"
+                "payment.stripe.base-url | api.stripe.com",
+                "payment.stripe.pay-retry-wait.min | 1001ms"
             })
     void aWrongValueStopsTheStartAndNamesTheSetting(String setting, String value) {
         assertRefused(production.withPropertyValues(PREFIX + setting + "=" + value), PREFIX + setting);
@@ -67,7 +70,6 @@ class StartupCheckTest {
         "checkout.key-wait, 0s, keyWait",
         "checkout.reservation-ttl, 0s, reservationTtl",
         "payment.stripe.pay-tries.confirm, 0, stripe.payTries.confirm",
-        "payment.stripe.pay-retry-wait.min, 2s, stripe.payRetryWait",
         "recovery.delay, -1s, delay",
         "resolver.queue-capacity, 0, queueCapacity",
         "jobs.threads, 0, threads"
@@ -99,7 +101,11 @@ class StartupCheckTest {
                 "-c lock_timeout=0 -c statement_timeout=5s",
                 "-c lock_timeout=3s -c statement_timeout=0",
                 "-c statement_timeout=5s",
-                "-c lock_timeout=3s"
+                "-c lock_timeout=3s",
+                // PostgreSQL reads each of these as a new limit. The check must not skip a form that it does not know.
+                "-c lock_timeout=3s -c statement_timeout=5s -c statement_timeout=1h",
+                "-c lock_timeout=3s -c statement_timeout=5s --statement_timeout=0",
+                "-c lock_timeout=3s -c statement_timeout=5s -c STATEMENT_TIMEOUT=0"
             })
     void aWrongLockOrStatementLimitStopsTheStart(String options) {
         String setting = "spring.datasource.hikari.data-source-properties.options";
@@ -116,11 +122,26 @@ class StartupCheckTest {
 
     /** The driver prefers a parameter of the URL, so it would replace our limits with no warning. */
     @ParameterizedTest
-    @ValueSource(strings = {"?socketTimeout=2", "?connectTimeout=2&options=-c%20lock_timeout=0"})
+    @ValueSource(
+            strings = {"?socketTimeout=2", "?connectTimeout=2&options=-c%20lock_timeout=0", "?options", "?options&a=b"})
     void aDatabaseUrlThatReplacesALimitStopsTheStart(String parameters) {
         assertRefused(
                 production.withPropertyValues("ORDER_DB_URL=jdbc:postgresql://db/order_processing" + parameters),
                 "spring.datasource.url");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"jdbc-url, jdbc:postgresql://other/db", "connection-init-sql, SET lock_timeout = 0"})
+    void aPoolSettingThatGoesAroundTheCheckStopsTheStart(String name, String value) {
+        String setting = "spring.datasource.hikari." + name;
+        assertRefused(production.withPropertyValues(setting + "=" + value), setting);
+    }
+
+    /** Hikari reads 0 as "wait for ever". */
+    @Test
+    void aConnectionWaitWithNoLimitStopsTheStart() {
+        String setting = "spring.datasource.hikari.connection-timeout";
+        assertRefused(production.withPropertyValues(setting + "=0"), setting);
     }
 
     @Test
@@ -131,11 +152,25 @@ class StartupCheckTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"STRIPE_API_KEY, apiKey", "STRIPE_WEBHOOK_SECRET, webhookSecret"})
+    @CsvSource({"STRIPE_API_KEY, payment.stripe.api-key", "STRIPE_WEBHOOK_SECRET, payment.stripe.webhook-secret"})
     void aMissingStripeSecretStopsTheStart(String variable, String setting) {
         String other = variable.equals("STRIPE_API_KEY") ? "STRIPE_WEBHOOK_SECRET" : "STRIPE_API_KEY";
         assertRefused(
-                withoutStripe.withPropertyValues("STRIPE_BASE_URL=https://api.stripe.com", other + "=x"), setting);
+                withoutStripe.withPropertyValues("STRIPE_BASE_URL=https://api.stripe.com", other + "=x"),
+                PREFIX + setting);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"STRIPE_API_KEY, payment.stripe.api-key", "STRIPE_WEBHOOK_SECRET, payment.stripe.webhook-secret"})
+    void aStripeSecretWithASpaceIsRefusedAndNotPrinted(String variable, String setting) {
+        production
+                .withPropertyValues(variable + "=real secret")
+                .run(context -> assertThat(context)
+                        .hasFailed()
+                        .getFailure()
+                        .hasStackTraceContaining(PREFIX + setting)
+                        .extracting(Throwables::getStackTrace, STRING)
+                        .doesNotContain("real secret"));
     }
 
     @ParameterizedTest

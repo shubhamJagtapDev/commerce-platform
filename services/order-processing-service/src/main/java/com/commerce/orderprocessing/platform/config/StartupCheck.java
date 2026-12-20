@@ -1,6 +1,7 @@
 package com.commerce.orderprocessing.platform.config;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.source.InvalidConfigurationPropertyValueException;
@@ -17,9 +18,10 @@ class StartupCheck {
     private static final String PREFIX = "commerce.order-processing.";
     private static final String RETRY_POST = "sun.net.http.retryPost";
     private static final String DATABASE_URL = "spring.datasource.url";
+    private static final String POOL = "spring.datasource.hikari.";
 
     /** The driver prefers these URL parameters to the limits in the pool settings. */
-    private static final Pattern LIMIT_IN_URL = Pattern.compile("[?&](socketTimeout|options)=");
+    private static final Pattern LIMIT_IN_URL = Pattern.compile("[?&](socketTimeout|options)(=|&|$)");
 
     StartupCheck(
             Environment environment,
@@ -27,6 +29,9 @@ class StartupCheck {
             PaymentProperties payment,
             RecoveryProperties recovery) {
         checkStripeUrl(payment.stripe(), ProfileCheck.isDeveloperMachine(environment));
+        checkSecret(PREFIX + "payment.stripe.api-key", payment.stripe().apiKey());
+        checkSecret(PREFIX + "payment.stripe.webhook-secret", payment.stripe().webhookSecret());
+        checkRetryWait(payment.stripe().payRetryWait());
         checkRetryPost();
         checkDatabaseLimits(environment, checkout.keyWait());
         checkTimeBudget(payment, recovery);
@@ -39,6 +44,22 @@ class StartupCheck {
         }
         if (!developerMachine && !"https".equals(stripe.baseUrl().getScheme())) {
             throw refused(setting, stripe.baseUrl(), "It must use https, except in the profiles local and test.");
+        }
+    }
+
+    /** Spring binds a missing variable as the text "${NAME}", so a check for an empty value alone would accept it. */
+    private static void checkSecret(String setting, String value) {
+        if (value.startsWith("${") || value.isBlank() || value.chars().anyMatch(Character::isWhitespace)) {
+            throw refusedWithoutValue(setting, "It is missing, or it contains a space.");
+        }
+    }
+
+    private static void checkRetryWait(StripeProperties.RetryWait wait) {
+        if (wait.min().compareTo(wait.max()) > 0) {
+            throw refused(
+                    PREFIX + "payment.stripe.pay-retry-wait.min",
+                    wait.min(),
+                    "It must not be more than pay-retry-wait.max (" + wait.max() + ").");
         }
     }
 
@@ -57,12 +78,22 @@ class StartupCheck {
     private static void checkDatabaseLimits(Environment environment, Duration keyWait) {
         String url = environment.getProperty(DATABASE_URL, "");
         if (LIMIT_IN_URL.matcher(url).find()) {
-            // The value is not in the message, because a URL can hold a password.
-            throw refused(
+            throw refusedWithoutValue(
                     DATABASE_URL,
-                    null,
                     "It must not set socketTimeout or options. They replace the limits in " + DatabaseLimits.OPTIONS
                             + " and " + DatabaseLimits.SOCKET_TIMEOUT + ".");
+        }
+        // Each of these replaces the checked URL or the checked limits.
+        for (String setting : List.of(POOL + "jdbc-url", POOL + "connection-init-sql")) {
+            if (environment.containsProperty(setting)) {
+                throw refusedWithoutValue(
+                        setting, "Remove it. Use " + DATABASE_URL + " and " + DatabaseLimits.OPTIONS + ".");
+            }
+        }
+        String connectionWait = POOL + "connection-timeout";
+        if (environment.getProperty(connectionWait, Long.class, 0L) <= 0) {
+            throw refused(
+                    connectionWait, environment.getProperty(connectionWait), "0 means no limit. Use milliseconds.");
         }
         DatabaseLimits limits = DatabaseLimits.from(environment);
         if (limits.lockWait().isZero() || limits.lockWait().compareTo(limits.statement()) >= 0) {
@@ -107,6 +138,14 @@ class StartupCheck {
                     recovery.stalledAfter(),
                     "It must be more than max-run-time + lease + delay (" + longestQuietTime + ").");
         }
+    }
+
+    /**
+     * For a setting that can hold a secret. Spring's report of an {@code InvalidConfigurationPropertyValueException}
+     * prints the values of the setting, so this one is a plain exception.
+     */
+    private static IllegalStateException refusedWithoutValue(String setting, String reason) {
+        return new IllegalStateException("Invalid setting " + setting + ": " + reason);
     }
 
     private static InvalidConfigurationPropertyValueException refused(

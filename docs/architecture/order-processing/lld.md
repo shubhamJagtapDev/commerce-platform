@@ -924,7 +924,9 @@ The service refuses to start, and names the setting, when one of these is false:
 - stalled alert > run limit + lease + delay between runs;
 - the Stripe URL uses `https`, except in the profiles `local` and `test`;
 - `sun.net.http.retryPost` is `false` ([8.1](#who-repeats-a-call-and-why-also-after-a-429));
-- `ORDER_DB_URL` does not set `socketTimeout` or `options`. The driver prefers the URL, so these parameters would replace the limits of 8.2 with no warning.
+- nothing goes around the limits of 8.2. `ORDER_DB_URL` does not set `socketTimeout` or `options`, because the driver prefers the URL. Hikari's `jdbc-url` and `connection-init-sql` are not set. The connection options hold only `lock_timeout` and `statement_timeout`;
+- the connection wait is more than 0, because Hikari reads 0 as "no limit";
+- the two Stripe secrets are present and contain no space. The refusal never prints their values.
 
 The check runs before the first database connection, so a refused start changes nothing. The profile rule of [section 12](#12-configuration-keys) runs first of all.
 
@@ -979,7 +981,8 @@ boolean confirm(OrderId orderId, Instant now) {
 | Any other lock wait | `UncategorizedSQLException` | `55P03` | `503` |
 | Statement too slow | `QueryTimeoutException` | `57014` | `503` |
 | Deadlock (not expected: S7) | — | `40P01` | `503`, `ERROR` log |
-| No connection: pool empty or server down | `CannotCreateTransactionException`, `CannotGetJdbcConnectionException` | — | `503` |
+| No connection: pool empty | `CannotCreateTransactionException`, `CannotGetJdbcConnectionException` | — | `503` |
+| No connection: server down | The same classes | `08001`: the pool copies the state of its last try | `503` |
 | Connection lost, also during the commit | `DataAccessResourceFailureException` | `57P01`, `08xxx` | `503` |
 | Connection lost inside a transaction | `JpaSystemException`, root cause "Connection is closed" | — | `503` |
 | A broken constraint | `DataIntegrityViolationException` and its subclasses | `23xxx` | `500`, `ERROR` log: a guard found a bug |

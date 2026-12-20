@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.QueryTimeoutException;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.orm.jpa.JpaSystemException;
@@ -88,6 +89,22 @@ class DatabaseErrorsTest extends PlatformDatabaseTest {
 
         assertThat(failure).isInstanceOf(JpaSystemException.class).hasRootCauseMessage("Connection is closed");
         assertThat(DatabaseErrors.sqlState(failure)).isEmpty();
+    }
+
+    /** The pool copies the SQLState of its last try to connect. */
+    @Test
+    void aServerThatIsDown() {
+        try (HikariDataSource noServer = new HikariDataSource()) {
+            noServer.setJdbcUrl("jdbc:postgresql://127.0.0.1:1/none");
+            noServer.setConnectionTimeout(500);
+            noServer.setInitializationFailTimeout(-1);
+
+            Throwable failure = catchThrowable(
+                    () -> JdbcClient.create(noServer).sql("SELECT 1").query().singleRow());
+
+            assertThat(failure).isInstanceOf(CannotGetJdbcConnectionException.class);
+            assertThat(DatabaseErrors.sqlState(failure)).contains("08001");
+        }
     }
 
     @Test

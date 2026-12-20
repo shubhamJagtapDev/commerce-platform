@@ -1,5 +1,6 @@
 package com.commerce.orderprocessing.platform;
 
+import com.commerce.orderprocessing.OrderDatabaseVariables;
 import com.commerce.persistencefixture.JpaRow;
 import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
 import org.springframework.boot.persistence.autoconfigure.EntityScan;
@@ -11,10 +12,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/**
- * One PostgreSQL and one context for the platform tests. It sets only the variables of {@code application.yml}, and no
- * {@code @ServiceConnection}, so the tests use the real pool and Flyway settings.
- */
+/** One PostgreSQL and one context for the platform tests, with the test-only tables of {@code db/platform-test}. */
 @SpringBootTest(
         properties = "spring.flyway.locations=classpath:db/migration,classpath:db/platform-test",
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -31,9 +29,7 @@ public abstract class PlatformDatabaseTest {
 
     @DynamicPropertySource
     static void database(DynamicPropertyRegistry registry) {
-        registry.add("ORDER_DB_URL", POSTGRES::getJdbcUrl);
-        registry.add("ORDER_DB_USER", POSTGRES::getUsername);
-        registry.add("ORDER_DB_PASSWORD", POSTGRES::getPassword);
+        OrderDatabaseVariables.register(registry, POSTGRES);
     }
 
     @TestConfiguration(proxyBeanMethods = false)
