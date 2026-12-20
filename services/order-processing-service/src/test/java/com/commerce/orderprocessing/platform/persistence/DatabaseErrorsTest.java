@@ -11,6 +11,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import org.hibernate.TransactionException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -87,7 +88,10 @@ class DatabaseErrorsTest extends PlatformDatabaseTest {
         Throwable failure = failureOf(() ->
                 db.sql("SELECT pg_terminate_backend(pg_backend_pid())").query().singleRow());
 
-        assertThat(failure).isInstanceOf(JpaSystemException.class).hasRootCauseMessage("Connection is closed");
+        assertThat(failure)
+                .isInstanceOf(JpaSystemException.class)
+                .hasCauseInstanceOf(TransactionException.class)
+                .hasRootCauseMessage("Connection is closed");
         assertThat(DatabaseErrors.sqlState(failure)).isEmpty();
     }
 
