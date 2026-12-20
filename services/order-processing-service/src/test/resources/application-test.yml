@@ -1,0 +1,5 @@
+# No test calls this address. A test that needs a payment provider sets its own.
+commerce.order-processing.payment.stripe:
+  base-url: http://127.0.0.1:1
+  api-key: test-api-key
+  webhook-secret: test-webhook-secret

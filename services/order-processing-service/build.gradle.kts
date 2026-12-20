@@ -1,6 +1,7 @@
 import net.ltgt.gradle.errorprone.CheckSeverity
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.tasks.compile.JavaCompile
+import org.springframework.boot.gradle.tasks.run.BootRun
 
 plugins {
     java
@@ -47,6 +48,12 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    systemProperty("sun.net.http.retryPost", "false")
+}
+
+// The JDK must not send a POST a second time. The startup check proves the option (lld.md, 8.1).
+tasks.named<BootRun>("bootRun") {
+    systemProperty("sun.net.http.retryPost", "false")
 }
 
 spotless {

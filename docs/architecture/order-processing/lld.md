@@ -101,6 +101,7 @@ com.commerce.orderprocessing
 │   ├── problem                 OrderingProblem, ProblemException, GlobalProblemHandler
 │   ├── persistence             DatabaseTime, Savepoint, DatabaseErrors
 │   ├── id                      UuidV7Generator
+│   ├── observability           LogContext, LogField, DatabaseGauges
 │   └── config                  clock, thread pools, limits, startup checks
 │
 ├── ordering                    PUBLIC: CustomerDirectory, ProductPricing, PricedProduct
@@ -922,7 +923,10 @@ The service refuses to start, and names the setting, when one of these is false:
 - lease ≥ 2 × the `recover` worst case;
 - stalled alert > run limit + lease + delay between runs;
 - the Stripe URL uses `https`, except in the profiles `local` and `test`;
-- `sun.net.http.retryPost` is `false` ([8.1](#who-repeats-a-call-and-why-also-after-a-429)).
+- `sun.net.http.retryPost` is `false` ([8.1](#who-repeats-a-call-and-why-also-after-a-429));
+- `ORDER_DB_URL` does not set `socketTimeout` or `options`. The driver prefers the URL, so these parameters would replace the limits of 8.2 with no warning.
+
+The check runs before the first database connection, so a refused start changes nothing. The profile rule of [section 12](#12-configuration-keys) runs first of all.
 
 ## 9. Persistence
 
@@ -977,7 +981,10 @@ boolean confirm(OrderId orderId, Instant now) {
 | Deadlock (not expected: S7) | — | `40P01` | `503`, `ERROR` log |
 | No connection: pool empty or server down | `CannotCreateTransactionException`, `CannotGetJdbcConnectionException` | — | `503` |
 | Connection lost, also during the commit | `DataAccessResourceFailureException` | `57P01`, `08xxx` | `503` |
+| Connection lost inside a transaction | `JpaSystemException`, root cause "Connection is closed" | — | `503` |
 | A broken constraint | `DataIntegrityViolationException` and its subclasses | `23xxx` | `500`, `ERROR` log: a guard found a bug |
+
+**Why a lost connection has two rows.** Inside a transaction, the rollback also fails, and its exception replaces the first one. That second exception has no SQLState, so the handler must also know its class (tested in COM-110).
 
 A `503` after a lost connection does not mean that nothing was saved. The commit can have worked ([`hld.md`, Database outage](hld.md#database-outage)). So no code calls the provider after such an error (O12).
 
@@ -995,7 +1002,7 @@ Worked example, E1: `CREATE UNIQUE INDEX CONCURRENTLY` on a large attempt table 
 | Network | 10 s | None | The same |
 | Lock | 3 s | 3 s | A migration that waits for a table lock also stops the requests behind it. It is better to fail and try again |
 
-With its own `spring.flyway.url`, Spring Boot gives Flyway a separate connection (read in `FlywayAutoConfiguration`, 4.1.0). An index built with `CONCURRENTLY` must wait for older transactions, and the lock limit also stops that wait (tested: `55P03`). So such a script starts with `SET lock_timeout = 0`. It blocks no writes while it waits.
+With its own `spring.flyway.url`, Spring Boot gives Flyway a separate connection (read in `FlywayAutoConfiguration`, 4.1.0). The lock limit is in `spring.flyway.init-sqls`, not in the URL: a second `?` in a URL that already has parameters would be lost with no warning. An index built with `CONCURRENTLY` must wait for older transactions, and the lock limit also stops that wait (tested: `55P03`). So such a script starts with `SET lock_timeout = 0`. It blocks no writes while it waits.
 
 ## 10. Errors and replies
 
@@ -1080,9 +1087,10 @@ spring:
       options: "-c lock_timeout=3s -c statement_timeout=5s"
       socketTimeout: 10                # seconds
   flyway:                              # its own connection: 9.5
-    url: ${spring.datasource.url}?options=-c%20lock_timeout=3s
+    url: ${spring.datasource.url}
     user: ${spring.datasource.username}
     password: ${spring.datasource.password}
+    init-sqls: "SET lock_timeout = '3s'"
 
 server.port: 8083
 management.endpoint.health.group.readiness.include: readinessState,db
@@ -1098,6 +1106,8 @@ Constants in code, not configuration: the 8 steps of `recover` and the wait tabl
 | `dev-ui` | `/dev/**` and the prototype page; binds `127.0.0.1` | Startup refuses (B3, EC77) |
 | `fault-injection` | `FaultPointAspect` | Startup refuses (B3, EC77) |
 | `test` | Timer jobs off, short provider timeouts | No |
+
+**What counts as production.** `dev-ui` and `fault-injection` need `local` or `test`, and `prod`, `prd` or `stg` always refuses them. A start with no such profile also counts as production, so a forgotten profile is safe.
 
 ## 13. Test support
 
@@ -1229,6 +1239,9 @@ Names for the signals that the HLD requires ([`hld.md`, section 9](hld.md#9-obse
 
 - An order ID, customer ID or key is never a label. `orderId`, `paymentAttemptId` and `checkoutKey` are log fields (MDC). `recover` and the resolver set them too.
 - A gauge reads the database at most once every 30 s, so a fast scraper cannot load it.
+- The parts are in `platform.observability`. `LogContext.with(LogField.ORDER_ID, …)` sets a log field for one block. `DatabaseGauges.register(…)` makes a gauge with the 30 s rule. After a failed read, the gauge has no value.
+- Every log line is one JSON object in the ECS format (`logging.structured.format.console: ecs`), in every profile.
+- The test helper `MeterLabels` fails on an ID in a label. It also refuses any label except `result` and `operation` on our own meters.
 
 ### Alerts: one for each case (RV4)
 
@@ -1304,7 +1317,7 @@ Each slice is done when its tests and all earlier tests pass. "Contract" means t
 | **S6** webhook | `Doorbell`, verifier, `payment-resolver`, event cleanup | Event type mapping | F13–F16, F28, F29; raw-body fixture ([`api.md`, 3.7](api.md#37-post-webhooksstripe)); a young payment: confirmed on `succeeded`, unchanged on every other answer (L11); EC69–EC72, EC83; contract |
 | **S7** cancel, refunds | `CancelOrder`, `Refunds` | Cancel table; refund rows of 7.3 | F17, F20–F23, F30 (money part), F31 (b), F32, F34 (b) and (c); two failed refunds give two logs; a `refund.failed` event during the last step keeps the order due (7.6); EC42–EC48; contract |
 | **S8** notifications | `notification` | — | F26; notification checks in F00, F25 and F30; a duplicate fails at the write; contract |
-| **S9** observability | Section 14 | — | Each signal changes when it must; no ID in a label; explain one stuck order from logs and metrics |
+| **S9** observability | Section 14. The signals of section 14 are built in the slice that builds the measured code; S9 checks that every signal exists and explains one stuck order. | — | Each signal changes when it must; no ID in a label; explain one stuck order from logs and metrics |
 | **S10** Postman | Flows, `/dev` faults, arm endpoint | — | A fault rule for an unknown order gets `404`, also before Pay; the `P` scenarios over HTTP; `verify` runs them |
 | **S11** prototype UI | Page, order history | History page limits | The `U` scenarios by hand; `EXPLAIN` of the history query; contract. The "not built yet" list is empty |
 | **S12** fault guide | Scorecard, catalog check strict | — | No `planned` row is left |

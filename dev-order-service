@@ -85,13 +85,14 @@ start_service() {
   done
 
   # "nohup ... &" keeps the service running after this script ends. "$!" is its process ID.
+  # "retryPost=false": the JDK must not send a payment request a second time. The service refuses to start without it.
   # An empty POSTGRES_HOST_PORT would give an empty port in the database URL, so set the default here.
   # A value from the shell wins over .env, as it does for Docker Compose.
   local database_port="${POSTGRES_HOST_PORT:-$(env_value POSTGRES_HOST_PORT)}"
   ORDER_DB_PASSWORD="$(env_value ORDER_DB_PASSWORD)" \
     POSTGRES_HOST_PORT="${database_port:-55432}" \
     SPRING_PROFILES_ACTIVE=local,dev-ui \
-    nohup java -jar "$jar" >"$log_file" 2>&1 &
+    nohup java -Dsun.net.http.retryPost=false -jar "$jar" >"$log_file" 2>&1 &
   local pid=$!
   echo "$pid" >"$pid_file"
 

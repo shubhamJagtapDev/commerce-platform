@@ -38,6 +38,16 @@ purpose. When you add or change a rule, change its fixture too.
 - A migration adds the tables of one module, when a ticket first uses them (`schema.md`, section 9).
 - Add each query to `docs/architecture/order-processing/database-query-register.md`.
 
+- Do not put `socketTimeout` or `options` in `ORDER_DB_URL`. They replace the database limits, and the start is refused.
+
+## Configuration and signals
+
+- A new key goes into `application.yml` and into its record in `platform.config`. A rule between two keys goes into
+  `StartupCheck`, with a row in `StartupCheckTest`.
+- Set an ID on the log lines with `LogContext.with(...)` in a `try` block. Set it again on another thread.
+- Register a gauge that reads the database with `DatabaseGauges`. Never use an ID or a key as a metric label. A test
+  that records signals calls `MeterLabels.violationsIn(registry)`.
+
 ## Run and test
 
 Use `./dev-order-service start|stop|status|reset|test|verify`. `start` needs Java 25 and Docker. The log is in
