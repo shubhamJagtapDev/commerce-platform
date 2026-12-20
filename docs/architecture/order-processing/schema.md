@@ -862,8 +862,7 @@ UPDATE payment.payment_attempt SET status = 'UNKNOWN', updated_at = :now
 
 -- Confirm (success rule): only from a non-final state.
 UPDATE ordering.orders SET status = 'CONFIRMED', next_check_at = NULL, updated_at = :now
- WHERE id = :orderId AND status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN')
-RETURNING id;
+ WHERE id = :orderId AND status IN ('AWAITING_PAYMENT', 'PAYMENT_UNKNOWN');
 ```
 
 💡 Under `READ COMMITTED`, an `UPDATE` that waited for another transaction checks its `WHERE` again on the new row version. That is why a guarded change needs no retry loop (DEC-004 rule 10). [Concept →](postgres-concepts.md#10-read-committed-and-guarded-updates)
@@ -871,7 +870,7 @@ RETURNING id;
 ### 7.5 Lease claim
 
 ```sql
-UPDATE ordering.orders SET next_check_at = :now + interval '2 minutes'
+UPDATE ordering.orders SET next_check_at = :leaseEnd   -- :now + recovery.lease
  WHERE id = (SELECT id FROM ordering.orders      -- "=", never "IN": see below
               WHERE next_check_at <= :now
               ORDER BY next_check_at

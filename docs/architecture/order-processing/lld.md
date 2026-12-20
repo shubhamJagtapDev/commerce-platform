@@ -436,7 +436,7 @@ All writes run under `READ COMMITTED` (DEC-004 rule 10). Order reads that use mo
 
 T1 must undo the order and its reservations, but keep the claimed key ([`schema.md`, 7.1](schema.md#71-t1-checkout-claim-the-key-then-reserve-under-a-savepoint-q4)).
 
-> **Tested:** Spring's `PROPAGATION_NESTED` does **not** work here. With `JpaTransactionManager` and Hibernate it throws `NestedTransactionNotSupportedException` ("JpaDialect does not support savepoints"), also when nested transactions are switched on.
+> **Tested:** Spring's `PROPAGATION_NESTED` does **not** work here. With `JpaTransactionManager` and Hibernate it throws `NestedTransactionNotSupportedException`. With the default settings, the message is "Transaction manager does not allow nested transactions by default". With nested transactions switched on, it is "JpaDialect does not support savepoints".
 
 So T1 sends the two SQL statements itself, through a small class in `platform.persistence`:
 
@@ -564,7 +564,7 @@ public void succeeded(LockedOrder order, AttemptView attempt) {
         cancel(order, CUSTOMER_CANCELLED);
         refunds.create(attempt, RefundReason.CUSTOMER_CANCELLED);  // F20 (a)
     } else if (stock.isActive(order.id())) {
-        orders.confirm(order.id());
+        orders.confirm(order.id(), DatabaseTime.now(clock));       // the order is locked (O8)
         stock.allocate(order.id());
         notifications.orderConfirmed(order.reference());           // same transaction (O6)
     } else {
@@ -676,11 +676,13 @@ public RecoveryRun runOnce() {
 }
 
 private Outcome recoverSafely(ClaimedOrder order) {
-    try {
-        return recovery.recover(order);
-    } catch (Exception failure) {                                  // never Throwable: see 13.1
-        LOGGER.error("Recovery failed for order {}", order.id(), failure);
-        return Outcome.FAILED;                                     // its lease ends; the order is due again
+    try (var ignored = LogContext.with(LogField.ORDER_ID, order.id().value())) {
+        try {
+            return recovery.recover(order);
+        } catch (Exception failure) {                              // never Throwable: see 13.1
+            LOGGER.error("Recovery failed", failure);              // orderId is a log field
+            return Outcome.FAILED;                                 // its lease ends; the order is due again
+        }
     }
 }
 ```
@@ -688,6 +690,7 @@ private Outcome recoverSafely(ClaimedOrder order) {
 | Point | Design |
 | --- | --- |
 | Claim | One order for each claim, with its own 2-minute lease (L7). The statement in [`schema.md`, 7.5](schema.md#75-lease-claim) takes one row (`id = (SELECT … LIMIT 1 …)`) |
+| Log field | The `catch` is inside the `LogContext` block. Java closes a resource before it runs the `catch` of the same `try`, so the `ERROR` line would have no `orderId` there |
 | Order of work | Oldest `next_check_at` first |
 | End of a run | Nothing is due, or 5 minutes passed. The current order is finished; no new one starts |
 | One bad order | Caught, logged, counted. The run goes on. The order is due again when its 2-minute lease ends. So a 5-minute run can take it up to three times, at about 0:00, 2:00 and 4:00. That is safe, because every change is guarded |
