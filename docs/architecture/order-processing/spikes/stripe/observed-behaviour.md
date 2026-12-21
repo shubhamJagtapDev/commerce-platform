@@ -115,3 +115,12 @@ All runs used API version `2025-12-15.clover`. One trial used `2026-11-18.endive
 |---|---|---|---|
 | Expire an `open` session at once | 200 | `expired` | seen |
 | Expire an `expired` or `complete` session | 400 | `invalid_request_error`; only `open` can be expired | seen |
+
+## Added checks (COM-113, 2026-12-21)
+Run in the same test sandbox with the Stripe CLI, API version `2025-12-15.clover`.
+
+| Case | HTTP | Result | Tag |
+|---|---|---|---|
+| Decline, then cancel: `last_payment_error` in the cancel reply and on retrieve | 200 | `null`; `status=canceled`, `latest_charge` still the failed charge, `cancellation_reason` null | seen |
+| Refund `payment_intent=` an intent with no successful charge (new, declined, declined then canceled, `requires_action`) | 400 (the CLI did not show the status; `invalid_request_error` is a `400` in Stripe's error rules) | `invalid_request_error`, no `code`: "This PaymentIntent (pi_…) does not have a successful charge to refund." | seen (status: doc) |
+| Every error body above | - | also holds `request_log_url` (a Dashboard link) | seen |
