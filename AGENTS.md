@@ -75,6 +75,8 @@ Product-management and design work also follows `docs/product/AGENTS.md`. Never 
 
 Use Jira Commerce (`COM-*`) for work items. Before reading or
 changing tracked work, read `docs/agents/issue-tracker.md`.
+Agree each Jira change with the user, then apply it through the
+`jira-ticket-editor` sub-agent (`.claude/agents/jira-ticket-editor.md`).
 
 ### Triage labels
 
