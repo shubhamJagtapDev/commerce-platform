@@ -7,7 +7,9 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.env.Profiles;
 
 /**
- * Refuses the development and fault profiles in production (EC77).
+ * Refuses the development, fault and IDE profiles in production (EC77).
+ *
+ * <p>{@code idea} writes plain-text logs. In production, the log collector needs ECS JSON (lld.md, section 14).
  *
  * <p>{@code META-INF/spring.factories} registers it. Spring calls it before it reads the first bean, so no other missing
  * setting can hide this refusal.
@@ -16,7 +18,7 @@ public class ProfileCheck implements ApplicationContextInitializer<ConfigurableA
 
     private static final Profiles PRODUCTION = Profiles.of("prod", "prd", "stg");
     private static final Profiles DEVELOPER = Profiles.of("local", "test");
-    private static final Profiles UNSAFE_IN_PRODUCTION = Profiles.of("dev-ui", "fault-injection");
+    private static final Profiles UNSAFE_IN_PRODUCTION = Profiles.of("dev-ui", "fault-injection", "idea");
 
     /** A start that does not say "this is a developer machine" counts as production. */
     static boolean isDeveloperMachine(Environment environment) {
@@ -30,7 +32,7 @@ public class ProfileCheck implements ApplicationContextInitializer<ConfigurableA
             throw new InvalidConfigurationPropertyValueException(
                     "spring.profiles.active",
                     String.join(",", environment.getActiveProfiles()),
-                    "The profiles dev-ui and fault-injection start only with local or test, and never in production.");
+                    "The profiles dev-ui, fault-injection and idea start only with local or test, and never in production.");
         }
     }
 }

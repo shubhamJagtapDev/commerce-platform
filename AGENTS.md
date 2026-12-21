@@ -22,7 +22,7 @@ Do not add cross-service Gradle dependencies, shared domain models, cross-databa
 - CI (`.github/workflows/ci.yml`) runs `./gradlew clean check`, `./dev start`, `./dev verify`, `./dev-order-service start`, and `./dev-order-service verify` on each PR. Read `gh pr checks` before you report a check as not run.
 - `./dev status` / `./dev stop` — inspect or stop the stack.
 - `./gradlew :services:catalog-service:test` — run one service's tests directly when JDK 25 is available.
-- `./dev-order-service start|stop|status|reset|test|verify` — the same for order processing and stripe-mock only. See `docs/architecture/order-processing/lld.md`, section 15.
+- `./dev-order-service start|infra|stop|status|reset|test|verify` — the same for order processing and stripe-mock only. See `docs/architecture/order-processing/lld.md`, section 15.
 
 Use `./dev reset` only when intentionally deleting local database volumes.
 

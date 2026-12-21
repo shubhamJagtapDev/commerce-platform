@@ -1,0 +1,16 @@
+# For a run from IntelliJ IDEA, with the local profile (.run/Order Processing Service (local IDE).run.xml).
+# Plain-text logs that a person can read. Every other profile writes ECS JSON (lld.md, section 14).
+spring:
+  output:
+    ansi:
+      # The IntelliJ console shows colors, but Spring cannot detect it.
+      enabled: always
+
+logging:
+  structured:
+    format:
+      # An empty value turns off the ECS JSON of application.yml.
+      console: ""
+  pattern:
+    # "%mdc" shows orderId, paymentAttemptId and checkoutKey. "%replace" removes the empty "{}" when no field is set.
+    console: "%clr(%d{HH:mm:ss.SSS}){faint} %clr(%5p) %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan}%replace( {%mdc}){' \\{\\}', ''} : %m%n%wEx"

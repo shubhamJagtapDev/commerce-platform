@@ -11,10 +11,13 @@ Use these run configurations when you want readable service logs and debugger su
 | Keycloak fixtures | Docker Compose one-shot job |
 | Identity Access Service | IntelliJ IDEA |
 | Catalog Service | IntelliJ IDEA |
+| Order Processing Service | IntelliJ IDEA |
 
 The IDE profiles use `SPRING_PROFILES_ACTIVE=dev,idea`. The `idea` profile imports the ignored local `.env` file and rewrites service-to-container hostnames to localhost endpoints.
 
 IDE service runs use the same colored human-readable console log format as the Docker `dev` profile. Staging and production keep ECS JSON stdout for log ingestion.
+
+The order service is different. See [Order Processing Service](#order-processing-service).
 
 ## First-Time Setup
 
@@ -29,9 +32,10 @@ Then open the repository in IntelliJ IDEA and use one of the shared run configur
 
 - `Identity Access Service (local IDE)`
 - `Catalog Service (local IDE)`
+- `Order Processing Service (local IDE)`
 - `Commerce Services (local IDE)`
 
-The compound `Commerce Services (local IDE)` configuration starts both Spring Boot services.
+The compound `Commerce Services (local IDE)` configuration starts the three Spring Boot services.
 
 ## Ports
 
@@ -41,6 +45,7 @@ The compound `Commerce Services (local IDE)` configuration starts both Spring Bo
 | Identity Swagger UI | `http://localhost:8080/swagger-ui.html` |
 | Catalog | `http://localhost:8081` |
 | Catalog Swagger UI | `http://localhost:8081/swagger-ui.html` |
+| Order Processing | `http://127.0.0.1:8083` |
 | Keycloak | `http://localhost:8082` |
 | PostgreSQL | `localhost:55432` |
 
@@ -66,6 +71,28 @@ curl --fail --silent http://localhost:8081/api/v1/foundation
 ```
 
 Full `./dev verify` is primarily for the Docker-run stack. For IDE-run services, use the health/API checks above and `./dev test` before committing.
+
+## Order Processing Service
+
+The order service needs only PostgreSQL. Prepare it with this command, from the repository root:
+
+```bash
+./dev-order-service infra
+```
+
+`infra` starts PostgreSQL and creates the `order_processing` database if it is missing. It does not start the service. Then start `Order Processing Service (local IDE)` with Run or Debug.
+
+The configuration sets these values:
+
+| Value | Why |
+|---|---|
+| Profiles `local,dev-ui,idea` | `local` imports `.env` and uses localhost. `dev-ui` turns on the developer UI. `idea` writes plain-text logs |
+| VM option `-Dsun.net.http.retryPost=false` | The JDK must not send a payment request a second time. Without it, the service refuses to start |
+| Working directory `$PROJECT_DIR$` | `application-local.yml` finds `.env` in this folder |
+
+The order service writes ECS JSON logs in every other profile (`lld.md`, section 14). The `idea` profile writes plain text, and shows the log fields `orderId`, `paymentAttemptId` and `checkoutKey` after the logger name. The service refuses `idea` unless `local` or `test` is also active, so plain-text logs cannot reach production.
+
+Do not run `./dev-order-service start` and the IDE run at the same time, because both use port 8083. Stop the script run with `./dev-order-service stop`. With the IDE run, `./dev-order-service verify` also works.
 
 ## Secret Handling
 

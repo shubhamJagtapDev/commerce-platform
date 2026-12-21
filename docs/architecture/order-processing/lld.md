@@ -1246,7 +1246,7 @@ Names for the signals that the HLD requires ([`hld.md`, section 9](hld.md#9-obse
 - An order ID, customer ID or key is never a label. `orderId`, `paymentAttemptId` and `checkoutKey` are log fields (MDC). `recover` and the resolver set them too.
 - A gauge reads the database at most once every 30 s, so a fast scraper cannot load it.
 - The parts are in `platform.observability`. `LogContext.with(LogField.ORDER_ID, …)` sets a log field for one block. `DatabaseGauges.register(…)` makes a gauge with the 30 s rule. After a failed read, the gauge has no value.
-- Every log line is one JSON object in the ECS format (`logging.structured.format.console: ecs`), in every profile.
+- Every log line is one JSON object in the ECS format (`logging.structured.format.console: ecs`), in every profile except `idea`. The `idea` profile is only for a run from IntelliJ IDEA. It writes plain text that shows the log fields. `ProfileCheck` refuses it in production, because the log collector needs JSON.
 - The test helper `MeterLabels` fails on an ID in a label. It also refuses any label except `result` and `operation` on our own meters.
 
 ### Alerts: one for each case (RV4)
@@ -1292,6 +1292,7 @@ UPDATE payment.refund SET failure_handled_at = now(), updated_at = now()
 | Command | Does |
 | --- | --- |
 | `start` | Starts PostgreSQL, creates the two databases if they are missing, starts both applications |
+| `infra` | Does the first two steps of `start`, and starts no application. Then the order service runs from IntelliJ IDEA (`docs/development/intellij-idea-run-configurations.md`) |
 | `stop` | Stops the two applications. PostgreSQL stays, because other services can use it |
 | `status` | Shows what runs |
 | `reset` | Drops and creates only `order_processing` and `stripe_mock` |
@@ -1356,7 +1357,7 @@ The product owner confirmed each choice on 2026-12-12, in a grilling session. Op
 | L15 | Contract drift | Check real requests and replies against the YAML, plus an endpoint list test |
 | L16 | Database limits | 2 s key, 2 s connection, 3 s lock, 5 s statement, 10 s network. Configurable, order checked at startup |
 | L17 | Timer jobs | One pool of 4 threads. Each module cleans its own table |
-| L18 | Script | `./dev-order-service` with `start`, `stop`, `status`, `reset`, `test`, `verify`. Ports 8083 and 8084 |
+| L18 | Script | `./dev-order-service` with `start`, `stop`, `status`, `reset`, `test`, `verify`. Ports 8083 and 8084. COM-135 added `infra` for a run from IntelliJ IDEA |
 | L19 | E1: next try | A new PaymentIntent for each try. The new Pay closes the old try first. **Amends** DEC-004 rule 5 |
 | L20 | E1: limit | At most 5 tries for each order, a configuration key |
 

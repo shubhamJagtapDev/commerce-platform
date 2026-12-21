@@ -50,5 +50,6 @@ purpose. When you add or change a rule, change its fixture too.
 
 ## Run and test
 
-Use `./dev-order-service start|stop|status|reset|test|verify`. `start` needs Java 25 and Docker. The log is in
-`.dev-order-service/service.log`. A change to a shared file also needs `./dev test` and `./dev verify`.
+Use `./dev-order-service start|infra|stop|status|reset|test|verify`. `start` needs Java 25 and Docker. The log is in
+`.dev-order-service/service.log`. To debug, run `infra` and then the IntelliJ IDEA configuration
+`Order Processing Service (local IDE)`. Its `idea` profile writes plain-text logs. A change to a shared file also needs `./dev test` and `./dev verify`.

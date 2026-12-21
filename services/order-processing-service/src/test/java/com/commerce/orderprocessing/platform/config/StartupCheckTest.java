@@ -196,7 +196,10 @@ class StartupCheckTest {
                 "prod,local,dev-ui",
                 // With no profile that names the machine, the start counts as production.
                 "dev-ui",
-                "fault-injection"
+                "fault-injection",
+                // Plain-text logs would hide the fields from the log collector.
+                "prod,idea",
+                "idea"
             })
     void aDevOrFaultProfileIsRefusedInProduction(String profiles) {
         assertRefused(production.withPropertyValues("spring.profiles.active=" + profiles), "spring.profiles.active");
@@ -213,7 +216,7 @@ class StartupCheckTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"dev-ui", "fault-injection"})
+    @ValueSource(strings = {"dev-ui", "fault-injection", "idea"})
     void aDevOrFaultProfileStartsOnADeveloperMachine(String profile) {
         production
                 .withPropertyValues("spring.profiles.active=local," + profile)
