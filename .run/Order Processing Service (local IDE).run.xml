@@ -1,0 +1,15 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Order Processing Service (local IDE)" type="SpringBootApplicationConfigurationType" factoryName="Spring Boot">
+    <option name="ACTIVE_PROFILES" value="local,dev-ui,idea" />
+    <module name="commerce-platform.services.order-processing-service.main" />
+    <option name="SPRING_BOOT_MAIN_CLASS" value="com.commerce.orderprocessing.OrderProcessingApplication" />
+    <option name="VM_PARAMETERS" value="-Dsun.net.http.retryPost=false" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$" />
+    <envs>
+      <env name="SPRING_PROFILES_ACTIVE" value="local,dev-ui,idea" />
+    </envs>
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

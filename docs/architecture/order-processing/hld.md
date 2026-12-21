@@ -502,7 +502,7 @@ flowchart LR
 | Outcome counters, labelled by result only | Rates of success, decline, unknown, expiry |
 | Gauge: oldest non-final order age | Stuck orders |
 | Gauge: how late the most overdue order is | The job cannot keep up, for example because the provider is slow ([`lld.md`, 7.2](lld.md#72-the-job)) |
-| Gauge: oldest live attempt age: `CREATED` past grace, `UNKNOWN`, or `DECLINED` with an open PaymentIntent (C1) | Stuck payments, including a decline whose PaymentIntent cancel keeps failing |
+| Gauge: oldest live attempt age: `CREATED`, `UNKNOWN`, or `DECLINED` with an open PaymentIntent (C1) | Stuck payments, including a decline whose PaymentIntent cancel keeps failing |
 | Gauges: live attempts, and pending refunds, older than 6 hours | How many cases a person must look at |
 | Gauge: `FAILED` refunds not yet handled by a person | Money owed to customers |
 | Counter: resolver tasks rejected (queue full) | F29 |

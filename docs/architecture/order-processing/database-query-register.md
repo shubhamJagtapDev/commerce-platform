@@ -143,3 +143,4 @@ These read across schemas, so the application never runs them.
 | Use case | Service/owner | Transaction | JPA operation | Equivalent raw SQL | Cardinality/index | Lock/concurrency | Evidence trigger |
 |---|---|---|---|---|---|---|---|
 | Readiness database probe | Order processing / platform | Driver-managed read-only probe | Actuator datasource health indicator | `SELECT 1` | One row; no application index | No application lock | Fail readiness when `order_processing` is unavailable (HLD section 7) |
+| Set and undo a savepoint | Order processing / platform `Savepoint` | Inside the read-write transaction of the caller | None; `JdbcClient` | `SAVEPOINT reserve_lines`; `ROLLBACK TO SAVEPOINT reserve_lines` | No rows read; no index | The rollback releases the row locks that were taken after the savepoint | The writes before the savepoint commit, and the later ones do not |

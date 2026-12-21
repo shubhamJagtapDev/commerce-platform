@@ -1,0 +1,105 @@
+spring:
+  application:
+    name: order-processing-service
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${ORDER_DB_URL}
+    username: ${ORDER_DB_USER}
+    password: ${ORDER_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      # Milliseconds. Hikari has no duration form.
+      connection-timeout: 2000
+      data-source-properties:
+        # In the connection options, not in a later SET: so "SET LOCAL lock_timeout = DEFAULT" gives 3 s again.
+        options: "-c lock_timeout=3s -c statement_timeout=5s"
+        # Seconds.
+        socketTimeout: 10
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    # An own URL gives Flyway its own connection, without the statement and network limits of a request.
+    url: ${spring.datasource.url}
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
+    # A migration that waits for a table lock also stops the requests behind it.
+    init-sqls: "SET lock_timeout = '3s'"
+
+commerce:
+  order-processing:
+    checkout:
+      reservation-ttl: 10m
+      key-wait: 2s
+      request-retention: 24h
+    payment:
+      grace-period: 2m
+      stripe:
+        # No default: a production start with the address of a mock would lose every payment.
+        base-url: ${STRIPE_BASE_URL}
+        api-key: ${STRIPE_API_KEY}
+        webhook-secret: ${STRIPE_WEBHOOK_SECRET}
+        webhook-tolerance: 5m
+        connect-timeout: 2s
+        reply-timeout:
+          create: 5s
+          confirm: 10s
+          cancel: 5s
+          retrieve: 5s
+          refund: 10s
+        # The adapter counts these tries. The retries of the Stripe SDK are 0.
+        pay-tries:
+          create: 2
+          confirm: 2
+        pay-retry-wait:
+          min: 500ms
+          max: 1s
+      event-retention: 30d
+    recovery:
+      delay: 30s
+      lease: 2m
+      max-run-time: 5m
+      stalled-after: 10m
+      unresolved-alert-after: 6h
+      overdue-alert-after: 5m
+    resolver:
+      threads: 2
+      queue-capacity: 100
+    jobs:
+      threads: 4
+      cleanup-interval: 1h
+      cleanup-batch-size: 500
+
+logging:
+  structured:
+    format:
+      console: ecs
+
+management:
+  otlp:
+    metrics:
+      export:
+        enabled: false
+  tracing:
+    export:
+      otlp:
+        enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+
+server:
+  port: ${ORDER_HTTP_PORT:8083}
+  shutdown: graceful

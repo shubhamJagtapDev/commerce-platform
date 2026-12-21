@@ -2,6 +2,7 @@
   <configuration default="false" name="Commerce Services (local IDE)" type="CompoundRunConfigurationType">
     <toRun name="Identity Access Service (local IDE)" type="SpringBootApplicationConfigurationType" />
     <toRun name="Catalog Service (local IDE)" type="SpringBootApplicationConfigurationType" />
+    <toRun name="Order Processing Service (local IDE)" type="SpringBootApplicationConfigurationType" />
     <method v="2" />
   </configuration>
 </component>

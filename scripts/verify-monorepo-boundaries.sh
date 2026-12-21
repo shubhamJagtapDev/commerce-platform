@@ -20,6 +20,17 @@ if grep -R -n 'com\.commerce\.identityaccess' services/catalog-service/src --inc
   exit 1
 fi
 
+if grep -R -n -E 'com\.commerce\.(catalog|identityaccess)' services/order-processing-service/src --include='*.java'; then
+  echo "Order Processing imports another service's implementation code." >&2
+  exit 1
+fi
+
+if grep -R -n 'com\.commerce\.orderprocessing' services/catalog-service/src services/identity-access-service/src --include='*.java'; then
+  echo "Another service imports Order Processing implementation code." >&2
+  exit 1
+fi
+
+test -d services/order-processing-service/src/main/resources/db/migration
 test -d services/identity-access-service/src/main/resources/db/migration
 test -d services/catalog-service/src/main/resources/db/migration
 

@@ -101,6 +101,7 @@ com.commerce.orderprocessing
 │   ├── problem                 OrderingProblem, ProblemException, GlobalProblemHandler
 │   ├── persistence             DatabaseTime, Savepoint, DatabaseErrors
 │   ├── id                      UuidV7Generator
+│   ├── observability           LogContext, LogField, DatabaseGauges
 │   └── config                  clock, thread pools, limits, startup checks
 │
 ├── ordering                    PUBLIC: CustomerDirectory, ProductPricing, PricedProduct
@@ -435,7 +436,7 @@ All writes run under `READ COMMITTED` (DEC-004 rule 10). Order reads that use mo
 
 T1 must undo the order and its reservations, but keep the claimed key ([`schema.md`, 7.1](schema.md#71-t1-checkout-claim-the-key-then-reserve-under-a-savepoint-q4)).
 
-> **Tested:** Spring's `PROPAGATION_NESTED` does **not** work here. With `JpaTransactionManager` and Hibernate it throws `NestedTransactionNotSupportedException` ("JpaDialect does not support savepoints"), also when nested transactions are switched on.
+> **Tested:** Spring's `PROPAGATION_NESTED` does **not** work here. With `JpaTransactionManager` and Hibernate it throws `NestedTransactionNotSupportedException`. With the default settings, the message is "Transaction manager does not allow nested transactions by default". With nested transactions switched on, it is "JpaDialect does not support savepoints".
 
 So T1 sends the two SQL statements itself, through a small class in `platform.persistence`:
 
@@ -563,7 +564,7 @@ public void succeeded(LockedOrder order, AttemptView attempt) {
         cancel(order, CUSTOMER_CANCELLED);
         refunds.create(attempt, RefundReason.CUSTOMER_CANCELLED);  // F20 (a)
     } else if (stock.isActive(order.id())) {
-        orders.confirm(order.id());
+        orders.confirm(order.id(), DatabaseTime.now(clock));       // the order is locked (O8)
         stock.allocate(order.id());
         notifications.orderConfirmed(order.reference());           // same transaction (O6)
     } else {
@@ -675,11 +676,13 @@ public RecoveryRun runOnce() {
 }
 
 private Outcome recoverSafely(ClaimedOrder order) {
-    try {
-        return recovery.recover(order);
-    } catch (Exception failure) {                                  // never Throwable: see 13.1
-        LOGGER.error("Recovery failed for order {}", order.id(), failure);
-        return Outcome.FAILED;                                     // its lease ends; the order is due again
+    try (var ignored = LogContext.with(LogField.ORDER_ID, order.id().value())) {
+        try {
+            return recovery.recover(order);
+        } catch (Exception failure) {                              // never Throwable: see 13.1
+            LOGGER.error("Recovery failed", failure);              // orderId is a log field
+            return Outcome.FAILED;                                 // its lease ends; the order is due again
+        }
     }
 }
 ```
@@ -687,6 +690,7 @@ private Outcome recoverSafely(ClaimedOrder order) {
 | Point | Design |
 | --- | --- |
 | Claim | One order for each claim, with its own 2-minute lease (L7). The statement in [`schema.md`, 7.5](schema.md#75-lease-claim) takes one row (`id = (SELECT … LIMIT 1 …)`) |
+| Log field | The `catch` is inside the `LogContext` block. Java closes a resource before it runs the `catch` of the same `try`, so the `ERROR` line would have no `orderId` there |
 | Order of work | Oldest `next_check_at` first |
 | End of a run | Nothing is due, or 5 minutes passed. The current order is finished; no new one starts |
 | One bad order | Caught, logged, counted. The run goes on. The order is due again when its 2-minute lease ends. So a 5-minute run can take it up to three times, at about 0:00, 2:00 and 4:00. That is safe, because every change is guarded |
@@ -922,7 +926,12 @@ The service refuses to start, and names the setting, when one of these is false:
 - lease ≥ 2 × the `recover` worst case;
 - stalled alert > run limit + lease + delay between runs;
 - the Stripe URL uses `https`, except in the profiles `local` and `test`;
-- `sun.net.http.retryPost` is `false` ([8.1](#who-repeats-a-call-and-why-also-after-a-429)).
+- `sun.net.http.retryPost` is `false` ([8.1](#who-repeats-a-call-and-why-also-after-a-429));
+- nothing goes around the limits of 8.2. `ORDER_DB_URL` does not set `socketTimeout` or `options`, because the driver prefers the URL. Hikari's `jdbc-url` and `connection-init-sql` are not set. The connection options hold only `lock_timeout` and `statement_timeout`;
+- the connection wait is more than 0, because Hikari reads 0 as "no limit";
+- the two Stripe secrets are present and contain no space. The refusal never prints their values.
+
+The check runs before the first database connection, so a refused start changes nothing. The profile rule of [section 12](#12-configuration-keys) runs first of all.
 
 ## 9. Persistence
 
@@ -975,9 +984,13 @@ boolean confirm(OrderId orderId, Instant now) {
 | Any other lock wait | `UncategorizedSQLException` | `55P03` | `503` |
 | Statement too slow | `QueryTimeoutException` | `57014` | `503` |
 | Deadlock (not expected: S7) | — | `40P01` | `503`, `ERROR` log |
-| No connection: pool empty or server down | `CannotCreateTransactionException`, `CannotGetJdbcConnectionException` | — | `503` |
+| No connection: pool empty | `CannotCreateTransactionException`, `CannotGetJdbcConnectionException` | — | `503` |
+| No connection: server down | The same classes | `08001`: the pool copies the state of its last try | `503` |
 | Connection lost, also during the commit | `DataAccessResourceFailureException` | `57P01`, `08xxx` | `503` |
+| Connection lost inside a transaction | `JpaSystemException`, root cause "Connection is closed" | — | `503` |
 | A broken constraint | `DataIntegrityViolationException` and its subclasses | `23xxx` | `500`, `ERROR` log: a guard found a bug |
+
+**Why a lost connection has two rows.** Inside a transaction, the rollback also fails, and its exception replaces the first one. That second exception has no SQLState, so the handler must also know its class (tested in COM-110).
 
 A `503` after a lost connection does not mean that nothing was saved. The commit can have worked ([`hld.md`, Database outage](hld.md#database-outage)). So no code calls the provider after such an error (O12).
 
@@ -995,7 +1008,7 @@ Worked example, E1: `CREATE UNIQUE INDEX CONCURRENTLY` on a large attempt table 
 | Network | 10 s | None | The same |
 | Lock | 3 s | 3 s | A migration that waits for a table lock also stops the requests behind it. It is better to fail and try again |
 
-With its own `spring.flyway.url`, Spring Boot gives Flyway a separate connection (read in `FlywayAutoConfiguration`, 4.1.0). An index built with `CONCURRENTLY` must wait for older transactions, and the lock limit also stops that wait (tested: `55P03`). So such a script starts with `SET lock_timeout = 0`. It blocks no writes while it waits.
+With its own `spring.flyway.url`, Spring Boot gives Flyway a separate connection (read in `FlywayAutoConfiguration`, 4.1.0). The lock limit is in `spring.flyway.init-sqls`, not in the URL: a second `?` in a URL that already has parameters would be lost with no warning. An index built with `CONCURRENTLY` must wait for older transactions, and the lock limit also stops that wait (tested: `55P03`). So such a script starts with `SET lock_timeout = 0`. It blocks no writes while it waits.
 
 ## 10. Errors and replies
 
@@ -1080,9 +1093,10 @@ spring:
       options: "-c lock_timeout=3s -c statement_timeout=5s"
       socketTimeout: 10                # seconds
   flyway:                              # its own connection: 9.5
-    url: ${spring.datasource.url}?options=-c%20lock_timeout=3s
+    url: ${spring.datasource.url}
     user: ${spring.datasource.username}
     password: ${spring.datasource.password}
+    init-sqls: "SET lock_timeout = '3s'"
 
 server.port: 8083
 management.endpoint.health.group.readiness.include: readinessState,db
@@ -1098,6 +1112,8 @@ Constants in code, not configuration: the 8 steps of `recover` and the wait tabl
 | `dev-ui` | `/dev/**` and the prototype page; binds `127.0.0.1` | Startup refuses (B3, EC77) |
 | `fault-injection` | `FaultPointAspect` | Startup refuses (B3, EC77) |
 | `test` | Timer jobs off, short provider timeouts | No |
+
+**What counts as production.** `dev-ui` and `fault-injection` need `local` or `test`, and `prod`, `prd` or `stg` always refuses them. A start with no such profile also counts as production, so a forgotten profile is safe.
 
 ## 13. Test support
 
@@ -1229,6 +1245,9 @@ Names for the signals that the HLD requires ([`hld.md`, section 9](hld.md#9-obse
 
 - An order ID, customer ID or key is never a label. `orderId`, `paymentAttemptId` and `checkoutKey` are log fields (MDC). `recover` and the resolver set them too.
 - A gauge reads the database at most once every 30 s, so a fast scraper cannot load it.
+- The parts are in `platform.observability`. `LogContext.with(LogField.ORDER_ID, …)` sets a log field for one block. `DatabaseGauges.register(…)` makes a gauge with the 30 s rule. After a failed read, the gauge has no value.
+- Every log line is one JSON object in the ECS format (`logging.structured.format.console: ecs`), in every profile except `idea`. The `idea` profile is only for a run from IntelliJ IDEA. It writes plain text that shows the log fields. `ProfileCheck` refuses it in production, because the log collector needs JSON.
+- The test helper `MeterLabels` fails on an ID in a label. It also refuses any label except `result` and `operation` on our own meters.
 
 ### Alerts: one for each case (RV4)
 
@@ -1273,6 +1292,7 @@ UPDATE payment.refund SET failure_handled_at = now(), updated_at = now()
 | Command | Does |
 | --- | --- |
 | `start` | Starts PostgreSQL, creates the two databases if they are missing, starts both applications |
+| `infra` | Does the first two steps of `start`, and starts no application. Then the order service runs from IntelliJ IDEA (`docs/development/intellij-idea-run-configurations.md`) |
 | `stop` | Stops the two applications. PostgreSQL stays, because other services can use it |
 | `status` | Shows what runs |
 | `reset` | Drops and creates only `order_processing` and `stripe_mock` |
@@ -1304,7 +1324,7 @@ Each slice is done when its tests and all earlier tests pass. "Contract" means t
 | **S6** webhook | `Doorbell`, verifier, `payment-resolver`, event cleanup | Event type mapping | F13–F16, F28, F29; raw-body fixture ([`api.md`, 3.7](api.md#37-post-webhooksstripe)); a young payment: confirmed on `succeeded`, unchanged on every other answer (L11); EC69–EC72, EC83; contract |
 | **S7** cancel, refunds | `CancelOrder`, `Refunds` | Cancel table; refund rows of 7.3 | F17, F20–F23, F30 (money part), F31 (b), F32, F34 (b) and (c); two failed refunds give two logs; a `refund.failed` event during the last step keeps the order due (7.6); EC42–EC48; contract |
 | **S8** notifications | `notification` | — | F26; notification checks in F00, F25 and F30; a duplicate fails at the write; contract |
-| **S9** observability | Section 14 | — | Each signal changes when it must; no ID in a label; explain one stuck order from logs and metrics |
+| **S9** observability | Section 14. The signals of section 14 are built in the slice that builds the measured code; S9 checks that every signal exists and explains one stuck order. | — | Each signal changes when it must; no ID in a label; explain one stuck order from logs and metrics |
 | **S10** Postman | Flows, `/dev` faults, arm endpoint | — | A fault rule for an unknown order gets `404`, also before Pay; the `P` scenarios over HTTP; `verify` runs them |
 | **S11** prototype UI | Page, order history | History page limits | The `U` scenarios by hand; `EXPLAIN` of the history query; contract. The "not built yet" list is empty |
 | **S12** fault guide | Scorecard, catalog check strict | — | No `planned` row is left |
@@ -1337,7 +1357,7 @@ The product owner confirmed each choice on 2026-12-12, in a grilling session. Op
 | L15 | Contract drift | Check real requests and replies against the YAML, plus an endpoint list test |
 | L16 | Database limits | 2 s key, 2 s connection, 3 s lock, 5 s statement, 10 s network. Configurable, order checked at startup |
 | L17 | Timer jobs | One pool of 4 threads. Each module cleans its own table |
-| L18 | Script | `./dev-order-service` with `start`, `stop`, `status`, `reset`, `test`, `verify`. Ports 8083 and 8084 |
+| L18 | Script | `./dev-order-service` with `start`, `stop`, `status`, `reset`, `test`, `verify`. Ports 8083 and 8084. COM-135 added `infra` for a run from IntelliJ IDEA |
 | L19 | E1: next try | A new PaymentIntent for each try. The new Pay closes the old try first. **Amends** DEC-004 rule 5 |
 | L20 | E1: limit | At most 5 tries for each order, a configuration key |
 
