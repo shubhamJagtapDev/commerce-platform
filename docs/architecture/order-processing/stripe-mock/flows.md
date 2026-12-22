@@ -277,7 +277,7 @@ sequenceDiagram
 The limit counts failed sends before the first `2xx`, not `try_number`. In phase 1 the two are equal. In phase 2, `try_number` also counts duplicate copies, which are one send each and are never retried, so a failed copy cannot turn a delivered event into `failed`.
 
 - Each try signs the same stored body with a new `t` ([`api.md`, 5.2](api.md#52-delivery-request)).
-- The sender sends events one by one. Two events from one transaction can arrive in either order.
+- The sender claims and sends **one event at a time**: claim, send, record (review D2). Two events from one transaction can arrive in either order.
 - **An event that never committed** is never seen by the claim query, because PostgreSQL shows only committed rows. The phase 1 test inserts an event in an open transaction, waits past several sender runs, and checks that the receiver got nothing.
 
 ## 9. Stop and restart

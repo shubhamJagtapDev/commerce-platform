@@ -613,30 +613,33 @@ The timer reads only the database, so a restart does not lose a change. `SKIP LO
 ### 6.5 Webhook sender claim (C7)
 
 ```sql
--- 1. claim: short transaction
+-- 1. claim ONE event: short transaction
 BEGIN;
 SELECT id, body FROM stripe_mock.event
  WHERE delivery_status = 'pending' AND next_attempt_at <= :now
  ORDER BY next_attempt_at
- LIMIT 10
+ LIMIT 1
  FOR UPDATE SKIP LOCKED;
-UPDATE stripe_mock.event SET next_attempt_at = :now + :lease WHERE id = ANY(:claimed);
+UPDATE stripe_mock.event SET next_attempt_at = :lease_until WHERE id = :evt;   -- :lease_until = :now + :lease
 COMMIT;
 
--- 2. send each event over HTTP, with no open transaction
+-- 2. send it over HTTP, with no open transaction
 
--- 3. record: short transaction per event
+-- 3. record: short transaction, only if this run still holds the lease
 BEGIN;
+UPDATE stripe_mock.event
+   SET delivery_status = :final_or_pending,        -- 'delivered' on 2xx; 'failed' after the 4th failed send
+       next_attempt_at = :next_or_null             -- :now + backoff[failed sends], or NULL when final
+ WHERE id = :evt AND next_attempt_at = :lease_until;
+-- 0 rows: another run took the event after the lease ended → ROLLBACK, record nothing
 INSERT INTO stripe_mock.webhook_delivery
 VALUES (:uuidv7, :evt, :try_number, :attempted_at, :reply_status, :failure);
-UPDATE stripe_mock.event
-   SET delivery_status = :final_or_pending,        -- 'delivered' on 2xx; 'failed' after the last retry
-       next_attempt_at = :next_or_null             -- :now + backoff[try_number], or NULL when final
- WHERE id = :evt;
 COMMIT;
 ```
 
-`:try_number` is the count of existing `webhook_delivery` rows for the event, plus 1. If the app stops during step 2, the lease ends and the event is sent again. Delivery is "at least once", as with real Stripe.
+- **One event per claim (review D2).** The lease covers one send, so "longer than the HTTP timeout" is enough. A batch would need a lease as long as all its sends. Local volumes are small, so one at a time costs nothing that a test can see. How the loop runs (a plain `RestClient`; virtual threads if ever needed) is in `lld.md`.
+- **The lease check in step 3.** The `UPDATE` matches only if `next_attempt_at` still equals this run's `:lease_until`. If the send took longer than the lease and another run claimed the event, this run records nothing, so two runs never write the same `try_number`.
+- `:try_number` is the count of existing `webhook_delivery` rows for the event, plus 1. If the app stops during step 2, the lease ends and the event is sent again. Delivery is "at least once", as with real Stripe.
 
 ### 6.6 Fault rule match (COM-119)
 
