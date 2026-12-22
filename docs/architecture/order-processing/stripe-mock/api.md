@@ -456,12 +456,12 @@ Stripe-Signature: t=1766300002,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56
 | Endpoint | Body | Reply |
 |---|---|---|
 | `POST /_control/faults` | rule (6.2) | `201`, the rule with `id` and `remaining` |
-| `GET /_control/faults?scenario=…` | — | `200 {"rules": [...]}`, oldest first. `scenario` is required |
+| `GET /_control/faults?scenario=…` | — | `200 {"rules": [...]}`, oldest first, also rules with `remaining` 0. `scenario` is required |
 | `DELETE /_control/faults/{id}` | — | `204`; `404 fault-rule-not-found` if no rule has this ID. Deletes one rule (D4: F12 removes its retrieve rule while other rules stay) |
 | `DELETE /_control/scenarios/{scenario}` | — | `204`. Deletes the scenario's rules; objects, events and journal rows stay |
 | `GET /_control/scenarios/{scenario}/journal` | — | `200`, the journal (6.4). A scenario with no calls gives an empty list |
 | `POST /_control/refunds/{id}/settle` | `{"status": "succeeded" \| "failed"}` | `204`. The refund leaves `pending`; events as in 5.1. `failed` sets `failure_reason=declined` and a new `txn_…` |
-| `DELETE /_control/idempotency-keys/{key}` | — | `204`, also when the key does not exist |
+| `DELETE /_control/idempotency-keys/{key}` | — | `204`, also when the key does not exist. The control API has no Stripe API key, so the key is deleted for every API key |
 
 `DELETE /_control/faults?scenario=` from the first DEC-007 text is removed (A8), and `DELETE /_control/faults/{id}` is added (D4). DEC-007 is amended in this PR.
 
@@ -496,7 +496,7 @@ Each problem is RFC 9457 `application/problem+json`. The `type` is `urn:commerce
 
 | Type | Status | When | Extra members |
 |---|---|---|---|
-| `invalid-request` | 400 | a bad rule or settle body; `scenario` missing on `GET /_control/faults` | `violations[{field, code}]` |
+| `invalid-request` | 400 | a bad rule or settle body; a bad path or query value; `scenario` missing on `GET /_control/faults` | `violations[{field, code}]`, `code` one of `REQUIRED`, `INVALID`, `UNKNOWN` (no such member) and `NOT_ALLOWED` (the action type or operation does not allow the member, for example `phase` in a webhook `delay`) |
 | `fault-rule-not-found` | 404 | delete of an unknown rule | — |
 | `refund-not-found` | 404 | settle of an unknown refund | — |
 | `refund-not-pending` | 409 | settle of a refund that is not `pending` | — |
@@ -528,7 +528,7 @@ Two parts: `entries`, one list in time order (A10), and `objects`, the scenario'
 }
 ```
 
-`objects` lets a fault test count directly, for example "exactly 1 charge, `succeeded`" or "0 refunds" (fault guide, invariant 2 and fact 5). Counting from call statuses would be fragile: a `200` confirm can be `requires_action` with no charge. Charges belong to the scenario through their intent.
+Each object has `id` and `status`; charges and refunds also have `paymentIntent`. `objects` lets a fault test count directly, for example "exactly 1 charge, `succeeded`" or "0 refunds" (fault guide, invariant 2 and fact 5). Counting from call statuses would be fragile: a `200` confirm can be `requires_action` with no charge. Charges belong to the scenario through their intent.
 
 A dropped event (**phase 2** `drop` rule) has no send, so it has its own entry. Fault-guide rule 5 needs it: a test proves that the drop was applied.
 
