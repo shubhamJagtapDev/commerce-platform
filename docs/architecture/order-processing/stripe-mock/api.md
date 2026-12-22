@@ -103,15 +103,15 @@ amount=129900&currency=inr&automatic_payment_methods[enabled]=true
 flowchart TD
     A["1. API key"] -->|bad| R401["401"]
     A --> B["2. Path"] -->|unknown| R404u["404 Unrecognized request URL"]
-    B --> C["3. Parameters: unknown, not supported,<br/>missing, bad value, amount minimum,<br/>known test payment method"] -->|bad| R400v["400, not saved"]
+    B --> C["3. Parameters: unknown, not supported,<br/>missing, bad value, amount minimum,<br/>Idempotency-Key length"] -->|bad| R400v["400, not saved"]
     C --> D{"POST with<br/>Idempotency-Key?"}
     D -->|yes| E["4. Claim the key (schema 6.1)"]
     E -->|other body| R400i["400 idempotency_error"]
     E -->|claim exists| R409["409 idempotency_key_in_use"]
     E -->|reply saved| RR["replay the saved reply"]
     E -->|claimed| H
-    D -->|no| H["5. /v1 hook, before processing (phase 2)"]
-    H --> F["6. Load the object"] -->|not found| R404["404 resource_missing,<br/>claim deleted"]
+    D -->|no| H["5. Read the label with no lock (unknown ID: no label),<br/>then the /v1 hook, before processing (phase 2)"]
+    H --> F["6. Load the objects"] -->|"not found"| R404["404 (ID in the path) or 400 (ID in a parameter)<br/>resource_missing, claim deleted"]
     F --> G["7. State checks + processing,<br/>one transaction (schema 6.2)"]
     G --> S["200, 402 or a state 400:<br/>saved with the change"]
 ```
@@ -122,7 +122,7 @@ The rule follows Stripe's documentation: a reply is saved for the key only if th
 |---|---|
 | `401`, unknown path, every parameter `400` (step 3) | No. No claim is taken. |
 | `400 idempotency_error`, `409 idempotency_key_in_use` | No. The existing row is not changed. |
-| `404 resource_missing` (step 6) | No. The claim is deleted. |
+| `resource_missing`, `404` or `400` (step 6) | No. The claim is deleted. |
 | `200`; `402`; the state `400`s of section 3 | Yes, in the processing transaction |
 | Fault `error 500` (**phase 2**) | Yes, with no state change |
 | Fault `error 429`, `400`, `403` (**phase 2**) | No. The claim is deleted (DEC-007 fault actions). |
@@ -134,7 +134,8 @@ A `POST` with no `Idempotency-Key` runs steps 5 to 7 with no claim. stripe-java 
 | Header | When | Value |
 |---|---|---|
 | `Content-Type` | always | `application/json` |
-| `Request-Id` | always | `req_` + 14 base62 characters (A4). A replay sends the saved `Request-Id` of the first call. |
+| `Request-Id` | always | `req_` + 14 base62 characters, new for every reply (A4) |
+| `Original-Request` | only on a replay | the saved `Request-Id` of the first call (A4; seen in Stripe's recorded traffic, not in our sandbox) |
 | `Stripe-Version` | always | `2025-12-15.clover` |
 | `Idempotent-Replayed` | only on a replay | `true` (seen) |
 | `Stripe-Should-Retry` | by status, below | — |
@@ -161,7 +162,7 @@ The rules are DEC-007 decisions 10 to 13. The table and its statements are in [`
   ```
 
   The first line is the method, and the second is the path. Then comes one line for each form parameter, `name=value`, decoded from the URL encoding and sorted by name in byte order. Bracket names stay as they are (`metadata[order_id]=O-42`). Parameter order on the wire does not change the hash.
-- **Replay:** the saved status, the exact saved body, the saved `Request-Id`, and `Idempotent-Replayed: true`. A replay after a state change returns the old body (seen).
+- **Replay:** the saved status, the exact saved body, a new `Request-Id`, `Original-Request` with the first call's ID, and `Idempotent-Replayed: true`. A replay after a state change returns the old body (seen).
 - **Retention:** 24 h by default (`stripe-mock.idempotency.retention`). After that, the key is new again. `DELETE /_control/idempotency-keys/{key}` deletes it at once (**phase 2**).
 
 ### 2.6 Error body
@@ -197,20 +198,25 @@ Stripe also sends `doc_url` and `request_log_url` (seen). stripe-mock leaves the
 | 400 | `invalid_request_error` | `parameter_invalid_integer` | any | "Invalid integer: <value>" | mock |
 | 400 | `invalid_request_error` | — | any | bad boolean, bad choice, metadata limits, not supported (2.2) | mock |
 | 400 | `invalid_request_error` | `amount_too_small` | create | "Amount must be at least 50 minor units." | seen (code) |
+| 400 | `invalid_request_error` | `amount_too_small` | refund create | "Refund amount must be at least 50 minor units." (below `amount.minimum-minor`) | seen (code, 2026-12-22) |
+| 400 | `invalid_request_error` | — | any `POST` | "Idempotency-Key must be at most 255 characters." (`param` left out) | mock; the limit is doc |
 | 400 | `invalid_request_error` | — | create | "Invalid currency: <value>." (not 3 lower-case letters) | mock |
 | 400 | `invalid_request_error` | — | confirm | "This PaymentIntent requires a return_url because it allows redirect-based payment methods. Pass return_url, or create the PaymentIntent with automatic_payment_methods[allow_redirects]=never." | seen (status, type, no code); message mock |
 | 400 | `invalid_request_error` | `payment_intent_unexpected_state` | confirm, cancel | section 3 | seen (code) |
 | 400 | `invalid_request_error` | — | refund create | "This PaymentIntent (<pi>) does not have a successful charge to refund." | seen |
-| 400 | `invalid_request_error` | `charge_already_refunded` | refund create | "Charge <ch> has already been refunded." | seen (code) |
+| 400 | `invalid_request_error` | `charge_already_refunded` | refund create | "Charge <ch> has already been refunded." (nothing is left) | seen (2026-12-22) |
+| 400 | `invalid_request_error` | — | refund create | "Refund amount (<amount> <currency>) is greater than unrefunded amount on charge (<left> <currency>)", `param: amount` | seen (no code, `param`, 2026-12-22); amount format mock |
+| 400 | `invalid_request_error` | `resource_missing` | confirm, refund create, refund list | "No such PaymentMethod: '<pm>'" (`param: payment_method`, with `error.payment_intent`); "No such payment_intent: '<id>'" (`param: id` on refund create, `param: payment_intent` on the list). An ID in a **parameter** gets `400` | seen (body, 2026-12-22); status doc (Stripe's recorded traffic) |
 | 400 | `invalid_request_error` | — | refund create | "A previous attempt to refund charge <ch> failed." | seen |
 | 400 | `idempotency_error` | — | any `POST` | "Keys for idempotent requests can only be used with the same parameters they were first used with." | seen (type) |
 | 401 | `invalid_request_error` | — | any | section 2.1 | seen (no code) |
 | 402 | `card_error` | `card_declined` / `generic_decline` | confirm | "Your card was declined." | seen (codes) |
 | 402 | `card_error` | `card_declined` / `insufficient_funds` | confirm | "Your card has insufficient funds." | seen (codes) |
-| 404 | `invalid_request_error` | `resource_missing` | by ID | "No such payment_intent: '<id>'", "No such refund: '<id>'", "No such PaymentMethod: '<pm>'" | seen (code) |
+| 404 | `invalid_request_error` | `resource_missing` | an ID in the **path** | "No such payment_intent: '<id>'" (`param: intent`), "No such refund: '<id>'" (`param: id`) | seen |
 | 404 | `invalid_request_error` | — | unknown path | section 2.2 | mock |
-| 409 | `idempotency_error` | `idempotency_key_in_use` | any `POST` | "There is currently another in-progress request using this Idempotent Key …" | seen (code) |
-| 403 | `invalid_request_error` | from the rule | **phase 2** fault | "Fault injected by stripe-mock." | mock |
+| 409 | `idempotency_error` | `idempotency_key_in_use` | any `POST` | "There is currently another in-progress request using this Idempotent Key …" | seen (status, code); type mock |
+| 400 | `invalid_request_error` | from the rule, if any | **phase 2** fault | "Fault injected by stripe-mock." | mock |
+| 403 | `invalid_request_error` | from the rule, if any | **phase 2** fault | "Fault injected by stripe-mock." | mock |
 | 429 | `rate_limit_error` | — | **phase 2** fault | "Too many requests (fault injected by stripe-mock)." | doc (shape) |
 | 500 | `api_error` | — | **phase 2** fault | "An unknown error occurred (fault injected by stripe-mock)." | doc (shape) |
 
@@ -309,8 +315,8 @@ Checks, in order:
 | # | Check | Reply | Saved | Event |
 |---|---|---|---|---|
 | 1 | `payment_method` missing | `400 parameter_missing` | no | — |
-| 2 | `payment_method` not in section 4 (A3) | `404 resource_missing`, `param: payment_method` | no | — |
-| 3 | Intent not found | `404 resource_missing`, `param: intent` | no | — |
+| 2 | Intent not found | `404 resource_missing`, `param: intent` | no | — |
+| 3 | `payment_method` not in section 4 (A3) | `400 resource_missing`, `param: payment_method`, with `error.payment_intent` (Stripe loads the intent first; seen 2026-12-22) | no | — |
 | 4 | Status `succeeded` or `canceled` | `400 payment_intent_unexpected_state`, with `payment_intent`: "You cannot confirm this PaymentIntent because it has a status of <status>." | yes | — |
 | 5 | `redirects_allowed` and no `return_url` | `400`, no `code` (2.6) | yes | — |
 | 6 | Outcome of the payment method (section 4) | `200` or `402` | yes | see section 4 |
@@ -348,11 +354,13 @@ Checks, in order, under the lock on the charge ([`schema.md`, 6.3](schema.md#63-
 | # | Check | Reply | Saved |
 |---|---|---|---|
 | 1 | `payment_intent` missing | `400 parameter_missing` | no |
-| 2 | Intent not found | `404 resource_missing`, `param: payment_intent` | no |
-| 3 | No `succeeded` charge (new, declined, canceled, `requires_action`) | `400`, no `code`: "does not have a successful charge to refund" | yes |
-| 4 | A refund of the charge `failed` | `400`, no `code`: "A previous attempt to refund charge … failed." | yes |
-| 5 | Nothing left, or `amount` > what is left | `400 charge_already_refunded` | yes |
-| 6 | Good | `200`, a new Refund, by the charge's payment method (section 4) | yes |
+| 2 | `amount` below `amount.minimum-minor` | `400 amount_too_small` (seen 2026-12-22) | no |
+| 3 | Intent not found | `400 resource_missing`, `param: id` (seen 2026-12-22) | no |
+| 4 | No `succeeded` charge (new, declined, canceled, `requires_action`) | `400`, no `code`: "does not have a successful charge to refund" | yes |
+| 5 | A refund of the charge `failed` | `400`, no `code`: "A previous attempt to refund charge … failed." | yes |
+| 6 | Nothing left | `400 charge_already_refunded` | yes |
+| 7 | `amount` > what is left | `400`, no `code`, `param: amount`: "Refund amount … is greater than unrefunded amount on charge …" | yes |
+| 8 | Good | `200`, a new Refund, by the charge's payment method (section 4) | yes |
 
 Event `refund.created`, in the same transaction. Its `scenario_label` is the refund's `metadata[scenario]`, else the intent's label (C6).
 
@@ -367,7 +375,7 @@ No parameters. `200` with the Refund, or `404 resource_missing`, `param: id`.
 | `payment_intent` | yes (mock: Stripe can list all refunds) | `pi_…` |
 | `limit` | no | 1 to 100, default 10 |
 
-`200` with a list of the intent's refunds, newest first (`created_at`, then `id`, both descending). It holds at most `limit` items. `has_more` is `true` when more exist; there is no way to fetch them (A7). An unknown intent gets `404 resource_missing`, `param: payment_intent`.
+`200` with a list of the intent's refunds, newest first (`created_at`, then `id`, both descending). It holds at most `limit` items. `has_more` is `true` when more exist; there is no way to fetch them (A7). An unknown intent gets `400 resource_missing`, `param: payment_intent` (seen 2026-12-22).
 
 ## 4. Test payment methods
 
@@ -382,7 +390,7 @@ This list is complete (A3). Another `pm_` value gets `404 resource_missing`, "No
 | `pm_card_visa_chargeDeclinedInsufficientFunds` | `402 card_declined` / `insufficient_funds`; intent `requires_payment_method` | `failed` | `payment_intent.payment_failed` | not allowed |
 | `pm_card_authenticationRequired` | `200 requires_action`, `next_action.type=use_stripe_sdk` | none | — (Stripe's `payment_intent.requires_action` is not in DEC-007) | not allowed |
 
-All rows are seen in the spike. The 10 s delays replace Stripe's 2 minutes (DEC-007 config block).
+All rows are seen in the spike, except the later `succeeded` of `pm_card_pendingRefund`, which is doc ([Stripe testing, refunds](https://docs.stripe.com/testing#refunds)). The 10 s delays replace Stripe's 2 minutes for refundFail (seen) and Stripe's unobserved delay for pendingRefund (DEC-007 config block).
 
 ## 5. Webhook events
 
@@ -434,10 +442,10 @@ Stripe-Signature: t=1766300002,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56
 <the stored body>
 ```
 
-- **Signature** (DEC-007 decision 17): `v1` = lower-case hex of HMAC-SHA256(`stripe-mock.webhook.signing-secret`, `t + "." + body`). `t` is the Unix time of **this send**, so each retry has a new `t` and a new `v1`. stripe-java's `Webhook.constructEvent` accepts it (seen).
+- **Signature** (DEC-007 decision 16): `v1` = lower-case hex of HMAC-SHA256(`stripe-mock.webhook.signing-secret`, `t + "." + body`). `t` is the Unix time of **this send**, so each retry has a new `t` and a new `v1`. stripe-java's `Webhook.constructEvent` accepts it (seen).
 - **Reply:** any `2xx` means delivered. Another status, a timeout or a connection error means "try again".
-- **Timeout:** `stripe-mock.webhook.timeout`, default 10 s (mock; the value is in `spec.md`).
-- **Retries:** after 1 s, 5 s and 25 s (`stripe-mock.webhook.retry-backoff`), with the same event ID and body. After the third retry fails, the event is `failed` and is not sent again. Each send writes one `webhook_delivery` row ([`schema.md`, 6.5](schema.md#65-webhook-sender-claim-c7)).
+- **Timeout:** `stripe-mock.webhook.timeout`. Provisional default 10 s; `spec.md` fixes it (open point 2).
+- **Retries:** after 1 s, 5 s and 25 s (`stripe-mock.webhook.retry-backoff`), with the same event ID and body. After the third retry fails, the event is `failed` and is not sent again. The limit counts failed sends **before the first `2xx`**; extra copies of a `duplicate` rule (**phase 2**) are one send each and are not retried. Each send writes one `webhook_delivery` row ([`schema.md`, 6.5](schema.md#65-webhook-sender-claim-c7)).
 
 ## 6. Control API
 
@@ -449,12 +457,13 @@ Stripe-Signature: t=1766300002,v1=5257a869e7ecebeda32affa62cdca3fa51cad7e77a0e56
 |---|---|---|
 | `POST /_control/faults` | rule (6.2) | `201`, the rule with `id` and `remaining` |
 | `GET /_control/faults?scenario=…` | — | `200 {"rules": [...]}`, oldest first. `scenario` is required |
+| `DELETE /_control/faults/{id}` | — | `204`; `404 fault-rule-not-found` if no rule has this ID. Deletes one rule (D4: F12 removes its retrieve rule while other rules stay) |
 | `DELETE /_control/scenarios/{scenario}` | — | `204`. Deletes the scenario's rules; objects, events and journal rows stay |
 | `GET /_control/scenarios/{scenario}/journal` | — | `200`, the journal (6.4). A scenario with no calls gives an empty list |
 | `POST /_control/refunds/{id}/settle` | `{"status": "succeeded" \| "failed"}` | `204`. The refund leaves `pending`; events as in 5.1. `failed` sets `failure_reason=declined` and a new `txn_…` |
 | `DELETE /_control/idempotency-keys/{key}` | — | `204`, also when the key does not exist |
 
-`DELETE /_control/faults?scenario=` from the first DEC-007 text is removed (A8). DEC-007 is amended in this PR.
+`DELETE /_control/faults?scenario=` from the first DEC-007 text is removed (A8), and `DELETE /_control/faults/{id}` is added (D4). DEC-007 is amended in this PR.
 
 ### 6.2 Rule body
 
@@ -483,18 +492,19 @@ These are the rules of [`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-j
 
 ### 6.3 Problems
 
-Each problem is RFC 9457 `application/problem+json`. The `type` is `urn:commerce:problem:<type>` and `code` is the same name in upper case, as in the order service ([its `api.md`, 2.4](../api.md#24-errors)).
+Each problem is RFC 9457 `application/problem+json`. The `type` is `urn:commerce:problem:<type>` and `code` is the same name in upper case with hyphens replaced by underscores (`REFUND_NOT_PENDING`), as in the order service ([its `api.md`, 2.4](../api.md#24-errors)).
 
 | Type | Status | When | Extra members |
 |---|---|---|---|
 | `invalid-request` | 400 | a bad rule or settle body; `scenario` missing on `GET /_control/faults` | `violations[{field, code}]` |
+| `fault-rule-not-found` | 404 | delete of an unknown rule | — |
 | `refund-not-found` | 404 | settle of an unknown refund | — |
 | `refund-not-pending` | 409 | settle of a refund that is not `pending` | — |
 | `internal-error` | 500 | anything else | — |
 
 ### 6.4 Journal
 
-One list, in time order (A10). Calls come from `journal_entry`. Deliveries come from `webhook_delivery` joined to `event`, and drops from `event` rows with `delivery_status = dropped` ([`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal)).
+Two parts: `entries`, one list in time order (A10), and `objects`, the scenario's objects now (D5). Calls come from `journal_entry`. Deliveries come from `webhook_delivery` joined to `event`, and drops from `event` rows with `delivery_status = dropped` ([`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal)).
 
 ```json
 {
@@ -509,9 +519,16 @@ One list, in time order (A10). Calls come from `journal_entry`. Deliveries come 
     { "kind": "call", "at": "2026-12-21T10:01:30.200Z", "operation": "payment_intent.confirm",
       "objectId": "pi_3Up5ylE6KOxF1i3d0LZjE2J2", "idempotencyKey": "K1", "replayed": true,
       "status": 200, "faultRuleId": null }
-  ]
+  ],
+  "objects": {
+    "paymentIntents": [ { "id": "pi_3Up5ylE6KOxF1i3d0LZjE2J2", "status": "succeeded" } ],
+    "charges":        [ { "id": "ch_3Up5ylE6KOxF1i3d0kePeSuD", "paymentIntent": "pi_3Up5ylE6KOxF1i3d0LZjE2J2", "status": "succeeded" } ],
+    "refunds":        []
+  }
 }
 ```
+
+`objects` lets a fault test count directly, for example "exactly 1 charge, `succeeded`" or "0 refunds" (fault guide, invariant 2 and fact 5). Counting from call statuses would be fragile: a `200` confirm can be `requires_action` with no charge. Charges belong to the scenario through their intent.
 
 A dropped event (**phase 2** `drop` rule) has no send, so it has its own entry. Fault-guide rule 5 needs it: a test proves that the drop was applied.
 
@@ -531,11 +548,12 @@ The product owner confirmed each choice in the COM-113 API session on 2026-12-21
 | A1 | Unknown parameters | Strict: `400 parameter_unknown`, as on Stripe (2.2) |
 | A2 | Stripe features that stripe-mock does not have | `400 invalid_request_error`, no `code`, a message that names stripe-mock (2.2) |
 | A3 | A `pm_` value that is not listed | `404 resource_missing`; section 4 is the complete list |
-| A4 | `Request-Id` and the event `request` | `Request-Id` on every reply, saved for replays (`idempotency_record.request_id`); events name the call that caused them |
+| A4 | `Request-Id` and the event `request` | A new `Request-Id` on every reply; a replay adds `Original-Request` with the first call's ID (`idempotency_record.request_id`), as in Stripe's recorded traffic (changed after the review, D3); events name the call that caused them |
 | A5 | Refund of an intent with no successful charge | `400`, no `code`, Stripe's message, checked in test mode on 2026-12-21 |
 | A6 | `last_payment_error` after a cancel | `null`, checked in test mode on 2026-12-21 |
 | A7 | Refund list | `payment_intent` and `limit` only; `has_more` is correct; no cursors |
-| A8 | Two endpoints that delete a scenario's rules | Keep `DELETE /_control/scenarios/{scenario}`; remove `DELETE /_control/faults?scenario=` (DEC-007 amended) |
+| A8 | Two endpoints that delete a scenario's rules | Keep `DELETE /_control/scenarios/{scenario}`; remove `DELETE /_control/faults?scenario=` (DEC-007 amended). After the review (D4): add `DELETE /_control/faults/{id}` for F12 |
+| A12 | Objects in the journal (review, D5) | The journal reply adds `objects`: the scenario's intents, charges and refunds with their status |
 | A9 | Control API errors | 400 for a bad body; 404 and 409 for settle; journal and deletes never `404`. The bad-body type is named `invalid-request`, the name the order service and catalog use |
 | A10 | Journal shape | One list with `kind` = `call`, `delivery`, or `drop` (a dropped event; added in the flows session, for fault-guide rule 5) |
 | A11 | Smaller choices | Bearer auth only; `Stripe-Version` ignored; `Idempotency-Key` on `GET` ignored; unknown path `404`; `request_hash` form (2.5); a refund with no `amount` refunds the rest; optional `cancellation_reason`; Stripe's message text where seen; a settle to `failed` uses `failure_reason=declined` |

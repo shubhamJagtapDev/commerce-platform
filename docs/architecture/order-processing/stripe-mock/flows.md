@@ -101,13 +101,13 @@ The rows after each step:
 |---|---|---|---|---|
 | 3 (claim) | `requires_payment_method` | — | claim: no reply | — |
 | 9 (commit) | `succeeded`, `latest_charge_id=ch_1` | `ch_1 succeeded` | `200`, body, `req_1` | `pending`, due now |
-| 13 (sender claim) | same | same | same | `pending`, `next_attempt_at` = now + lease |
-| 16 (recorded) | same | same | same | `delivered`, `next_attempt_at` null; `webhook_delivery` try 1 = `200` |
+| 12 (sender claim) | same | same | same | `pending`, `next_attempt_at` = now + lease |
+| 15 (recorded) | same | same | same | `delivered`, `next_attempt_at` null; `webhook_delivery` try 1 = `200` |
 
 - **Why the claim commits alone (step 3).** A second call with `K1` must see the claim at once and get `409`, not wait on a lock (C5; flow 5).
 - **Why the lock on `pi_A` (step 5).** A cancel or a second confirm with another key waits, then sees `succeeded` and gets `payment_intent_unexpected_state`.
 - **Why the event is in the same transaction (step 8).** If step 9 fails, there is no event. The sender can never send a change that did not happen. The phase 1 test "uncommitted event never sent" proves it.
-- **The webhook may arrive before the reply.** Steps 13 to 16 can run before step 11. Real Stripe also has no order between the two. The order service handles both orders.
+- **The webhook may arrive before the reply.** Steps 12 to 15 can run before step 11. Real Stripe also has no order between the two. The order service handles both orders.
 
 ## 2. Create
 
@@ -182,14 +182,15 @@ sequenceDiagram
     P-->>C1: 200, Request-Id req_1
     C2->>P: retry, K1, same body
     P->>DB: INSERT claim K1 → conflict; read row: reply saved, same hash
-    P-->>C2: saved 200 body, Request-Id req_1, Idempotent-Replayed: true
+    P-->>C2: saved 200 body, new Request-Id req_2,<br/>Original-Request: req_1, Idempotent-Replayed: true
 ```
 
 | Row found for the key | Reply | Changes |
 |---|---|---|
 | none | run the call | claim inserted |
+| gone between the insert and the read (its call deleted the claim) | try the claim again | — |
 | claim, same hash | `409 idempotency_key_in_use` | none |
-| reply, same hash | replay: saved status, body and `Request-Id` | none |
+| reply, same hash | replay: saved status and body, a new `Request-Id`, `Original-Request` = the first call's ID | none |
 | any, other hash | `400 idempotency_error` | none |
 
 - **A replay can be old.** If `pi_A` was canceled after `K1`'s reply was saved, the replay still shows the first reply, not `canceled` (seen in the spike). The order service never trusts a create reply for the final state (its LLD, RV1).
@@ -221,7 +222,7 @@ sequenceDiagram
 
 **Two refunds at the same moment.** Charge `ch_2` is 1000. Call A (key `RA`, 600) and call B (key `RB`, 600) arrive together. A locks `ch_2` first and inserts. B waits on the lock. After A commits, B reads the sum 600, and 600 + 600 > 1000, so B saves and returns `400 charge_already_refunded` (C4). The phase 1 tests include this race.
 
-The error checks run in the order of [`api.md`, 3.5](api.md#35-post-v1refunds-create). Each one is saved for the key.
+The error checks run in the order of [`api.md`, 3.5](api.md#35-post-v1refunds-create). Checks 1 to 3 are not saved (no claim, or the claim is deleted). Checks 4 to 7 run under the lock and are saved for the key.
 
 ## 7. Refund timer
 
@@ -270,8 +271,10 @@ sequenceDiagram
 | Result of try *n* | `delivery_status` | `next_attempt_at` |
 |---|---|---|
 | `2xx` | `delivered` | null |
-| other status, timeout, connection error; *n* ≤ 3 | `pending` | now + `retry-backoff[n]` (1 s, 5 s, 25 s) |
-| the same, *n* = 4 | `failed` | null |
+| other status, timeout, connection error; failed sends so far ≤ 3 | `pending` | now + `retry-backoff[failed sends]` (1 s, 5 s, 25 s) |
+| the same, 4th failed send | `failed` | null |
+
+The limit counts failed sends before the first `2xx`, not `try_number`. In phase 1 the two are equal. In phase 2, `try_number` also counts duplicate copies, which are one send each and are never retried, so a failed copy cannot turn a delivered event into `failed`.
 
 - Each try signs the same stored body with a new `t` ([`api.md`, 5.2](api.md#52-delivery-request)).
 - The sender sends events one by one. Two events from one transaction can arrive in either order.
@@ -301,7 +304,8 @@ The `/v1` pipeline calls one hook at fixed points. Phase 1 does nothing there. P
 ```mermaid
 flowchart LR
     A["parameters OK"] --> B["claim key"]
-    B --> H1{"hook:<br/>before processing"}
+    B --> L["read the label, no lock<br/>(unknown ID: no label, no rule)"]
+    L --> H1{"hook:<br/>before processing"}
     H1 -->|"error 500"| E5["save 500 api_error<br/>for the key; reply"]
     H1 -->|"error 429 / 400 / 403"| E4["delete claim; reply"]
     H1 -->|"delay before_processing"| W1["wait millis<br/>(claim held, no transaction)"] --> P
@@ -319,7 +323,8 @@ flowchart LR
 | `error 429` | cancel is not processed | `429 rate_limit_error`, not saved; a retry runs normally | F08 (confirm), F11 (cancel), F21 (a) (refund create) |
 | `error 400` / `403` | refund create refused | the given error, not saved | F34 (a), (b), (c) |
 
-- **The journal** gets one `journal_entry` for each `/v1` call that has a label, with the rule that fired, if any. It is written after the reply is known, in its own short transaction.
+- **The label comes first.** For confirm, retrieve, cancel and refund calls, the label is on a stored object. A short read with no lock gets it before the hook. An unknown ID has no label, so no rule matches; step 6 then gives the `resource_missing` reply.
+- **The journal** gets one `journal_entry` for each `/v1` call that has a label, with the rule that fired, if any. `at` is the time the call arrived. For a processed call, the row commits right after the processing transaction, **before** any `after_processing` wait, so a test sees the call while the reply is held (F06). Other calls write the row when the reply is known.
 - **The rule is used once per call.** A replay of a saved reply does not run the hook again. The replay is recorded with `replayed = true`.
 
 ## 12. Phase 2: the delivery plan
@@ -329,9 +334,9 @@ The sender asks the delivery-plan hook once for each event, at its first claim. 
 | Rule | Plan | Rows |
 |---|---|---|
 | none | send once, now | `delivery_planned_at` set |
-| `drop` | do not send | `delivery_status = dropped`, `delivery_rule_id` set; journal entry `drop` |
-| `delay`, `millis` | first send at now + `millis` | `next_attempt_at` = now + `millis`; `delivery_planned_at` set, so the plan is not asked again after the wait |
-| `duplicate`, `count` | send, then `count` extra copies | `extra_sends_remaining = count`. After the first `2xx`, each copy is one more send with the next `try_number`, until 0 |
+| `drop` | do not send | `delivery_status = dropped`, `delivery_rule_id` and `delivery_planned_at` set; journal entry `drop` |
+| `delay`, `millis` | first send at now + `millis` | `next_attempt_at` = now + `millis`; `delivery_rule_id` set; `delivery_planned_at` set, so the plan is not asked again after the wait |
+| `duplicate`, `count` | send, then `count` extra copies | `extra_sends_remaining = count`, `delivery_rule_id` and `delivery_planned_at` set. After the first `2xx`, each copy is one more send with the next `try_number`, until 0. A copy is never retried |
 
 **Example (F13).** Rule `webhook.payment_intent.succeeded → duplicate count 2`. The receiver gets `evt_1` three times: tries 1, 2 and 3, all `200`. The order service must store it once.
 
@@ -352,7 +357,7 @@ flowchart TD
     N -->|no| M["oldest rule with this label and operation,<br/>remaining > 0: use it once (schema 6.6)"]
 ```
 
-- Each label belongs to one test run (DEC-007 decision 21), so rules of two runs never meet.
+- Each label belongs to one test run (DEC-007 decision 20), so rules of two runs never meet.
 - `remaining` drops in the same statement that finds the rule, so two concurrent calls cannot both use the last one.
 
 ## 14. Phase 2: settle a refund
@@ -374,8 +379,8 @@ Every stripe-mock rule in [`fault-testing.md`](../fault-testing.md) maps to a fl
 
 | Rule in the fault guide | Scenarios | Flow |
 |---|---|---|
-| `payment_intent.create → delay after_processing` | F05 | 11 |
-| `payment_intent.confirm → delay after_processing` | F06 and scenarios built on it (F12, F13, F14) | 11 |
+| `payment_intent.create → delay after_processing` | F05, F20 (d) | 11 |
+| `payment_intent.confirm → delay after_processing` | F06; F12, F13, F14; F20 (a), (c); F27 and F28 (they use F06's setup) | 11 |
 | `payment_intent.confirm → delay before_processing` | F09, F33 (b) | 11 |
 | `payment_intent.confirm → error 500` | F07, F20 (b) | 11 |
 | `payment_intent.confirm → error 429` | F08 | 11 |
@@ -388,7 +393,7 @@ Every stripe-mock rule in [`fault-testing.md`](../fault-testing.md) maps to a fl
 | `webhook.payment_intent.succeeded → duplicate count 2` | F13 | 12 |
 | `webhook.payment_intent.succeeded → delay 5 s` | F17 | 12 |
 | `webhook.payment_intent.payment_failed → delay 5 s` | F15 | 12 |
-| `webhook.refund.failed → drop`, `webhook.refund.updated → drop` | F32 | 12 |
+| `webhook.refund.failed → drop`, `webhook.refund.updated → drop` | F21 (c), F32 | 12 |
 | `POST /_control/refunds/{id}/settle` | F23 | 14 |
 | "Wait until stripe-mock shows the refund `failed`" | F21 (c) | 7 |
 

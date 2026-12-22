@@ -118,7 +118,7 @@ erDiagram
 | `idempotency_record` | COM-116 | every `POST /v1` call, startup cleanup, retention cleanup, `DELETE /_control/idempotency-keys/{key}` (COM-119) | every `POST /v1` call |
 | `event` | COM-116 (columns for delivery: COM-121) | the transaction that changes an object (COM-116); webhook sender (COM-121) | webhook sender, journal (COM-119) |
 | `webhook_delivery` | COM-121 | webhook sender | journal (COM-119), phase 1 tests |
-| `fault_rule` | COM-119 | `POST`/`DELETE /_control/faults`, `DELETE /_control/scenarios/{scenario}`, the two hooks (`remaining`) | the two hooks, `GET /_control/faults` |
+| `fault_rule` | COM-119 | `POST /_control/faults`, `DELETE /_control/faults/{id}`, `DELETE /_control/scenarios/{scenario}`, the two hooks (`remaining`) | the two hooks, `GET /_control/faults` |
 | `journal_entry` | COM-119 | the `/v1` hook | `GET /_control/scenarios/{scenario}/journal` |
 
 COM-116 and COM-121 are phase 1: you write the code and the migrations (COM-113 grilling Q19). COM-119 is phase 2: Claude adds its own migrations, and changes no phase 1 migration (C9).
@@ -171,7 +171,7 @@ CREATE TABLE stripe_mock.payment_intent (
   | `order_id=O-42` (the order service) | `O-42` |
   | `scenario=F06:run-7` (stripe-mock's own tests) | `F06:run-7` |
   | both | `F06:run-7` |
-  | neither | `NULL`: no fault rule matches (DEC-007 decision 20) |
+  | neither | `NULL`: no fault rule matches (DEC-007 decision 19) |
 
   It is `STORED`, because PostgreSQL 18's default `VIRTUAL` column cannot be indexed.
 - **`latest_charge_id` (C2)** has a two-column foreign key, added after `charge` exists (below). The database refuses a latest charge of another intent. Write order in one transaction: insert the charge, then update the intent.
@@ -289,7 +289,7 @@ CREATE INDEX idempotency_record_created_at ON stripe_mock.idempotency_record (cr
 - **A row has two states (C5).** `response_status IS NULL` is a **claim**: a call is working on this key. A filled row is a **saved reply**. `idempotency_record_reply_complete` refuses a half-saved reply.
 - **`api_key_hash`** is the SHA-256 of the API key. DEC-007 decision 10 scopes a key by API key. The hash keeps the key out of the table in plain text.
 - **`request_hash`** is the SHA-256 of the method, the path and the form parameters in a fixed order. The same key with another hash gets `400 idempotency_error`. The fixed order is defined in `api.md`.
-- **`request_id`** is the `Request-Id` of the first call, made at the claim. A replay sends the same `Request-Id` again, so the replayed reply is the same as the first one ([`api.md`](api.md), choice A4).
+- **`request_id`** is the `Request-Id` of the first call, made at the claim. A replay gets a new `Request-Id` and sends this value in the `Original-Request` header, as Stripe does ([`api.md`](api.md), choice A4).
 - **`response_body`** is the exact reply text. A replay sends it unchanged, with `Idempotent-Replayed: true`. `Stripe-Should-Retry` comes from the saved status, so no header is stored.
 - Only `POST /v1` calls use this table. Stripe ignores `Idempotency-Key` on `GET`.
 
@@ -335,7 +335,7 @@ CREATE TABLE stripe_mock.webhook_delivery (
 );
 ```
 
-- **`delivery_status` and `next_attempt_at` (C7).** A new event is `pending` and due at once (`DEFAULT now()`, the time its transaction started). `next_attempt_at` has three uses:
+- **`delivery_status` and `next_attempt_at` (C7).** A new event is `pending` and due at once. The insert sets `next_attempt_at = :now` from the application clock, the same clock as every other time in section 6, so a test that moves the clock still sees its events sent. The `DEFAULT now()` exists only for the migration (below) and for COM-116 code that predates COM-121. `next_attempt_at` has three uses:
 
   | Use | Value |
   |---|---|
@@ -426,12 +426,15 @@ CREATE TABLE stripe_mock.journal_entry (
 
 CREATE INDEX journal_entry_scenario ON stripe_mock.journal_entry (scenario_label, occurred_at, id);
 CREATE INDEX event_scenario ON stripe_mock.event (scenario_label, created_at) WHERE scenario_label IS NOT NULL;
+CREATE INDEX payment_intent_scenario ON stripe_mock.payment_intent (scenario_label) WHERE scenario_label IS NOT NULL;
+CREATE INDEX refund_scenario ON stripe_mock.refund (scenario_label) WHERE scenario_label IS NOT NULL;
 ```
 
 - **One row for each `/v1` call that has a label.** A call with no label is not journaled, because no rule can match it.
 - **`object_id`** is empty when the call failed before an object was known, for example a create refused by a fault `error`.
 - **`fault_rule_id` has no foreign key (C11).** `DELETE /_control/scenarios/{scenario}` deletes the rules, but the journal must still name the rule that fired.
 - **Deliveries are not copied into the journal.** `GET …/journal` reads them from `webhook_delivery`, joined to `event` by `scenario_label`. `event_scenario` serves that join. It is created by COM-119, because phase 1 has no query for it.
+- **Objects of a scenario (D5).** The journal also lists the scenario's intents, charges and refunds, so a test can count "1 charge" directly. `payment_intent_scenario` and `refund_scenario` serve those reads; charges come through their intent.
 
 **Columns that COM-119 adds to `event` (provisional).** The delivery-plan hook needs state that survives a restart. The current plan:
 
@@ -440,7 +443,7 @@ CREATE INDEX event_scenario ON stripe_mock.event (scenario_label, created_at) WH
 | `delivery_planned_at timestamptz` | The hook was asked once. A `delay` plan must not ask again after the wait. |
 | `extra_sends_remaining integer NOT NULL DEFAULT 0` | `duplicate`: copies still to send after the first 2xx. |
 | `delivery_status` adds `dropped` | `drop`: the event is final with no send. |
-| `delivery_rule_id uuid` (no foreign key) | The rule that shaped the plan. The journal shows it on each delivery, and on a dropped event, so a test can prove that a drop was applied (fault guide, rule 5 of 8.1). |
+| `delivery_rule_id uuid` (no foreign key) | The rule that shaped the plan (`drop`, `delay` or `duplicate`). The journal shows it on each delivery, and on a dropped event, so a test can prove that the rule was applied (fault guide, invariant 7 and rule 5 of 8.1). |
 
 `spec.md` defines the hook interface. These columns become final with it. They do not change phase 1 columns.
 
@@ -534,15 +537,15 @@ ON CONFLICT DO NOTHING;
 -- autocommit: the claim is visible to other calls at once
 ```
 
-If no row was inserted, read the existing row:
+If no row was inserted, read the existing row. If the row is gone (its call deleted the claim between the insert and the read), try the claim again:
 
 | Existing row | Reply |
 |---|---|
 | other `request_hash` | `400 idempotency_error` |
 | same hash, `response_status IS NULL` (claim) | `409 idempotency_key_in_use` |
-| same hash, reply saved | the saved `response_status`, `response_body` and `request_id`, `Idempotent-Replayed: true` |
+| same hash, reply saved | the saved `response_status` and `response_body`; a new `Request-Id`; `Original-Request` = the saved `request_id`; `Idempotent-Replayed: true` |
 
-A validation `400` or a `429` deletes the claim: `DELETE … WHERE api_key_hash = :h AND idempotency_key = :key AND response_status IS NULL`. Any other error before step 6.2 commits does the same, so a retry is not blocked.
+Parameter errors never reach the claim ([`api.md`, 2.3](api.md#23-order-of-checks-and-which-replies-are-saved-for-the-key)). After the claim, a `404` or a lookup `400` (unknown object), a fault `429`, `400` or `403`, and any other error before 6.2 commits delete the claim: `DELETE … WHERE api_key_hash = :h AND idempotency_key = :key AND response_status IS NULL`. So a retry is not blocked.
 
 How the three `/v1` hook positions use this:
 
@@ -566,10 +569,11 @@ VALUES (:evt, 'payment_intent.succeeded', :label, :event_json, :now);
 UPDATE stripe_mock.idempotency_record
    SET response_status = 200, response_body = :reply_json
  WHERE api_key_hash = :h AND idempotency_key = :key AND response_status IS NULL;
+-- must update exactly 1 row when the call has a key; 0 rows → ROLLBACK and reply 500
 COMMIT;
 ```
 
-The state change, the event and the saved reply commit together, or nothing commits. A decline is the same with a `failed` charge, status `requires_payment_method`, event `payment_intent.payment_failed`, and a saved `402`.
+The state change, the event and the saved reply commit together, or nothing commits. The saved-reply `UPDATE` must change exactly one row. It changes none only if the claim was deleted meanwhile, for example by `DELETE /_control/idempotency-keys/{key}` during a `delay before_processing` (**phase 2**). Then the transaction rolls back, so no change exists without its saved reply. A decline is the same with a `failed` charge, status `requires_payment_method`, event `payment_intent.payment_failed`, and a saved `402`.
 
 ### 6.3 Refund create: total limit and earlier failures (C4)
 
@@ -580,8 +584,9 @@ SELECT id, amount FROM stripe_mock.charge
 SELECT coalesce(sum(amount) FILTER (WHERE status IN ('pending', 'succeeded')), 0) AS refunded,
        bool_or(status = 'failed')                                          AS has_failed
   FROM stripe_mock.refund WHERE charge_id = :ch;
--- has_failed           → 400, "A previous attempt to refund charge … failed" (no code)
--- refunded + :amount > charge amount → 400 charge_already_refunded
+-- has_failed                         → 400, "A previous attempt to refund charge … failed" (no code)
+-- refunded = charge amount           → 400 charge_already_refunded
+-- refunded + :amount > charge amount → 400, no code, param amount, "Refund amount … is greater than unrefunded amount …"
 INSERT INTO stripe_mock.refund (…) VALUES (…);
 INSERT INTO stripe_mock.event (…) VALUES (… 'refund.created' …);
 UPDATE stripe_mock.idempotency_record SET … ;                            -- as in 6.2
@@ -686,9 +691,9 @@ The database starts empty. One Flyway history covers the schema. Migrations neve
 | COM-116 | `V1__create_payment_objects.sql` | `payment_intent`, `charge`, the latest-charge foreign key, `refund`, their indexes |
 | COM-116 | `V2__create_idempotency_record.sql` | `idempotency_record`, its index |
 | COM-116 | `V3__create_event.sql` | `event` (no delivery columns) |
-| COM-121 | `V4__add_webhook_delivery.sql` | `event` delivery columns, `event_due`, `webhook_delivery` |
+| COM-121 | `V4__add_webhook_delivery.sql` | `event` delivery columns, `event_due`, `webhook_delivery`. Then `UPDATE event SET delivery_status = 'delivered', next_attempt_at = NULL`, so events written before COM-121 are not all sent at its first start |
 | COM-119 | `V5__create_fault_rule.sql` | `fault_rule`, `fault_rule_match` |
-| COM-119 | `V6__create_journal_entry.sql` | `journal_entry`, its index, `event_scenario` |
+| COM-119 | `V6__create_journal_entry.sql` | `journal_entry`, its index, `event_scenario`, `payment_intent_scenario`, `refund_scenario` |
 | COM-119 | `V7__add_event_delivery_plan.sql` | the provisional `event` columns (section 2.3), final after `spec.md` |
 
 ## 9. Choices made in COM-113

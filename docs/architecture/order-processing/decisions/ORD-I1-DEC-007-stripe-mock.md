@@ -5,7 +5,7 @@
 > **Amended:** 2026-12-11 (COM-105): the webhook path is `POST /webhooks/stripe`. No rule changed.
 > **Amended:** 2026-12-12, decisions 19 and 20, the label table and the open point, after COM-106 (choice L13 in [`lld.md`, section 17](../lld.md#17-choices-made-in-com-106)): the order service's label is the order ID, from `metadata[order_id]`. `metadata[scenario]` stays for stripe-mock's own tests. The product owner accepted the change on 2026-12-12.
 > **Amended:** 2026-12-13, "Errors to copy", after the PR #22 review (RV2 and RV3 in [`lld.md`, section 17](../lld.md#corrected-after-the-review-of-pr-22)): the `400` for a confirm without `allow_redirects=never`, and a `403` as a fault. The product owner accepted the change on 2026-12-13.
-> **Amended:** 2026-12-21, decision 18 and the rule endpoints, after COM-113 (choice A8 in [`stripe-mock/api.md`](../stripe-mock/api.md#7-choices-made-in-com-113)): the control contract is `contracts/openapi/stripe-mock-control-v1.yaml`, so the contract check covers it; `DELETE /_control/faults?scenario=` is removed, because `DELETE /_control/scenarios/{scenario}` does the same; the `code` of an `error 400` or `403` is optional, because F34 (c) sends a `403` with no code. The product owner accepted the change on 2026-12-21.
+> **Amended:** 2026-12-21, decision 18 and the rule endpoints, after COM-113 (choice A8 in [`stripe-mock/api.md`](../stripe-mock/api.md#7-choices-made-in-com-113)): the control contract is `contracts/openapi/stripe-mock-control-v1.yaml`, so the contract check covers it; `DELETE /_control/faults?scenario=` is removed, because `DELETE /_control/scenarios/{scenario}` does the same; the `code` of an `error 400` or `403` is optional, because F34 (c) sends a `403` with no code; `DELETE /_control/faults/{id}` deletes one rule, because F12 removes its retrieve rule while other rules stay. The product owner accepted the change on 2026-12-21.
 > **Inputs:** [COM-98 spike](../spikes/stripe/README.md), [proposed subset](../spikes/stripe/fake-stripe-subset.md), [observed behaviour](../spikes/stripe/observed-behaviour.md), [ORD-I1-DEC-003](ORD-I1-DEC-003-payment-provider-and-fake-stripe.md), [ORD-I1-DEC-006](ORD-I1-DEC-006-testing-observability-ids-errors.md)
 
 **stripe-mock** is our stateful stand-in for Stripe. It is a separate Spring Boot application. Older records call it "fake-stripe"; the two names mean the same thing.
@@ -205,6 +205,7 @@ POST /_control/faults
 → 201 { "id": "<uuidv7>", "scenario": "…", "operation": "…", "action": { … }, "times": 1, "remaining": 1 }
 
 GET    /_control/faults?scenario=…
+DELETE /_control/faults/{id}
 ```
 
 `times` is 1 or more; the default is 1.
