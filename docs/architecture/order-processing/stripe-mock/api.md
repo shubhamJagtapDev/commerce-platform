@@ -389,7 +389,7 @@ This list is complete (A3). Another `pm_` value gets `400 resource_missing`, "No
 | `pm_card_visa` | `200 succeeded` | `succeeded` | `payment_intent.succeeded` | `succeeded` |
 | `pm_card_refundFail` | `200 succeeded` | `succeeded` | `payment_intent.succeeded` | `succeeded`, then `failed` after `refund.fail-delay` (default 10 s), `failure_reason=expired_or_canceled_card`, a new `failure_balance_transaction` (`txn_…`) |
 | `pm_card_pendingRefund` | `200 succeeded` | `succeeded` | `payment_intent.succeeded` | `pending`, `pending_reason=insufficient_funds`, then `succeeded` after `refund.pending-settle-delay` (default 10 s) |
-| `pm_card_visa_chargeDeclined`, `pm_card_chargeDeclined` | `402 card_declined` / `generic_decline`; intent `requires_payment_method` | `failed` | `payment_intent.payment_failed` | not allowed (3.5 check 3) |
+| `pm_card_visa_chargeDeclined`, `pm_card_chargeDeclined` | `402 card_declined` / `generic_decline`; intent `requires_payment_method` | `failed` | `payment_intent.payment_failed` | not allowed (3.5 check 4) |
 | `pm_card_visa_chargeDeclinedInsufficientFunds` | `402 card_declined` / `insufficient_funds`; intent `requires_payment_method` | `failed` | `payment_intent.payment_failed` | not allowed |
 | `pm_card_authenticationRequired` | `200 requires_action`, `next_action.type=use_stripe_sdk` | none | — (Stripe's `payment_intent.requires_action` is not in DEC-007) | not allowed |
 
