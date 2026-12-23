@@ -92,7 +92,7 @@ sequenceDiagram
     S->>DB: claim due events (lease), commit
     S->>OS: POST /webhooks/stripe evt_1, Stripe-Signature
     OS-->>S: 200
-    S->>DB: INSERT webhook_delivery (evt_1, try 1, 200); evt_1 delivered
+    S->>DB: INSERT webhook_delivery (evt_1, try 1, 200)<br/>evt_1 delivered
 ```
 
 The rows after each step:
@@ -138,7 +138,7 @@ sequenceDiagram
     participant DB as PostgreSQL
     OS->>P: confirm pi_A, key K1, pm_card_chargeDeclined
     rect rgb(235, 245, 255)
-    P->>DB: lock pi_A; INSERT charge ch_1 failed (card_declined, generic_decline)
+    P->>DB: lock pi_A<br/>INSERT charge ch_1 failed (card_declined, generic_decline)
     P->>DB: UPDATE pi_A: latest_charge_id = ch_1 (status stays requires_payment_method)
     P->>DB: INSERT event payment_intent.payment_failed
     P->>DB: UPDATE claim K1: 402, error body
@@ -146,8 +146,8 @@ sequenceDiagram
     P-->>OS: 402 card_declined, error.payment_intent with last_payment_error
     OS->>P: confirm pi_A, key K2, pm_card_visa
     rect rgb(235, 245, 255)
-    P->>DB: lock pi_A; INSERT charge ch_2 succeeded; pi_A succeeded, latest ch_2
-    P->>DB: INSERT event payment_intent.succeeded; claim K2: 200
+    P->>DB: lock pi_A<br/>INSERT charge ch_2 succeeded<br/>pi_A succeeded, latest ch_2
+    P->>DB: INSERT event payment_intent.succeeded<br/>claim K2: 200
     end
     P-->>OS: 200 succeeded, last_payment_error null
 ```
@@ -176,12 +176,12 @@ sequenceDiagram
     C1->>P: confirm, K1
     P->>DB: INSERT claim K1 → inserted
     C2->>P: confirm, K1, same body (while call 1 runs)
-    P->>DB: INSERT claim K1 → conflict; read row: no reply yet
+    P->>DB: INSERT claim K1 → conflict<br/>read row: no reply yet
     P-->>C2: 409 idempotency_key_in_use, Stripe-Should-Retry: true
     P->>DB: process + save reply (one transaction)
     P-->>C1: 200, Request-Id req_1
     C2->>P: retry, K1, same body
-    P->>DB: INSERT claim K1 → conflict; read row: reply saved, same hash
+    P->>DB: INSERT claim K1 → conflict<br/>read row: reply saved, same hash
     P-->>C2: saved 200 body, new Request-Id req_2,<br/>Original-Request: req_1, Idempotent-Replayed: true
 ```
 
@@ -207,9 +207,9 @@ sequenceDiagram
     P->>DB: INSERT claim R1
     rect rgb(235, 245, 255)
     P->>DB: SELECT succeeded charge of pi_A FOR UPDATE (ch_2)
-    P->>DB: sum of pending + succeeded refunds of ch_2; any failed refund?
+    P->>DB: sum of pending + succeeded refunds of ch_2<br/>any failed refund?
     P->>DB: INSERT refund re_1 (by ch_2.payment_method), label from pi_A
-    P->>DB: INSERT event refund.created; UPDATE claim R1: 200
+    P->>DB: INSERT event refund.created<br/>UPDATE claim R1: 200
     end
     P-->>OS: 200 Refund
 ```
@@ -220,9 +220,9 @@ sequenceDiagram
 | `pm_card_refundFail` | `succeeded` | now + `refund.fail-delay` |
 | `pm_card_pendingRefund` | `pending`, `pending_reason=insufficient_funds` | now + `refund.pending-settle-delay` |
 
-**Two refunds at the same moment.** Charge `ch_2` is 1000. Call A (key `RA`, 600) and call B (key `RB`, 600) arrive together. A locks `ch_2` first and inserts. B waits on the lock. After A commits, B reads the sum 600, and 600 + 600 > 1000, so B saves and returns `400 charge_already_refunded` (C4). The phase 1 tests include this race.
+**Two refunds at the same moment.** Charge `ch_2` is 1000. Call A (key `RA`, 600) and call B (key `RB`, 600) arrive together. A locks `ch_2` first and inserts. B waits on the lock. After A commits, B reads the sum 600, and 600 + 600 > 1000, so B gets `400` with no `code` and `param: amount`: "Refund amount … is greater than unrefunded amount on charge …" ([`api.md`, 3.5](api.md#35-post-v1refunds-create), check 7). 400 is still left, so the charge is not "already refunded". The reply is saved for `RB` (C4). Stripe test mode gave the same two replies on 2026-12-22. The phase 1 tests include this race.
 
-The error checks run in the order of [`api.md`, 3.5](api.md#35-post-v1refunds-create). Checks 1 to 3 are not saved (no claim, or the claim is deleted). Checks 4 to 7 run under the lock and are saved for the key.
+The error checks run in the order of [`api.md`, 3.5](api.md#35-post-v1refunds-create). Checks 1 to 4 are not saved (no claim, or the claim is deleted). So a refund that came before the payment can be retried with the same key after it. Checks 5 to 7 run under the lock and are saved for the key.
 
 ## 7. Refund timer
 
@@ -231,7 +231,7 @@ sequenceDiagram
     participant T as Refund timer
     participant DB as PostgreSQL
     loop about every second
-        T->>DB: BEGIN; SELECT refunds WHERE auto_change_at <= now<br/>FOR UPDATE SKIP LOCKED LIMIT 50
+        T->>DB: BEGIN<br/>SELECT refunds WHERE auto_change_at <= now<br/>FOR UPDATE SKIP LOCKED LIMIT 50
         alt status succeeded (refundFail card)
             T->>DB: failed, failure_reason, new txn_, auto_change_at null
             T->>DB: INSERT events refund.updated, refund.failed
@@ -255,23 +255,23 @@ sequenceDiagram
     participant S as Webhook sender
     participant DB as PostgreSQL
     participant OS as Order service
-    S->>DB: claim evt_1: next_attempt_at = now + lease; COMMIT
+    S->>DB: claim evt_1: next_attempt_at = now + lease<br/>COMMIT
     S->>OS: try 1 (t=…, v1=…)
     OS-->>S: 500
-    S->>DB: webhook_delivery try 1 = 500; next_attempt_at = now + 1 s
+    S->>DB: webhook_delivery try 1 = 500<br/>next_attempt_at = now + 1 s
     S->>DB: claim (1 s later)
     S->>OS: try 2 (new t, new v1, same body)
     OS--xS: timeout
-    S->>DB: try 2 = timeout; next_attempt_at = now + 5 s
+    S->>DB: try 2 = timeout<br/>next_attempt_at = now + 5 s
     S->>OS: try 3 (5 s later)
     OS-->>S: 200
-    S->>DB: try 3 = 200; evt_1 delivered
+    S->>DB: try 3 = 200<br/>evt_1 delivered
 ```
 
 | Result of try *n* | `delivery_status` | `next_attempt_at` |
 |---|---|---|
 | `2xx` | `delivered` | null |
-| other status, timeout, connection error; failed sends so far ≤ 3 | `pending` | now + `retry-backoff[failed sends]` (1 s, 5 s, 25 s) |
+| other status, timeout, connection error; failed sends so far ≤ 3 | `pending` | now + `retry-backoff[earlier failures]`, counted from 0 (1 s, 5 s, 25 s) |
 | the same, 4th failed send | `failed` | null |
 
 The limit counts failed sends before the first `2xx`, not `try_number`. In phase 1 the two are equal. In phase 2, `try_number` also counts duplicate copies, which are one send each and are never retried, so a failed copy cannot turn a delivered event into `failed`.
@@ -299,18 +299,19 @@ A background part deletes `idempotency_record` rows older than `stripe-mock.idem
 
 ## 11. Phase 2: the `/v1` hook positions
 
-The `/v1` pipeline calls one hook at fixed points. Phase 1 does nothing there. Phase 2 looks up a rule (flow 13) and applies its action. `spec.md` defines the hook interface.
+The `/v1` pipeline calls one hook at fixed points. Phase 1 does nothing there. Phase 2 looks up a rule (flow 13) and applies its action. The interface is `CallHook` in [`lld.md`, 7.1](lld.md#71-callhook-around-each-v1-call).
 
 ```mermaid
 flowchart LR
-    A["parameters OK"] --> B["claim key"]
-    B --> L["read the label, no lock<br/>(unknown ID: no label, no rule)"]
-    L --> H1{"hook:<br/>before processing"}
-    H1 -->|"error 500"| E5["save 500 api_error<br/>for the key; reply"]
-    H1 -->|"error 429 / 400 / 403"| E4["delete claim; reply"]
+    A["parameters OK"] --> L["read the label, no lock<br/>(unknown ID: no label, no rule)"]
+    L --> B["claim key"]
+    B -->|"claimed"| H1{"hook:<br/>before processing"}
+    B -->|"replay, 409, other body"| H2
+    H1 -->|"error 500"| E5["save 500 api_error<br/>for the key"] --> H2
+    H1 -->|"error 429 / 400 / 403"| E4["delete claim"] --> H2
     H1 -->|"delay before_processing"| W1["wait millis<br/>(claim held, no transaction)"] --> P
     H1 -->|"no rule"| P["load + process + save<br/>(one transaction)"]
-    P --> H2{"hook:<br/>after processing"}
+    P --> H2{"hook:<br/>before the reply"}
     H2 -->|"delay after_processing"| W2["wait millis"] --> R["reply"]
     H2 -->|"no rule"| R
 ```
@@ -323,13 +324,13 @@ flowchart LR
 | `error 429` | cancel is not processed | `429 rate_limit_error`, not saved; a retry runs normally | F08 (confirm), F11 (cancel), F21 (a) (refund create) |
 | `error 400` / `403` | refund create refused | the given error, not saved | F34 (a), (b), (c) |
 
-- **The label comes first.** For confirm, retrieve, cancel and refund calls, the label is on a stored object. A short read with no lock gets it before the hook. An unknown ID has no label, so no rule matches; step 6 then gives the `resource_missing` reply.
-- **The journal** gets one `journal_entry` for each `/v1` call that has a label, with the rule that fired, if any. `at` is the time the call arrived. For a processed call, the row commits right after the processing transaction, **before** any `after_processing` wait, so a test sees the call while the reply is held (F06). Other calls write the row when the reply is known.
-- **The rule is used once per call.** A replay of a saved reply does not run the hook again. The replay is recorded with `replayed = true`.
+- **The label comes first.** For confirm, retrieve, cancel and refund calls, the label is on a stored object. A short read with no lock gets it before the claim, because a replay and a `409` need it for the journal too. An unknown ID has no label, so no rule matches; step 6 then gives the `resource_missing` reply.
+- **The journal** gets one `journal_entry` for each `/v1` call that has a label and passed the parameter checks, with the rule that fired, if any. The hook position before the reply writes it. `at` is the time the call arrived. For a processed call, the row commits right after the processing transaction, **before** any `after_processing` wait, so a test sees the call while the reply is held (F06). Other calls write the row when the reply is known.
+- **The rule is used once per call.** A replay of a saved reply does not run the hook position before processing, so it uses no rule. It does reach the position before the reply, and is recorded with `replayed = true` (F05 counts it).
 
 ## 12. Phase 2: the delivery plan
 
-The sender asks the delivery-plan hook once for each event, at its first claim. Phase 1 always gets "send once, now". Phase 2 looks up a rule for `webhook.<event type>` (flow 13).
+The sender asks the delivery hook (`shouldSend`) at each claim, and tells it each result (`afterSend`). The interface is `DeliveryHook` in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). Phase 1 always answers "send". Phase 2 looks up a rule for `webhook.<event type>` once for each event, at its first claim (flow 13), and keeps the plan in its own columns. The sender only knows "send" or "skip".
 
 | Rule | Plan | Rows |
 |---|---|---|
@@ -340,7 +341,7 @@ The sender asks the delivery-plan hook once for each event, at its first claim. 
 
 **Example (F13).** Rule `webhook.payment_intent.succeeded → duplicate count 2`. The receiver gets `evt_1` three times: tries 1, 2 and 3, all `200`. The order service must store it once.
 
-The columns of this flow are provisional ([`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal)). They become final with the hook interface in `spec.md`.
+The columns of this flow are provisional ([`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal)). The COM-119 design session makes them final ([`lld.md`, 17](lld.md#17-open-points)).
 
 ## 13. Phase 2: rule match and label
 

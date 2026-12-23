@@ -9,7 +9,7 @@ This record says what was decided and why. A reader must be able to defend each 
 
 **IDs.** Schema questions Q1 to Q11 became choices **C1 to C11** ([`schema.md`, section 9](../stripe-mock/schema.md#9-choices-made-in-com-113)). API questions Q1 to Q10 became choices **A1 to A12** ([`api.md`, section 7](../stripe-mock/api.md#7-choices-made-in-com-113)). Review decisions are **D1 to D5**. Planning questions are **P1 to P21** here (the session called them Q1 to Q21). Decision numbers ("decision 19") refer to ORD-I1-DEC-007. F-numbers refer to [`fault-testing.md`](../fault-testing.md).
 
-**State of this record.** It reflects the documents as committed on branch `docs/COM-113-stripe-mock-design` at `f13de00`. A parallel LLD session changes the same documents. That session records its changes in [section 24](#24-amendments-after-this-record).
+**State of this record.** It reflects the documents as committed on branch `docs/COM-113-stripe-mock-design` at `f13de00`. A parallel LLD session changes the same documents. That session recorded its changes in [section 24](#24-amendments-after-this-record) on 2026-12-22 and 2026-12-23. Where a section below differs from a row there, the row is correct. A section with such a change has an **Amended** note.
 
 ## Contents
 
@@ -68,7 +68,7 @@ This record says what was decided and why. A reader must be able to defend each 
 | A10 | Journal `entries` is one list, `kind` = `call`, `delivery` or `drop` | A test checks order without a merge; a drop must be provable |
 | A12, D5 | Journal `objects`: the scenario's intents, charges and refunds with status | Tests count "exactly 1 charge" directly |
 | D1 | A `canceled` intent is always `NOT_CHARGED` in the order service (COM-137) | Real Stripe clears the decline on cancel, so the decline branch never runs |
-| Persistence | JPA and Hibernate, with native SQL for the key claim and the retention delete (for `lld.md`) | JPQL has no `ON CONFLICT DO NOTHING` and no `LIMIT` in a subquery |
+| Persistence | JPA and Hibernate only (amended: no native SQL, [row 1](#24-amendments-after-this-record)) | HQL, Hibernate's own query language, supports both special statements |
 | Contract | Rule body is a `oneOf` of five shapes; new violation code `NOT_ALLOWED`; spent rules listed; key delete covers every API key | The contract refuses the same bodies as `fault_rule_action_shape` |
 
 ## 2. Principles that recur
@@ -105,6 +105,8 @@ flowchart LR
 - Jira changes went through the `jira-ticket-editor` sub-agent after the product owner agreed each one.
 
 ## 4. Phases, owners and the document set (P1 to P21)
+
+> **Amended:** both statements that this section calls "native query" work in HQL, Hibernate's own query language. Standard JPQL cannot express them, but HQL can, so no `nativeQuery = true` is needed ([row 1](#24-amendments-after-this-record)).
 
 **Problem.** COM-113 was one implementation spec. The product owner wanted to build the core of stripe-mock personally and have Claude add faults later: "Build the core set of Stripe APIs with minimal testing… In later phases, we can add the fault-testing rule engine, the control API." The plan must keep phase 2 from rewriting phase 1 code.
 
@@ -147,6 +149,8 @@ flowchart LR
 **Links.** DEC-007 decisions 7 and 18; COM-113, COM-136, COM-116, COM-121, COM-119.
 
 ## 5. How Stripe objects are stored (C1, A6)
+
+> **Amended:** form fields are read by our own `StripeForm` class, not by Spring data binding ([row 2](#24-amendments-after-this-record)).
 
 **Problem.** A Stripe object has simple fields (`amount`, `status`) and nested ones (`metadata`, `last_payment_error`, `next_action`). Some bytes must never change: a retry sends the same event, and a replay sends the exact first reply.
 
@@ -267,6 +271,8 @@ Spring data binding fills a record through its constructor (Spring 6.1+), reads 
 
 ## 8. The refund total and the refund create checks (C4)
 
+> **Amended:** an unknown intent gives `404`, the "no successful charge" error is not saved, and there is no refund minimum ([rows 3 to 5](#24-amendments-after-this-record)). The sentence "Checks 1 to 3 are not saved" is now "Checks 1 to 4".
+
 **Problem.** Refunds of a charge (`pending` + `succeeded`) must not add up to more than the charge. Two concurrent refunds can both pass a naive check.
 
 **Worked example (the race).** Charge `ch_2` is 1000; two refunds of 600 with different keys:
@@ -309,6 +315,8 @@ Checks 1 to 3 are not saved for the key (no claim, or the claim is deleted). The
 **Links.** `schema.md` 6.3; `api.md` 3.5, A5; `flows.md` flow 6.
 
 ## 9. The idempotency key lock (C5, A4, D3)
+
+> **Amended:** a call saves or deletes only its own claim, by request ID; a key that is too long gives `idempotency_error` ([rows 6 and 7](#24-amendments-after-this-record)).
 
 **Problem.** Stripe rules (decisions 10 to 13): the first call with a key runs; a second call while the first runs gets `409 idempotency_key_in_use`; a later call gets the saved reply. Phase 2 hook positions must work with the lock: a delay before processing, a delay after processing, and an error.
 
@@ -377,6 +385,8 @@ stateDiagram-v2
 
 ## 10. The scenario label (C6)
 
+> **Amended:** the label is read before the claim, not only before the hook ([row 8](#24-amendments-after-this-record)).
+
 **Problem.** Phase 2 rules match calls by a label that names one test run. Usually it is `metadata[order_id]`; stripe-mock's own tests use `metadata[scenario]`.
 
 **Options.**
@@ -411,6 +421,8 @@ A generated column reads only its own row, so it cannot do the refund fallback t
 **Links.** DEC-007 decisions 19, 20; `schema.md` 2.1; `flows.md` flows 11, 13.
 
 ## 11. The webhook sender (C7, D2) and the delivery-plan hook
+
+> **Amended:** the lease is 15 s (the example below uses 30 s), and the hook is `DeliveryHook` with two methods, fixed in `lld.md` and not in `spec.md` ([rows 9 to 11](#24-amendments-after-this-record)).
 
 **Problem.** An event row is written in the same transaction as its state change. A background sender must deliver it, survive a restart, and never send an uncommitted event.
 
@@ -563,6 +575,8 @@ The product owner said the mechanism belongs to the LLD. Split: `schema.md` (col
 
 ## 15. The journal (C11, A10, A12, D5)
 
+> **Amended:** replays and `409`s also get a row, and a call that fails the parameter checks gets none ([row 12](#24-amendments-after-this-record)).
+
 **Problem.** A fault test asks "what happened in scenario `O-42`?" It checks counts and order, and it must prove that a rule was applied (fault guide, invariant 7 and rule 5 of 8.1).
 
 **Options.**
@@ -624,7 +638,7 @@ objects: paymentIntents [pi_A succeeded], charges [ch_2 succeeded], refunds []
 
 `payment_method` goes on confirm. `capture_method=manual` holds money for a later `/capture`; the order service captures at once, so stripe-mock refuses it. A `confirmation_token` exists only at real Stripe; tests use `pm_card_*`.
 
-**A3 status change.** First `404`. Review and test mode: Stripe loads the intent first and returns `resource_missing`, `param: payment_method`, **with** `error.payment_intent`; Stripe's recorded traffic shows `400`. A `404` comes only for an ID in the path.
+**A3 status change.** First `404`. Review and test mode: Stripe loads the intent first and returns `resource_missing`, `param: payment_method`, **with** `error.payment_intent`; Stripe's recorded traffic shows `400`. A `404` comes for an unknown intent or refund, in the path or in a parameter (amended, [row 3](#24-amendments-after-this-record)). Checked again on 2026-12-22, now with the HTTP status: `400` for the unknown card, also on a canceled intent.
 
 **Smaller choices (A11), accepted by the product owner.** Bearer auth only; port 8084; `Stripe-Version` read and ignored; `Idempotency-Key` on `GET` ignored; unknown path `404` "Unrecognized request URL"; `request_hash` = SHA-256 of method, path and sorted form parameters; refund with no `amount` refunds the rest; optional `cancellation_reason`; Stripe's text where seen; settle to `failed` uses `failure_reason=declined`. `Stripe-Should-Retry` is `false` for 400, 401, 402, 403, 404, `true` for 409, absent for 429 and 500.
 
@@ -647,7 +661,7 @@ objects: paymentIntents [pi_A succeeded], charges [ch_2 succeeded], refunds []
 
 **Follow-up.** The product owner asked: "you are specifically saying we use limit-based pagination instead of cursor-based?" There is no pagination at all: a list returns at most `limit` items, and `has_more` says whether more exist. A cursor parameter gets the A2 reply.
 
-**Worked example.** An intent with 2 refunds: `{object: "list", data: [re_2, re_1], has_more: false, url: "/v1/refunds"}`, newest first. Unknown intent: `400 resource_missing`, `param: payment_intent` (seen).
+**Worked example.** An intent with 2 refunds: `{object: "list", data: [re_2, re_1], has_more: false, url: "/v1/refunds"}`, newest first. Unknown intent: `404 resource_missing`, `param: payment_intent` (seen; amended from `400`, [row 3](#24-amendments-after-this-record)).
 
 **Links.** `api.md` 3.7.
 
@@ -669,7 +683,7 @@ objects: paymentIntents [pi_A succeeded], charges [ch_2 succeeded], refunds []
 | Problem `code` | upper case, hyphens → underscores (`REFUND_NOT_PENDING`) | **Chosen** after review |
 | `error 400`/`403` code | optional | **Chosen**: F34 (c) sends a `403` with no code; DEC-007 amended |
 
-**Contract choices (2026-12-22, not yet confirmed by the product owner).**
+**Contract choices (2026-12-22).** The product owner confirmed `NOT_ALLOWED`, the list of spent rules and the key delete for every API key on 2026-12-23, with no change.
 
 | Point | Choice | Reason |
 |---|---|---|
@@ -761,38 +775,57 @@ The docs were committed first (`9458b71`) so reviewers read a fixed version, and
 | Control `FaultRuleRequest` closed, so the `201` example failed | Redocly lint | open `FaultRuleShape` |
 | Q8 (API) "no caller deletes one rule" | Reviewer A (F12) | `DELETE /_control/faults/{id}` (D4) |
 
-**Open inconsistency for the parallel session.** In the committed `api.md`, choice row A3 still says `404 resource_missing`, but section 3.2 and the error catalogue say `400`. Section 3.2 is correct.
+**Closed inconsistency.** `api.md` choice row A3 and its section 4 still said `404` for an unknown `pm_` value. The LLD session corrected both to `400` on 2026-12-22. `schema.md`, `flows.md` and DEC-007 have no `404` for it.
 
 ## 22. Deferred
 
 | Item | Owner |
 |---|---|
-| Hook interfaces; final phase 2 `event` columns; webhook timeout value (provisional 10 s); retry count before the first 2xx; test lists incl. "uncommitted event never sent" and "sent after restart" | `spec.md` (COM-113) |
-| Form binding, `@Scheduled` jobs, sender threads (virtual threads optional), error mapping, persistence (JPA + two native queries), class layout | `lld.md` (COM-113, dedicated session) |
-| Binding test for snake_case nested keys | COM-136 |
+| ~~Hook interfaces; webhook timeout value; retry count~~ | Done in `lld.md`, sections 7 and 10.1 |
+| Final phase 2 `event` columns | design session at the start of COM-119 |
+| Test lists incl. "uncommitted event never sent" and "sent after restart" | `spec.md` (COM-113) |
+| ~~Form reading, jobs, threads, error mapping, persistence, class layout~~ | Done in `lld.md` |
+| ~~Binding test for snake_case nested keys~~ | Not needed: Spring data binding is not used (row 2) |
 | Order-service decline branch | COM-137 |
 | `expand[]=latest_charge` | a later ticket, only if production needs the exact reason |
-| Contract choices `NOT_ALLOWED`, spent rules listed, key delete for every API key | product owner confirmation |
+| ~~Contract choices `NOT_ALLOWED`, spent rules listed, key delete for every API key~~ | Confirmed by the product owner on 2026-12-23, with no change |
 
 ## 23. Unverified facts
 
 | Fact | Status |
 |---|---|
-| HTTP status `400` for A5 and the new refund errors | Body seen; the Stripe CLI showed no status; follows Stripe's error rules and recordings |
+| HTTP status `400` for A5 and the new refund errors | **Seen** on 2026-12-22 with `--show-headers`. An unknown intent gives `404`, not `400` |
 | A replay gets a new `Request-Id` plus `Original-Request` | Inferred from Stripe's recorded traffic, not seen on a replay |
 | `idempotency_error` type on the `409` | Code seen; type not seen (tagged mock) |
-| Spring 6.1+ record binding of snake_case nested keys in Spring Boot 4.1 | Not tested; COM-136 tests it |
-| Hibernate lock timeout `-2` gives `SKIP LOCKED` on PostgreSQL | From knowledge, not tested |
+| Spring 6.1+ record binding of snake_case nested keys in Spring Boot 4.1 | Not tested, and not used |
+| Hibernate lock timeout `-2` gives `SKIP LOCKED` on PostgreSQL | **Tested** on 2026-12-22 (Hibernate 7.4.1, PostgreSQL 18.4) |
 | `pm_card_pendingRefund` later succeeds | Stripe docs only |
-| Refund minimum ₹0.93 | Seen for INR; other currencies differ |
+| Refund minimum ₹0.93 | Seen for INR. 49 paise and 30 US cents were accepted, so the limit depends on the exchange rate. Not copied |
 
 ## 24. Amendments after this record
 
-The parallel LLD session records here each change it makes to `schema.md`, `api.md`, `flows.md` or the contract that changes a decision above: the date, the section of this record, what changed, and why.
+The LLD session records here each change to `schema.md`, `api.md` or `flows.md` that changes a decision above. The contract YAML did not change. The choices of the LLD itself (L1 to L33) are in [`lld.md`, section 15](../stripe-mock/lld.md#15-choices-made-in-this-session). "Test mode" means the checks in [`observed-behaviour.md`](../spikes/stripe/observed-behaviour.md#added-checks-com-113-2026-12-22).
 
-| Date | Section | Change | Reason |
-|---|---|---|---|
-| — | — | — | — |
+| # | Date | Section | Change | Reason |
+|---|---|---|---|---|
+| 1 | 2026-12-22 | 1, 4 | **No native SQL.** The key claim and the retention delete are HQL: they use entity names, and Hibernate writes the SQL | Tests: Hibernate 7.4.1 accepts `on conflict do nothing`, and `limit` in a subquery. Eight claims at once gave one insert |
+| 2 | 2026-12-22 | 5 | **`StripeForm` reads the form**, not Spring data binding. A name sent twice keeps its last value, also in `request_hash` | Spring ignores unknown names by default, but A1 must refuse them. The hash needs every field. Test mode: `amount` sent twice used the last one |
+| 3 | 2026-12-22 | 8, 16, 17 | **Unknown intent on refund create and refund list: `404`**, not `400` | Test mode showed the status. The first checks had seen only the body |
+| 4 | 2026-12-22 | 8 | **"No successful charge" (A5) is not saved for the key.** Other refund state errors stay saved | Test mode: the same key gave `400` before the payment and `200` after it. So a refund that came too early can be retried |
+| 5 | 2026-12-22 | 8 | **No refund minimum.** Any amount from 1 is accepted; `0` gives `parameter_invalid_integer`. `amount.minimum-minor` is for create only | Test mode accepted 49 paise and 30 US cents. The real limit follows the exchange rate |
+| 6 | 2026-12-22 | 9 | **`save` and the claim delete also match `request_id`** | Design review: call A waits in a `delay before_processing`, a test deletes key `K1`, and call B claims `K1`. Without the request ID, A saves its reply into B's claim |
+| 7 | 2026-12-22 | 9 | **A key over 255 characters: type `idempotency_error`**, not `invalid_request_error`. An unreadable form gives `400` "Invalid request body." | Test mode for the key. For the form, a test showed that Spring Boot would send `500` for a client error |
+| 8 | 2026-12-22 | 10 | **The label is read before the claim** | A replay and a `409` never reach the old position, but the journal needs their label |
+| 9 | 2026-12-22 | 11, 22 | **Webhook times fixed:** connect 2 s, reply 10 s, lease 15 s. Two keys replace `webhook.timeout` | The lease must be longer than both timeouts together. A longer lease only delays the resend after a crash |
+| 10 | 2026-12-22 | 11, 13, 22 | **The delivery hook is `shouldSend` and `afterSend`**, not a returned plan. The interface is in `lld.md` 7.2 | The phase 1 sender only knows "send" or "skip". All drop, delay and copy logic stays in phase 2, whose columns do not exist in phase 1 |
+| 11 | 2026-12-22 | 11 | **Retry index: `retry-backoff[earlier failures]`, from 0.** The list length is the number of retries | `flows.md` and `lld.md` differed. One reading made the first retry wait 5 s, not 1 s |
+| 12 | 2026-12-22 | 15 | **The hook position before the reply also runs for replays, `409` and `404`**, and writes the journal row. Calls that fail the parameter checks get no row | F05 expects "2 create calls (the second replayed)". Before, a replay never reached the hook |
+| 13 | 2026-12-23 | 15 | **`objectId` of a replayed create** is read from the saved reply text. No new column | `idempotency_record` stores no object ID, so the journal would show `null` for a known payment |
+| 14 | 2026-12-23 | 18, 22 | **Three contract choices confirmed** as written: `NOT_ALLOWED`, spent rules listed, key delete for every API key | `NOT_ALLOWED` tells a wrong place from a wrong name. A spent rule proves that the fault happened. stripe-mock accepts one API key, so a key exists only once |
+
+**Also corrected, with no change to a decision:** row A3 of `api.md` (section 21); the error text in the two-refunds race of `flows.md` (the charge has 400 left, so it is not "already refunded"); `;` in the sequence diagrams of `flows.md`, which stopped 6 diagrams from rendering.
+
+**A difference to know.** Section 12 says "one transaction per refund". `schema.md` 6.4 and `lld.md` 10.2 use one transaction for up to 50 due refunds. The documents are correct.
 
 ## 25. Reading list
 

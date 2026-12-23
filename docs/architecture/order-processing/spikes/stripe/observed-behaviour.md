@@ -30,7 +30,7 @@ All runs used API version `2025-12-15.clover`. One trial used `2026-11-18.endive
 | Confirm a canceled intent | 400 | `payment_intent_unexpected_state`; error holds the intent | seen |
 | Cancel a canceled or succeeded intent | 400 | `payment_intent_unexpected_state`; error holds the intent status | seen |
 | Partial refund, then the rest | 200 | two Refund objects, `succeeded` | seen |
-| Refund more than what is left | 400 | `charge_already_refunded` | seen |
+| Refund more than what is left | 400 | ~~`charge_already_refunded`~~ Replaced on 2026-12-22: that code comes only when nothing is left ([below](#added-checks-com-113-2026-12-22)) | seen |
 | `pm_card_pendingRefund` | 200 | `pending`, `pending_reason=insufficient_funds` | seen |
 | `pm_card_refundFail` | 200 | `succeeded`, about 2 min later `failed`, `failure_reason=expired_or_canceled_card`, `failure_balance_transaction` set | seen |
 | Events for that failure | - | `refund.failed` and `charge.refund.updated`, same second | seen |
@@ -124,3 +124,36 @@ Run in the same test sandbox with the Stripe CLI, API version `2025-12-15.clover
 | Decline, then cancel: `last_payment_error` in the cancel reply and on retrieve | 200 | `null`; `status=canceled`, `latest_charge` still the failed charge, `cancellation_reason` null | seen |
 | Refund `payment_intent=` an intent with no successful charge (new, declined, declined then canceled, `requires_action`) | 400 (the CLI did not show the status; `invalid_request_error` is a `400` in Stripe's error rules) | `invalid_request_error`, no `code`: "This PaymentIntent (pi_…) does not have a successful charge to refund." | seen (status: doc) |
 | Every error body above | - | also holds `request_log_url` (a Dashboard link) | seen |
+
+## Added checks (COM-113, 2026-12-22)
+Run in the same test sandbox with the Stripe CLI and `--show-headers`, API version `2025-12-15.clover`. Amounts are USD cents where no currency is named.
+
+| Case | HTTP | Result | Tag |
+|---|---|---|---|
+| Confirm with an unknown `pm_` value, on an open or a canceled intent | 400 | `resource_missing`, `param: payment_method`, with `error.payment_intent` | seen |
+| Charge 1000, refund 600, then refund 600 | 400 | `invalid_request_error`, no `code`, `param: amount`: "Refund amount ($6.00) is greater than unrefunded amount on charge ($4.00)" | seen |
+| Charge 1000, two refunds of 600 at the same moment | 200 + 400 | one `succeeded`; the other gets the same error as the row above | seen |
+| Refund when nothing is left, with or without `amount` | 400 | `charge_already_refunded`: "Charge ch_… has already been refunded." | seen |
+| Refund of an intent with no successful charge | 400 | no `code`: "This PaymentIntent (pi_…) does not have a successful charge to refund." | seen |
+| Confirm an unknown intent | 404 | `resource_missing`, `param: intent` | seen |
+| Refund create with an unknown `payment_intent` | 404 | `resource_missing`, `param: id` | seen |
+| Refund list with an unknown `payment_intent` | 404 | `resource_missing`, `param: payment_intent` | seen |
+| Refund 30, 49 or 50 of 1000 USD cents; 49 of 129900 INR paise | 200 | `succeeded` | seen |
+| Refund 1 of 129900 INR paise | 400 | `amount_too_small`, no `param`: "Refund amount must be at least ₹0.93." | seen |
+| Refund `amount=0` | 400 | `parameter_invalid_integer`, `param: amount` | seen |
+| `amount` sent twice on create | 200 | the last value is used | seen |
+| Unknown path, or a wrong method on a known path | 404 | no `code`: "Unrecognized request URL (DELETE: /v1/…)" | seen |
+| `Idempotency-Key` of 256 characters | 400 | `idempotency_error`, no `code` | seen |
+
+**Which errors are saved for the key.** Each call was sent twice with the same key. An error body holds the request ID in `request_log_url`. If the second body names the first request, Stripe replayed it.
+
+| Error | Saved? | Tag |
+|---|---|---|
+| `402` decline (control: saved in Flow 3) | yes | seen |
+| `400 parameter_missing` (control: not saved in Flow 3) | no | seen |
+| Confirm on `canceled`; cancel on `succeeded` or `canceled` | yes | seen |
+| Confirm on `succeeded` | no | seen |
+| Confirm that needs a `return_url` | yes | seen |
+| Refund more than what is left; `charge_already_refunded` | yes | seen |
+| Refund with no successful charge. The same key gave `200` after the intent was paid | no | seen |
+| Unknown `pm_` value; unknown intent on confirm and on refund create | no | seen |

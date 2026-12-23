@@ -309,7 +309,7 @@ CREATE TABLE stripe_mock.event (
 - **An event row is written in the same transaction as the object change** (DEC-007 decision 16). If the change rolls back, the event never existed. The phase 1 test "uncommitted event never sent" depends on this.
 - **`body` is the full event JSON as exact text (C1):** `id, object, api_version, created, data.object, livemode, pending_webhooks, request, type` (DEC-007 decision 15). It is a snapshot: `data.object` is the object at the moment of the change. Every send, retries included, signs and sends these bytes. `text` keeps the bytes; `jsonb` would change key order and spacing.
 - **`scenario_label`** is copied from the object (C6).
-- COM-116 writes event rows but has no delivery columns. COM-121 adds them, with defaults, so COM-116 code does not change (section 2.2).
+- COM-116 writes event rows but has no delivery columns. COM-121 adds them, with defaults, so COM-116 code still works. COM-121 then changes one COM-116 statement: the event insert also sets `next_attempt_at = :now` (section 2.2).
 
 ### 2.2 COM-121: webhook delivery
 
@@ -445,7 +445,7 @@ CREATE INDEX refund_scenario ON stripe_mock.refund (scenario_label) WHERE scenar
 | `delivery_status` adds `dropped` | `drop`: the event is final with no send. |
 | `delivery_rule_id uuid` (no foreign key) | The rule that shaped the plan (`drop`, `delay` or `duplicate`). The journal shows it on each delivery, and on a dropped event, so a test can prove that the rule was applied (fault guide, invariant 7 and rule 5 of 8.1). |
 
-`spec.md` defines the hook interface. These columns become final with it. They do not change phase 1 columns.
+The hook interface is `DeliveryHook` in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). The COM-119 design session makes these columns final. They do not change phase 1 columns.
 
 ## 3. Reply fields with no column
 
@@ -525,7 +525,7 @@ The plans were checked with `EXPLAIN` on PostgreSQL 18.4 (section 11). The table
 
 ## 6. Key statements
 
-`:now` is the time from the application clock, so tests can control it. Lock order, to prevent deadlocks: `payment_intent` → `charge` → `refund`.
+`:now` is the time from the application clock, cut to microseconds. The code writes these statements with JPA ([`lld.md`, 8](lld.md#8-persistence-with-jpa)). Hibernate locks with `FOR NO KEY UPDATE`, which blocks another such lock in the same way as `FOR UPDATE`. Lock order, to prevent deadlocks: `payment_intent` → `charge` → `refund`.
 
 ### 6.1 Claim an idempotency key (C5)
 
@@ -545,7 +545,7 @@ If no row was inserted, read the existing row. If the row is gone (its call dele
 | same hash, `response_status IS NULL` (claim) | `409 idempotency_key_in_use` |
 | same hash, reply saved | the saved `response_status` and `response_body`; a new `Request-Id`; `Original-Request` = the saved `request_id`; `Idempotent-Replayed: true` |
 
-Parameter errors never reach the claim ([`api.md`, 2.3](api.md#23-order-of-checks-and-which-replies-are-saved-for-the-key)). After the claim, a `404` or a lookup `400` (unknown object), a fault `429`, `400` or `403`, and any other error before 6.2 commits delete the claim: `DELETE … WHERE api_key_hash = :h AND idempotency_key = :key AND response_status IS NULL`. So a retry is not blocked.
+Parameter errors never reach the claim ([`api.md`, 2.3](api.md#23-order-of-checks-and-which-replies-are-saved-for-the-key)). After the claim, a `404` (unknown object), a `400` for an unknown card, a `400` for a refund with no successful charge, a fault `429`, `400` or `403`, and any other error before 6.2 commits delete the claim: `DELETE … WHERE api_key_hash = :h AND idempotency_key = :key AND request_id = :request_id AND response_status IS NULL`. So a retry is not blocked. The request ID limits the delete to the call's own claim.
 
 How the three `/v1` hook positions use this:
 
@@ -568,7 +568,7 @@ INSERT INTO stripe_mock.event (id, type, scenario_label, body, created_at)
 VALUES (:evt, 'payment_intent.succeeded', :label, :event_json, :now);
 UPDATE stripe_mock.idempotency_record
    SET response_status = 200, response_body = :reply_json
- WHERE api_key_hash = :h AND idempotency_key = :key AND response_status IS NULL;
+ WHERE api_key_hash = :h AND idempotency_key = :key AND request_id = :request_id AND response_status IS NULL;
 -- must update exactly 1 row when the call has a key; 0 rows → ROLLBACK and reply 500
 COMMIT;
 ```
@@ -584,6 +584,7 @@ SELECT id, amount FROM stripe_mock.charge
 SELECT coalesce(sum(amount) FILTER (WHERE status IN ('pending', 'succeeded')), 0) AS refunded,
        bool_or(status = 'failed')                                          AS has_failed
   FROM stripe_mock.refund WHERE charge_id = :ch;
+-- no charge found                    → 400, "does not have a successful charge to refund"; ROLLBACK, claim deleted (not saved)
 -- has_failed                         → 400, "A previous attempt to refund charge … failed" (no code)
 -- refunded = charge amount           → 400 charge_already_refunded
 -- refunded + :amount > charge amount → 400, no code, param amount, "Refund amount … is greater than unrefunded amount …"
@@ -629,7 +630,7 @@ COMMIT;
 BEGIN;
 UPDATE stripe_mock.event
    SET delivery_status = :final_or_pending,        -- 'delivered' on 2xx; 'failed' after the 4th failed send
-       next_attempt_at = :next_or_null             -- :now + backoff[failed sends], or NULL when final
+       next_attempt_at = :next_or_null             -- :now + backoff[earlier failures], from 0, or NULL when final
  WHERE id = :evt AND next_attempt_at = :lease_until;
 -- 0 rows: another run took the event after the lease ended → ROLLBACK, record nothing
 INSERT INTO stripe_mock.webhook_delivery
@@ -637,7 +638,7 @@ VALUES (:uuidv7, :evt, :try_number, :attempted_at, :reply_status, :failure);
 COMMIT;
 ```
 
-- **One event per claim (review D2).** The lease covers one send, so "longer than the HTTP timeout" is enough. A batch would need a lease as long as all its sends. Local volumes are small, so one at a time costs nothing that a test can see. How the loop runs (a plain `RestClient`; virtual threads if ever needed) is in `lld.md`.
+- **One event per claim (review D2).** The lease covers one send, so "longer than the HTTP timeout" is enough. A batch would need a lease as long as all its sends. Local volumes are small, so one at a time costs nothing that a test can see. How the loop runs is in [`lld.md`, 10.1](lld.md#101-webhooksender-com-121).
 - **The lease check in step 3.** The `UPDATE` matches only if `next_attempt_at` still equals this run's `:lease_until`. If the send took longer than the lease and another run claimed the event, this run records nothing, so two runs never write the same `try_number`.
 - `:try_number` is the count of existing `webhook_delivery` rows for the event, plus 1. If the app stops during step 2, the lease ends and the event is sent again. Delivery is "at least once", as with real Stripe.
 
@@ -697,7 +698,7 @@ The database starts empty. One Flyway history covers the schema. Migrations neve
 | COM-121 | `V4__add_webhook_delivery.sql` | `event` delivery columns, `event_due`, `webhook_delivery`. Then `UPDATE event SET delivery_status = 'delivered', next_attempt_at = NULL`, so events written before COM-121 are not all sent at its first start |
 | COM-119 | `V5__create_fault_rule.sql` | `fault_rule`, `fault_rule_match` |
 | COM-119 | `V6__create_journal_entry.sql` | `journal_entry`, its index, `event_scenario`, `payment_intent_scenario`, `refund_scenario` |
-| COM-119 | `V7__add_event_delivery_plan.sql` | the provisional `event` columns (section 2.3), final after `spec.md` |
+| COM-119 | `V7__add_event_delivery_plan.sql` | the provisional `event` columns (section 2.3), final after the COM-119 design session |
 
 ## 9. Choices made in COM-113
 
@@ -720,7 +721,7 @@ The product owner confirmed each choice in the COM-113 schema session on 2026-12
 ## 10. Open points
 
 1. ~~`last_payment_error` on a canceled intent after a decline.~~ Closed on 2026-12-21: Stripe test mode returned `null` after the cancel ([`observed-behaviour.md`](../spikes/stripe/observed-behaviour.md#added-checks-com-113-2026-12-21)). Section 3 says so.
-2. **Provisional `event` columns for the delivery plan** (section 2.3). They become final when `spec.md` defines the delivery-plan hook.
+2. **Provisional `event` columns for the delivery plan** (section 2.3). The hook interface is fixed in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). The COM-119 design session makes the columns final.
 3. ~~`request_hash` parameter order.~~ Closed: [`api.md`](api.md), section 2.5. How Spring binds the form body is in `lld.md`.
 
 ## 11. Verification on PostgreSQL 18.4
