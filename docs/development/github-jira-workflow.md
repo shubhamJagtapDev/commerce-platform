@@ -154,6 +154,26 @@ Implements COM-43
 
 The Jira key in the PR title or source branch links the PR. The description provides reviewer context but is not a substitute for the title.
 
+#### Label the pull request
+
+Add labels when you open the PR. They let you filter the GitHub pull-request list.
+
+| Label | Value | When |
+|---|---|---|
+| Component | The component folder name: `catalog-service`, `order-processing-service`, `stripe-mock` | Every PR for a component |
+| Epic | `epic:COM-<number>` | The work item belongs to an Epic |
+| Story | `story:COM-<number>` | The work item is a user story or sits under one |
+| Type | `type:feature`, `type:docs`, or `type:scaffold` (setup before features) | Every PR |
+
+- Read the parent chain in Jira. Do not guess the Epic or the story.
+- Do not add a story label only because a related story exists. For example, the COM-113 design PR has no story label, although COM-138 came out of it.
+- Label the component that owns the behavior. A gateway route for a catalog feature does not add an `identity-access` label.
+- If a label does not exist, create it with `gh label create` first.
+
+```bash
+gh pr edit <number> --add-label "catalog-service,epic:COM-1,story:COM-5,type:feature"
+```
+
 ### Step 8 — Merge and update Jira deliberately
 
 Merge only after the protected-branch CI checks pass. Then transition the work item according to actual delivery evidence. A merged PR is not automatically proof that a Jira item is **Done**: for this project, the required tests, security evidence, acceptance criteria, and any migration/rollback requirements must also be satisfied.
