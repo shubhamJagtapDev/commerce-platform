@@ -1,0 +1,784 @@
+openapi: 3.1.0
+info:
+  title: Commerce stripe-mock Control API
+  version: 1.0.0
+  description: >-
+    The /_control/** API of stripe-mock, the stateful Stripe stand-in in tools/stripe-mock.
+    Tests, Postman fault flows and the order service's dev fault panel use it to set fault
+    rules and to read what stripe-mock saw. Real Stripe has no such API. Phase 2 (COM-119).
+    It follows the repository standard: JSON, camelCase, RFC 9457 problems
+    (ORD-I1-DEC-007, decision 18). No operation has authentication (security: []): the
+    application starts only under the local or test profile, and under local it binds
+    127.0.0.1 (decision 23). The Stripe-compatible /v1 API on the same port is not in this
+    file (decision 7). Design: docs/architecture/order-processing/stripe-mock/api.md,
+    section 6.
+servers:
+  - url: http://127.0.0.1:8084
+    description: Local stripe-mock, local profile
+tags:
+  - name: Faults
+    description: Fault rules for one scenario label.
+  - name: Scenarios
+    description: The journal of one scenario label, and housekeeping.
+  - name: Refunds
+    description: Force a pending refund to an outcome.
+  - name: Idempotency keys
+    description: Simulate idempotency key expiry.
+paths:
+  /_control/faults:
+    post:
+      tags: [Faults]
+      operationId: addFaultRule
+      security: []
+      summary: Add a fault rule for one scenario label.
+      description: >-
+        A /v1 call or a webhook event of the same scenario label and operation uses the rule.
+        When several rules match, the oldest is used first; each use lowers remaining by 1,
+        and a rule at 0 no longer matches (decision 22). There are no global rules
+        (decision 19). Declines are not a fault action: they come only from pm_card_*
+        payment methods (decision 21).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FaultRuleRequest"
+            examples:
+              loseConfirmReply:
+                summary: F06, hold the first confirm reply for 90 s.
+                value:
+                  scenario: 0193f000-0000-7000-8000-000000000042
+                  operation: payment_intent.confirm
+                  action: { type: delay, phase: after_processing, millis: 90000 }
+                  times: 1
+              retrieveServerError:
+                summary: F12, retrieve fails with 500, 20 times.
+                value:
+                  scenario: 0193f000-0000-7000-8000-000000000042
+                  operation: payment_intent.retrieve
+                  action: { type: error, status: 500 }
+                  times: 20
+              forbiddenWithoutCode:
+                summary: F34 (c), a 403 with no code.
+                value:
+                  scenario: 0193f000-0000-7000-8000-000000000042
+                  operation: refund.create
+                  action: { type: error, status: 403 }
+              dropSuccessWebhook:
+                value:
+                  scenario: 0193f000-0000-7000-8000-000000000042
+                  operation: webhook.payment_intent.succeeded
+                  action: { type: drop }
+              duplicateSuccessWebhook:
+                value:
+                  scenario: 0193f000-0000-7000-8000-000000000042
+                  operation: webhook.payment_intent.succeeded
+                  action: { type: duplicate, count: 2 }
+      responses:
+        "201":
+          description: The rule is stored.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FaultRule"
+              example:
+                id: 0193f000-0000-7000-8000-0000000000a1
+                scenario: 0193f000-0000-7000-8000-000000000042
+                operation: payment_intent.confirm
+                action: { type: delay, phase: after_processing, millis: 90000 }
+                times: 1
+                remaining: 1
+                createdAt: "2026-12-21T10:00:00.000Z"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+    get:
+      tags: [Faults]
+      operationId: listFaultRules
+      security: []
+      summary: List the fault rules of one scenario label, oldest first.
+      description: >-
+        Every rule of the label, also rules with remaining 0, so a test can see that a rule
+        was used. Sorted by createdAt, then by id.
+      parameters:
+        - name: scenario
+          in: query
+          required: true
+          schema:
+            $ref: "#/components/schemas/ScenarioLabel"
+      responses:
+        "200":
+          description: The rules of the label. An unknown label gives an empty list.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [rules]
+                properties:
+                  rules:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/FaultRule"
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /_control/faults/{id}:
+    delete:
+      tags: [Faults]
+      operationId: deleteFaultRule
+      security: []
+      summary: Delete one fault rule.
+      description: >-
+        Other rules of the label stay. F12 removes its retrieve rule this way while other
+        rules stay (api.md, choice D4). Journal entries keep the rule's ID.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "204":
+          description: The rule is deleted.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          description: No rule has this ID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:fault-rule-not-found
+                title: Fault rule not found
+                status: 404
+                code: FAULT_RULE_NOT_FOUND
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /_control/scenarios/{scenario}:
+    delete:
+      tags: [Scenarios]
+      operationId: deleteScenario
+      security: []
+      summary: Delete the fault rules of one scenario label.
+      description: >-
+        Housekeeping only: correctness depends on one label per run (decision 20), not on
+        this call. Payment intents, charges, refunds, events and journal entries stay, as in
+        Stripe.
+      parameters:
+        - $ref: "#/components/parameters/Scenario"
+      responses:
+        "204":
+          description: The label has no rules now. Also the reply when it had none.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /_control/scenarios/{scenario}/journal:
+    get:
+      tags: [Scenarios]
+      operationId: getScenarioJournal
+      security: []
+      summary: Read what stripe-mock saw for one scenario label.
+      description: >-
+        entries holds the /v1 calls, the webhook sends and the dropped events of the label in
+        one list, sorted by at, then by ID (api.md, choice A10). objects holds the label's
+        payment intents, charges and refunds as they are now (choice D5), so a test can count
+        "exactly 1 charge, succeeded" directly. A charge belongs to the label through its
+        payment intent. A /v1 call with no label is never journaled.
+      parameters:
+        - $ref: "#/components/parameters/Scenario"
+      responses:
+        "200":
+          description: The journal. A label with no calls gives empty lists.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Journal"
+              example:
+                scenario: 0193f000-0000-7000-8000-000000000042
+                entries:
+                  - kind: call
+                    at: "2026-12-21T10:00:00.120Z"
+                    operation: payment_intent.confirm
+                    objectId: pi_3Up5ylE6KOxF1i3d0LZjE2J2
+                    idempotencyKey: K1
+                    replayed: false
+                    status: 200
+                    faultRuleId: 0193f000-0000-7000-8000-0000000000a1
+                  - kind: delivery
+                    at: "2026-12-21T10:00:00.400Z"
+                    eventId: evt_3Up5ylE6KOxF1i3d0xYzAbCd
+                    eventType: payment_intent.succeeded
+                    tryNumber: 1
+                    replyStatus: 200
+                    failure: null
+                    faultRuleId: null
+                  - kind: call
+                    at: "2026-12-21T10:01:30.200Z"
+                    operation: payment_intent.confirm
+                    objectId: pi_3Up5ylE6KOxF1i3d0LZjE2J2
+                    idempotencyKey: K1
+                    replayed: true
+                    status: 200
+                    faultRuleId: null
+                objects:
+                  paymentIntents:
+                    - id: pi_3Up5ylE6KOxF1i3d0LZjE2J2
+                      status: succeeded
+                  charges:
+                    - id: ch_3Up5ylE6KOxF1i3d0kePeSuD
+                      paymentIntent: pi_3Up5ylE6KOxF1i3d0LZjE2J2
+                      status: succeeded
+                  refunds: []
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /_control/refunds/{id}/settle:
+    post:
+      tags: [Refunds]
+      operationId: settleRefund
+      security: []
+      summary: Force a pending refund to an outcome now.
+      description: >-
+        No Stripe equivalent: it saves test time, and it gives a pending refund that fails.
+        The refund leaves pending and its events are written as for the refund timer
+        (api.md, section 5.1). failed sets failure_reason=declined and a new
+        failure_balance_transaction (txn_…).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: "^re_[0-9A-Za-z]{24}$"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [succeeded, failed]
+            example:
+              status: succeeded
+      responses:
+        "204":
+          description: The refund has the new status, and its events are written.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "404":
+          description: No refund has this ID.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:refund-not-found
+                title: Refund not found
+                status: 404
+                code: REFUND_NOT_FOUND
+        "409":
+          description: The refund is not pending.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+              example:
+                type: urn:commerce:problem:refund-not-pending
+                title: Refund not pending
+                status: 409
+                code: REFUND_NOT_PENDING
+        "500":
+          $ref: "#/components/responses/InternalError"
+  /_control/idempotency-keys/{key}:
+    delete:
+      tags: [Idempotency keys]
+      operationId: deleteIdempotencyKey
+      security: []
+      summary: Delete an idempotency key now, as if it expired.
+      description: >-
+        Simulates key expiry (decision 13). The control API has no Stripe API key, so the key
+        is deleted for every API key. The next /v1 call with this key is a new request. If
+        the key is claimed by a call that has not saved its reply, that call rolls back
+        (schema.md, section 6.2).
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 255
+            description: The Idempotency-Key header value of the /v1 calls, 1 to 255 characters.
+      responses:
+        "204":
+          description: The key does not exist now. Also the reply when it did not exist.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "500":
+          $ref: "#/components/responses/InternalError"
+components:
+  parameters:
+    Scenario:
+      name: scenario
+      in: path
+      required: true
+      schema:
+        $ref: "#/components/schemas/ScenarioLabel"
+  responses:
+    InvalidRequest:
+      description: >-
+        The request is malformed: a bad or missing body member, an unknown member, a member
+        that the action type does not allow, or a bad path or query value. The rejected value
+        is never repeated.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/InvalidRequestProblem"
+          example:
+            type: urn:commerce:problem:invalid-request
+            title: Invalid request
+            status: 400
+            code: INVALID_REQUEST
+            violations:
+              - field: action.millis
+                code: REQUIRED
+              - field: action.status
+                code: NOT_ALLOWED
+    InternalError:
+      description: An unexpected error.
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          example:
+            type: urn:commerce:problem:internal-error
+            title: Internal error
+            status: 500
+            code: INTERNAL_ERROR
+  schemas:
+    Problem:
+      type: object
+      additionalProperties: true
+      required: [type, title, status, code]
+      description: RFC 9457 problem. type is urn:commerce:problem:<type>; code is the same name in upper snake case.
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        code:
+          type: string
+    InvalidRequestProblem:
+      allOf:
+        - $ref: "#/components/schemas/Problem"
+        - type: object
+          required: [violations]
+          properties:
+            code:
+              const: INVALID_REQUEST
+            violations:
+              type: array
+              minItems: 1
+              items:
+                type: object
+                additionalProperties: false
+                required: [field, code]
+                properties:
+                  field:
+                    type: string
+                    description: A path or query name, or a path inside the body.
+                    examples: [action.millis, scenario, id]
+                  code:
+                    type: string
+                    enum: [REQUIRED, INVALID, UNKNOWN, NOT_ALLOWED]
+                    description: >-
+                      REQUIRED, a member is missing. INVALID, a value is out of range or has a
+                      bad form. UNKNOWN, the member does not exist in this body. NOT_ALLOWED, the
+                      member exists but this action type or operation does not allow it, for
+                      example phase in a webhook delay or code in an error 500.
+    ScenarioLabel:
+      type: string
+      minLength: 1
+      maxLength: 500
+      description: >-
+        The label of one test run: metadata[scenario] of the payment intent if the create had
+        it, else metadata[order_id] (decision 19). An order ID is a UUIDv7; stripe-mock's own
+        tests use <catalog id>:<run id>. 1 to 500 characters (schema.md,
+        fault_rule_scenario_length).
+      examples: [0193f000-0000-7000-8000-000000000042, "F06:0193f000-0000-7000-8000-000000000099"]
+    V1Operation:
+      type: string
+      description: A /v1 operation (api.md, section 1).
+      enum:
+        - payment_intent.create
+        - payment_intent.confirm
+        - payment_intent.retrieve
+        - payment_intent.cancel
+        - refund.create
+        - refund.retrieve
+        - refund.list
+    EventType:
+      type: string
+      description: The event types that stripe-mock writes (api.md, section 5.1).
+      enum:
+        - payment_intent.succeeded
+        - payment_intent.payment_failed
+        - payment_intent.canceled
+        - refund.created
+        - refund.updated
+        - refund.failed
+    WebhookOperation:
+      type: string
+      description: webhook.<event type>. A rule on it changes the delivery of that event.
+      enum:
+        - webhook.payment_intent.succeeded
+        - webhook.payment_intent.payment_failed
+        - webhook.payment_intent.canceled
+        - webhook.refund.created
+        - webhook.refund.updated
+        - webhook.refund.failed
+    Millis:
+      type: integer
+      minimum: 1
+      maximum: 2147483647
+      description: Wait in milliseconds. 1 or more; the upper limit is the integer column action_millis.
+    FaultRuleCommon:
+      type: object
+      required: [scenario]
+      properties:
+        scenario:
+          $ref: "#/components/schemas/ScenarioLabel"
+        times:
+          type: integer
+          minimum: 1
+          maximum: 2147483647
+          default: 1
+          description: >-
+            How many matching calls or events the rule applies to. 1 or more; the upper
+            limit is the integer column times. Scenarios need more than a few (F12: 20).
+    V1DelayRule:
+      description: >-
+        Wait on a /v1 call. before_processing waits before stripe-mock reads or changes
+        anything. after_processing waits after the change and the saved reply commit, before
+        the reply is sent, so the change exists while the reply is held (flows.md, flow 11).
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleCommon"
+        - type: object
+          required: [operation, action]
+          properties:
+            operation:
+              $ref: "#/components/schemas/V1Operation"
+            action:
+              type: object
+              additionalProperties: false
+              required: [type, phase, millis]
+              properties:
+                type:
+                  const: delay
+                phase:
+                  type: string
+                  enum: [before_processing, after_processing]
+                millis:
+                  $ref: "#/components/schemas/Millis"
+    V1ErrorRule:
+      description: >-
+        Reply to a /v1 call with a Stripe error body instead of processing it; the call
+        changes nothing (flows.md, flow 11). A 500 api_error is saved for the idempotency
+        key, so a retry with the same key gets the same 500. A 400, 403 or 429 is not saved:
+        the claim is deleted, and a retry runs normally.
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleCommon"
+        - type: object
+          required: [operation, action]
+          properties:
+            operation:
+              $ref: "#/components/schemas/V1Operation"
+            action:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [type, status]
+                  properties:
+                    type:
+                      const: error
+                    status:
+                      type: integer
+                      enum: [400, 403]
+                    code:
+                      type: string
+                      minLength: 1
+                      description: >-
+                        Optional Stripe error code, sent as error.code. F34 (c) sends a 403 with
+                        no code.
+                - type: object
+                  additionalProperties: false
+                  required: [type, status]
+                  properties:
+                    type:
+                      const: error
+                    status:
+                      type: integer
+                      enum: [429, 500]
+    WebhookDelayRule:
+      description: Wait before the first send of the event.
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleCommon"
+        - type: object
+          required: [operation, action]
+          properties:
+            operation:
+              $ref: "#/components/schemas/WebhookOperation"
+            action:
+              type: object
+              additionalProperties: false
+              required: [type, millis]
+              properties:
+                type:
+                  const: delay
+                millis:
+                  $ref: "#/components/schemas/Millis"
+    WebhookDropRule:
+      description: Never send the event. The journal shows a drop entry.
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleCommon"
+        - type: object
+          required: [operation, action]
+          properties:
+            operation:
+              $ref: "#/components/schemas/WebhookOperation"
+            action:
+              type: object
+              additionalProperties: false
+              required: [type]
+              properties:
+                type:
+                  const: drop
+    WebhookDuplicateRule:
+      description: After the first 2xx, send count more copies of the event. A copy is sent once and never retried.
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleCommon"
+        - type: object
+          required: [operation, action]
+          properties:
+            operation:
+              $ref: "#/components/schemas/WebhookOperation"
+            action:
+              type: object
+              additionalProperties: false
+              required: [type, count]
+              properties:
+                type:
+                  const: duplicate
+                count:
+                  type: integer
+                  minimum: 1
+                  maximum: 2147483647
+                  description: Extra copies. 1 or more; the upper limit is the integer column action_count.
+    FaultRuleRequest:
+      description: The body of POST /_control/faults. Unknown members are refused.
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleShape"
+      unevaluatedProperties: false
+    FaultRuleShape:
+      description: >-
+        One rule. The action shape depends on the operation: delay and error for /v1
+        operations; delay, drop and duplicate for webhook operations (schema.md, section 2.3,
+        fault_rule_action_shape). The API checks the shape with Bean Validation and returns
+        invalid-request; the database constraint is the last guard.
+      oneOf:
+        - $ref: "#/components/schemas/V1DelayRule"
+        - $ref: "#/components/schemas/V1ErrorRule"
+        - $ref: "#/components/schemas/WebhookDelayRule"
+        - $ref: "#/components/schemas/WebhookDropRule"
+        - $ref: "#/components/schemas/WebhookDuplicateRule"
+    FaultRule:
+      description: A stored rule. times is always present in a reply.
+      allOf:
+        - $ref: "#/components/schemas/FaultRuleShape"
+        - type: object
+          required: [id, times, remaining, createdAt]
+          properties:
+            id:
+              type: string
+              format: uuid
+              description: UUIDv7.
+            remaining:
+              type: integer
+              minimum: 0
+              description: Uses left. Starts at times; a rule at 0 no longer matches.
+            createdAt:
+              type: string
+              format: date-time
+      unevaluatedProperties: false
+    Journal:
+      type: object
+      additionalProperties: false
+      required: [scenario, entries, objects]
+      properties:
+        scenario:
+          $ref: "#/components/schemas/ScenarioLabel"
+        entries:
+          type: array
+          items:
+            oneOf:
+              - $ref: "#/components/schemas/CallEntry"
+              - $ref: "#/components/schemas/DeliveryEntry"
+              - $ref: "#/components/schemas/DropEntry"
+            discriminator:
+              propertyName: kind
+              mapping:
+                call: "#/components/schemas/CallEntry"
+                delivery: "#/components/schemas/DeliveryEntry"
+                drop: "#/components/schemas/DropEntry"
+        objects:
+          type: object
+          additionalProperties: false
+          required: [paymentIntents, charges, refunds]
+          properties:
+            paymentIntents:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, status]
+                properties:
+                  id:
+                    $ref: "#/components/schemas/PaymentIntentId"
+                  status:
+                    type: string
+                    enum: [requires_payment_method, requires_action, succeeded, canceled]
+            charges:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, paymentIntent, status]
+                properties:
+                  id:
+                    type: string
+                    pattern: "^ch_[0-9A-Za-z]{24}$"
+                  paymentIntent:
+                    $ref: "#/components/schemas/PaymentIntentId"
+                  status:
+                    type: string
+                    enum: [succeeded, failed]
+            refunds:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, paymentIntent, status]
+                properties:
+                  id:
+                    type: string
+                    pattern: "^re_[0-9A-Za-z]{24}$"
+                  paymentIntent:
+                    $ref: "#/components/schemas/PaymentIntentId"
+                  status:
+                    type: string
+                    enum: [pending, succeeded, failed]
+    PaymentIntentId:
+      type: string
+      pattern: "^pi_[0-9A-Za-z]{24}$"
+    EventId:
+      type: string
+      pattern: "^evt_[0-9A-Za-z]{24}$"
+    CallEntry:
+      type: object
+      additionalProperties: false
+      required: [kind, at, operation, objectId, idempotencyKey, replayed, status, faultRuleId]
+      description: One /v1 call of the label (journal_entry).
+      properties:
+        kind:
+          const: call
+        at:
+          type: string
+          format: date-time
+          description: When the call arrived.
+        operation:
+          $ref: "#/components/schemas/V1Operation"
+        objectId:
+          type: [string, "null"]
+          description: The pi_ or re_ ID. null when the call failed before an object was known.
+        idempotencyKey:
+          type: [string, "null"]
+        replayed:
+          type: boolean
+          description: true when the reply was the saved reply of an earlier call with the same key.
+        status:
+          type: integer
+          minimum: 200
+          maximum: 599
+          description: The HTTP status of the reply.
+        faultRuleId:
+          type: [string, "null"]
+          format: uuid
+          description: The rule that the call used. The rule can be deleted since.
+    DeliveryEntry:
+      type: object
+      additionalProperties: false
+      required: [kind, at, eventId, eventType, tryNumber, replyStatus, failure, faultRuleId]
+      description: One webhook send of an event of the label (webhook_delivery).
+      properties:
+        kind:
+          const: delivery
+        at:
+          type: string
+          format: date-time
+          description: When the send started.
+        eventId:
+          $ref: "#/components/schemas/EventId"
+        eventType:
+          $ref: "#/components/schemas/EventType"
+        tryNumber:
+          type: integer
+          minimum: 1
+          description: Counts every send of the event, retries and duplicate copies included.
+        replyStatus:
+          type: [integer, "null"]
+          minimum: 100
+          maximum: 599
+          description: The order service's HTTP status. null when failure is set.
+        failure:
+          type: [string, "null"]
+          enum: [timeout, connection_error, null]
+          description: Set when no reply came. null when replyStatus is set.
+        faultRuleId:
+          type: [string, "null"]
+          format: uuid
+          description: The delay or duplicate rule that shaped the delivery of this event.
+    DropEntry:
+      type: object
+      additionalProperties: false
+      required: [kind, at, eventId, eventType, faultRuleId]
+      description: An event of the label that a drop rule stopped. It has no send.
+      properties:
+        kind:
+          const: drop
+        at:
+          type: string
+          format: date-time
+          description: When the drop was applied.
+        eventId:
+          $ref: "#/components/schemas/EventId"
+        eventType:
+          $ref: "#/components/schemas/EventType"
+        faultRuleId:
+          type: string
+          format: uuid

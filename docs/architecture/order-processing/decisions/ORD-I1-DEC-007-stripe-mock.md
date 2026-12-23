@@ -5,6 +5,7 @@
 > **Amended:** 2026-12-11 (COM-105): the webhook path is `POST /webhooks/stripe`. No rule changed.
 > **Amended:** 2026-12-12, decisions 19 and 20, the label table and the open point, after COM-106 (choice L13 in [`lld.md`, section 17](../lld.md#17-choices-made-in-com-106)): the order service's label is the order ID, from `metadata[order_id]`. `metadata[scenario]` stays for stripe-mock's own tests. The product owner accepted the change on 2026-12-12.
 > **Amended:** 2026-12-13, "Errors to copy", after the PR #22 review (RV2 and RV3 in [`lld.md`, section 17](../lld.md#corrected-after-the-review-of-pr-22)): the `400` for a confirm without `allow_redirects=never`, and a `403` as a fault. The product owner accepted the change on 2026-12-13.
+> **Amended:** 2026-12-21, decision 18 and the rule endpoints, after COM-113 (choice A8 in [`stripe-mock/api.md`](../stripe-mock/api.md#7-choices-made-in-com-113)): the control contract is `contracts/openapi/stripe-mock-control-v1.yaml`, so the contract check covers it; `DELETE /_control/faults?scenario=` is removed, because `DELETE /_control/scenarios/{scenario}` does the same; the `code` of an `error 400` or `403` is optional, because F34 (c) sends a `403` with no code; `DELETE /_control/faults/{id}` deletes one rule, because F12 removes its retrieve rule while other rules stay. The product owner accepted the change on 2026-12-21.
 > **Inputs:** [COM-98 spike](../spikes/stripe/README.md), [proposed subset](../spikes/stripe/fake-stripe-subset.md), [observed behaviour](../spikes/stripe/observed-behaviour.md), [ORD-I1-DEC-003](ORD-I1-DEC-003-payment-provider-and-fake-stripe.md), [ORD-I1-DEC-006](ORD-I1-DEC-006-testing-observability-ids-errors.md)
 
 **stripe-mock** is our stateful stand-in for Stripe. It is a separate Spring Boot application. Older records call it "fake-stripe"; the two names mean the same thing.
@@ -185,7 +186,7 @@ Ports and final property names belong to the build ticket and the `./dev` wiring
 
 | # | Decision |
 | --- | --- |
-| 18 | `/_control/**` is our API. It follows the repository standard: JSON, Bean Validation, RFC 9457 errors, springdoc annotations, a contract in `contracts/stripe-mock-control.openapi.yaml` and a Postman folder. |
+| 18 | `/_control/**` is our API. It follows the repository standard: JSON, Bean Validation, RFC 9457 errors, springdoc annotations, a contract in `contracts/openapi/stripe-mock-control-v1.yaml` and a Postman folder. |
 | 19 | Every fault rule has a scenario label. There are no global rules, so parallel tests cannot affect each other. A call with no scenario label never matches a rule. **Which label:** `metadata[scenario]` if the create has it, else `metadata[order_id]` (L13). |
 | 20 | Every label is used by one run only. An order ID is a UUIDv7, and each test makes its own order. stripe-mock's own tests use `<catalog id>:<run id>`, with a UUIDv7 run id. Each run sets its rules again from test code. Old rules and old journal entries can never touch a new run. |
 | 21 | No decline fault action. Declines come only from `pm_card_*`, so the same test also runs against real Stripe in the contract smoke slice. |
@@ -204,7 +205,7 @@ POST /_control/faults
 → 201 { "id": "<uuidv7>", "scenario": "…", "operation": "…", "action": { … }, "times": 1, "remaining": 1 }
 
 GET    /_control/faults?scenario=…
-DELETE /_control/faults?scenario=…
+DELETE /_control/faults/{id}
 ```
 
 `times` is 1 or more; the default is 1.
@@ -219,7 +220,7 @@ DELETE /_control/faults?scenario=…
 | `delay`, `phase: after_processing`, `millis` | Processes and saves first (the charge exists), then waits before it replies. | Stripe charged the card, but the reply was lost on the network. |
 | `error`, `status: 500` | Does not process. Returns the documented `api_error` body. The reply is saved for the key, so a replay returns the same `500`. | Stripe internal error. |
 | `error`, `status: 429` | Does not process. Returns the documented `rate_limit_error` body. The reply is not saved. | Rate limit. |
-| `error`, `status: 400` or `403`, with a `code` | Does not process. Returns the given error. The reply is not saved. | `400`: Stripe refuses our request (F34 (a), (b)). `403`: our key has no permission (F34 (c)). |
+| `error`, `status: 400` or `403`, with an optional `code` | Does not process. Returns the given error, with the `code` if one is given. The reply is not saved. | `400`: Stripe refuses our request (F34 (a), (b)). `403`: our key has no permission (F34 (c)). |
 
 **Fault actions on `webhook.<event type>`.**
 
