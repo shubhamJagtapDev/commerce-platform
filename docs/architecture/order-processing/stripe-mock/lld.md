@@ -2,6 +2,7 @@
 
 > **Status:** Proposed, 2026-12-22 ([COM-113](https://shubhamjagtap.atlassian.net/browse/COM-113))
 > **Builds on:** [`schema.md`](schema.md) (tables, key statements), [`api.md`](api.md) (wire replies), [`flows.md`](flows.md) (order of steps), [ORD-I1-DEC-007](../decisions/ORD-I1-DEC-007-stripe-mock.md)
+> **Reasons, options and worked examples:** [COM-113 LLD discussion record](../discussion-records/2026-12-23-com-113-stripe-mock-low-level-design.md)
 > **Companion:** [`spec.md`](spec.md) follows this document. It holds the guarantees and the test plans, and copies the hook interfaces from [section 7](#7-the-two-hooks).
 > **Evidence:** The traps and Spring facts marked **tested** ran on Spring Boot 4.1.0, Hibernate 7.4.1 and PostgreSQL 18.4. [Section 16](#16-what-was-tested) lists them.
 
