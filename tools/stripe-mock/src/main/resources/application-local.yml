@@ -1,0 +1,11 @@
+# For a run on the developer machine, against the PostgreSQL of deployment/local.
+spring:
+  config:
+    import: optional:file:.env[.properties]
+  datasource:
+    url: ${STRIPE_MOCK_DB_URL:jdbc:postgresql://localhost:${POSTGRES_HOST_PORT:55432}/stripe_mock}
+    username: ${STRIPE_MOCK_DB_USER:stripe_mock_app}
+
+# /_control has no authentication, so it listens on this machine only.
+server:
+  address: 127.0.0.1

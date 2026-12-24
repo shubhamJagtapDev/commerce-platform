@@ -160,7 +160,7 @@ Product owner decision, 2026-12-21.
 | 4 | COM-121 phase 1 | webhook sender, delivery hook with no logic | **Developer, by hand** | Claude, before the code | `ready-for-human` |
 | 5 | COM-119 phase 2 | fault rules, journal, control API, image, SDK times | Claude, only behind the two hooks | Claude | `ready-for-agent` |
 
-- **Phase 1:** Claude pushes the tests as the first commit on the developer's branch. The developer then makes them pass. Tests and code merge in one PR.
+- **Phase 1:** for each slice, Claude writes the tests first, in the developer's working tree, and does not commit them. The developer then makes them pass. Each slice is one commit with its tests and code. Each build ticket has one PR, merged with a merge commit.
 - If a phase 1 test fails, Claude reports the cause. Claude changes no phase 1 test and no phase 1 production code without the developer's approval.
 - **Phase 2:** a change to phase 1 code outside the two hooks needs the developer's approval first, and the PR names it.
 - **A design session comes first in COM-119** (L30). It fixes the phase 2 classes, the control API classes and the final `event` columns.
@@ -699,7 +699,7 @@ Before you review the PR:
 - [ ] **Order-service LLD** [§15 Local stack and scripts](../lld.md#15-local-stack-and-scripts) — what each command does, and the two databases.
 - [ ] **DEC-007** [Module, runtime and data](../decisions/ORD-I1-DEC-007-stripe-mock.md#module-runtime-and-data) — decision 4: the one-time command for an existing volume.
 - [ ] **Schema** [§1 Overview](schema.md#1-overview) — one database, one role, one schema.
-- [ ] **LLD** [§12 Configuration](lld.md#12-configuration) — the datasource, and the open names of the variables.
+- [ ] **LLD** [§12 Configuration](lld.md#12-configuration) — the datasource, and the names of the variables.
 - [ ] **Gate:** I can say what `reset` deletes, and what it does not delete. Then I review.
 
 #### 136-3: A phase 1 test has all it needs
@@ -1060,7 +1060,6 @@ Before you review the PR:
 
 | # | Point | Decided by |
 |---|---|---|
-| 1 | One branch and PR for each sub-task, or for each build ticket. The build tickets now say one PR for each ticket. Recommendation: one for each sub-task, so that each review stays small | product owner, at the ticket split |
-| 2 | Final phase 2 `event` columns, phase 2 classes, journal queries | the design session of COM-119 |
-| 3 | Names of the database variables, and the script details | COM-136 |
-| 4 | The order service still reads a decline from a canceled intent | [COM-137](https://shubhamjagtap.atlassian.net/browse/COM-137) |
+| 1 | Final phase 2 `event` columns, phase 2 classes, journal queries | the design session of COM-119 |
+| 2 | The script details | COM-136 |
+| 3 | The order service still reads a decline from a canceled intent | [COM-137](https://shubhamjagtap.atlassian.net/browse/COM-137) |

@@ -63,5 +63,6 @@ tasks.named("check") {
         ":services:catalog-service:check",
         ":services:identity-access-service:check",
         ":services:order-processing-service:check",
-        ":extensions:keycloak-registration-gate:check")
+        ":extensions:keycloak-registration-gate:check",
+        ":tools:stripe-mock:check")
 }

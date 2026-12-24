@@ -20,6 +20,7 @@ grep -R -n -E \
   services/identity-access-service/src \
   services/catalog-service/src \
   services/order-processing-service/src \
+  tools/stripe-mock/src \
   services/identity-access-service/Dockerfile \
   services/catalog-service/Dockerfile \
   contracts deployment/local scripts .github gradle docs \

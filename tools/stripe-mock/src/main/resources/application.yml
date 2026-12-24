@@ -1,0 +1,78 @@
+# Every key and its default value: docs/architecture/order-processing/stripe-mock/lld.md, section 12.
+stripe-mock:
+  api-key: sk_test_stripe_mock
+  webhook:
+    url: http://localhost:8083/webhooks/stripe
+    # The order service needs the same value.
+    signing-secret: whsec_stripe_mock_local
+    retry-backoff: [1s, 5s, 25s]
+    connect-timeout: 2s
+    reply-timeout: 10s
+    # Longer than both timeouts together.
+    lease: 15s
+    poll-interval: 200ms
+  refund:
+    fail-delay: 10s
+    pending-settle-delay: 10s
+    timer-interval: 1s
+  idempotency:
+    retention: 24h
+    cleanup-interval: 1h
+  amount:
+    # PaymentIntent create only.
+    minimum-minor: 50
+
+spring:
+  application:
+    name: stripe-mock
+  threads:
+    virtual:
+      enabled: true
+  lifecycle:
+    timeout-per-shutdown-phase: 2s
+  datasource:
+    url: ${STRIPE_MOCK_DB_URL}
+    username: ${STRIPE_MOCK_DB_USER}
+    password: ${STRIPE_MOCK_DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      # Milliseconds. Hikari has no duration form.
+      connection-timeout: 2000
+      data-source-properties:
+        options: "-c lock_timeout=3s -c statement_timeout=5s"
+        # Seconds.
+        socketTimeout: 10
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    # Flyway creates the schema.
+    default-schema: stripe_mock
+    # An own URL gives Flyway its own connection, without the statement and network limits of a request.
+    url: ${spring.datasource.url}
+    user: ${spring.datasource.username}
+    password: ${spring.datasource.password}
+    # A migration that waits for a table lock also stops the requests behind it.
+    init-sqls: "SET lock_timeout = '3s'"
+
+logging:
+  pattern:
+    # "%mdc" shows the log fields. "%replace" removes the empty "{}" when no field is set.
+    console: "%clr(%d{HH:mm:ss.SSS}){faint} %clr(%5p) %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan}%replace( {%mdc}){' \\{\\}', ''} : %m%n%wEx"
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      group:
+        readiness:
+          include: readinessState,db
+
+server:
+  port: 8084

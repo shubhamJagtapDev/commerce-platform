@@ -10,6 +10,12 @@ if grep -R -n -F 'project(":services:' services --include='build.gradle.kts' \
   exit 1
 fi
 
+# stripe-mock is test infrastructure (DEC-007 decision 1). Only the root build may name it.
+if grep -R -n -F ':tools:stripe-mock' services --include='build.gradle.kts'; then
+  echo "A service build refers to stripe-mock; services must not depend on a test tool." >&2
+  exit 1
+fi
+
 if grep -R -n 'com\.commerce\.catalog' services/identity-access-service/src --include='*.java'; then
   echo "Identity Access imports Catalog implementation code." >&2
   exit 1
