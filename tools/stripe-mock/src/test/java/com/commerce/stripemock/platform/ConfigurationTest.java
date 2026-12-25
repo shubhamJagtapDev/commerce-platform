@@ -68,6 +68,22 @@ class ConfigurationTest {
                 context -> assertThat(context.getEnvironment().getProperty(key)).isEqualTo(value));
     }
 
+    /** The order service reads the same two variables from {@code .env}. Both must hold the same key and secret. */
+    @Test
+    void theLocalProfileTakesTheKeyAndTheSigningSecretOfTheOrderService() {
+        application
+                .withPropertyValues(
+                        "spring.profiles.active=local",
+                        "STRIPE_API_KEY=key-of-the-order-service",
+                        "STRIPE_WEBHOOK_SECRET=secret-of-the-order-service")
+                .run(context -> {
+                    StripeMockProperties properties = context.getBean(StripeMockProperties.class);
+
+                    assertThat(properties.apiKey()).isEqualTo("key-of-the-order-service");
+                    assertThat(properties.webhook().signingSecret()).isEqualTo("secret-of-the-order-service");
+                });
+    }
+
     @Test
     void theJobsHaveThreeThreadsOfTheirOwn() {
         application.run(context -> {

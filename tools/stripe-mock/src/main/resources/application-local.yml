@@ -9,3 +9,9 @@ spring:
 # /_control has no authentication, so it listens on this machine only.
 server:
   address: 127.0.0.1
+
+# The order service reads the same two variables from .env. The defaults are those of application.yml.
+stripe-mock:
+  api-key: ${STRIPE_API_KEY:sk_test_stripe_mock}
+  webhook:
+    signing-secret: ${STRIPE_WEBHOOK_SECRET:whsec_stripe_mock_local}

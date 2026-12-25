@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts, tests and verifies only the order processing service and its database (lld.md, section 15).
+# Starts, tests and verifies only the order processing service, stripe-mock and their databases (lld.md, section 15).
 # "set -euo pipefail": stop at the first failed command, at an unset variable, and at a failure inside a pipe.
 set -euo pipefail
 
@@ -10,15 +10,29 @@ cd "$workspace_dir"
 compose=(docker compose --env-file .env -f deployment/local/compose.yaml)
 # Containers that only ./dev knows are not orphans. This stops the warning that asks you to remove them.
 export COMPOSE_IGNORE_ORPHANS=true
-database=order_processing
-database_role=order_processing_app
-port=8083
-url="http://127.0.0.1:$port"
-# Not under build/: "./gradlew clean" must not delete the files of a running service.
+# Not under build/: "./gradlew clean" must not delete the files of a running application.
 run_dir="$workspace_dir/.dev-order-service"
-jar="$run_dir/order-processing-service.jar"
-pid_file="$run_dir/service.pid"
-log_file="$run_dir/service.log"
+
+# Sets the values of one application. The functions below that start and stop work on the values set last.
+use_order_service() {
+  label="The order service"
+  port=8083
+  project=services/order-processing-service
+  jar="$run_dir/order-processing-service.jar"
+  pid_file="$run_dir/service.pid"
+  log_file="$run_dir/service.log"
+  url="http://127.0.0.1:$port"
+}
+
+use_stripe_mock() {
+  label="stripe-mock"
+  port=8084
+  project=tools/stripe-mock
+  jar="$run_dir/stripe-mock.jar"
+  pid_file="$run_dir/stripe-mock.pid"
+  log_file="$run_dir/stripe-mock.log"
+  url="http://127.0.0.1:$port"
+}
 
 fail() {
   echo "$1" >&2
@@ -48,7 +62,7 @@ start_postgres() {
   fail "PostgreSQL did not become ready in 60 seconds."
 }
 
-# Prints the process ID and succeeds only if our service runs. An old PID file can point at another program.
+# Prints the process ID and succeeds only if our application runs. An old PID file can point at another program.
 running_pid() {
   [[ -f "$pid_file" ]] || return 1
   local pid
@@ -66,33 +80,32 @@ create_missing_databases() {
   "${compose[@]}" exec -T postgres bash /docker-entrypoint-initdb.d/10-init-databases.sh >/dev/null
 }
 
-start_service() {
+# Builds the jar of the selected application, starts it and waits until it is ready.
+# The arguments are the java command and its options. The caller sets variables in front of the call. They reach the
+# application through the environment, so "ps" does not show a password.
+start_application() {
   if running_pid >/dev/null; then
-    echo "The order service already runs."
+    echo "$label already runs."
     return
   fi
   if curl --silent --max-time 2 --output /dev/null "$url"; then
     fail "Another program already uses port $port."
   fi
-  java -version 2>&1 | head -1 | grep -q 'version "25' || fail "Java 25 is necessary to run the order service."
+  java -version 2>&1 | head -1 | grep -q 'version "25' || fail "Java 25 is necessary to run the applications."
 
-  ./gradlew :services:order-processing-service:bootJar
+  ./gradlew ":${project//\//:}:bootJar"
   mkdir -p "$run_dir"
   # "-plain.jar" holds only our classes and cannot start. Copy the other jar.
   local built
-  for built in services/order-processing-service/build/libs/*.jar; do
+  for built in "$project"/build/libs/*.jar; do
     [[ "$built" == *-plain.jar ]] || cp "$built" "$jar"
   done
 
-  # "nohup ... &" keeps the service running after this script ends. "$!" is its process ID.
-  # "retryPost=false": the JDK must not send a payment request a second time. The service refuses to start without it.
   # An empty POSTGRES_HOST_PORT would give an empty port in the database URL, so set the default here.
   # A value from the shell wins over .env, as it does for Docker Compose.
   local database_port="${POSTGRES_HOST_PORT:-$(env_value POSTGRES_HOST_PORT)}"
-  ORDER_DB_PASSWORD="$(env_value ORDER_DB_PASSWORD)" \
-    POSTGRES_HOST_PORT="${database_port:-55432}" \
-    SPRING_PROFILES_ACTIVE=local,dev-ui \
-    nohup java -Dsun.net.http.retryPost=false -jar "$jar" >"$log_file" 2>&1 &
+  # "nohup ... &" keeps the application running after this script ends. "$!" is its process ID.
+  POSTGRES_HOST_PORT="${database_port:-55432}" nohup "$@" -jar "$jar" >"$log_file" 2>&1 &
   local pid=$!
   echo "$pid" >"$pid_file"
 
@@ -101,24 +114,40 @@ start_service() {
     if ! kill -0 "$pid" 2>/dev/null; then
       rm -f "$pid_file"
       tail -n 40 "$log_file" >&2
-      fail "The order service stopped during the start. The full log: $log_file"
+      fail "$label stopped during the start. The full log: $log_file"
     fi
     if is_ready; then
-      echo "The order service is ready at $url"
+      echo "$label is ready at $url"
       return
     fi
     sleep 1
   done
   tail -n 40 "$log_file" >&2
-  stop_service
-  fail "The order service was not ready in 60 seconds. The full log: $log_file"
+  stop_application
+  fail "$label was not ready in 60 seconds. The full log: $log_file"
 }
 
-stop_service() {
+start_stripe_mock() {
+  use_stripe_mock
+  # The API key and the signing secret come from .env: application-local.yml reads them.
+  STRIPE_MOCK_DB_PASSWORD="$(env_value STRIPE_MOCK_DB_PASSWORD)" \
+    SPRING_PROFILES_ACTIVE=local \
+    start_application java
+}
+
+start_order_service() {
+  use_order_service
+  # "retryPost=false": the JDK must not send a payment request a second time. The service refuses to start without it.
+  ORDER_DB_PASSWORD="$(env_value ORDER_DB_PASSWORD)" \
+    SPRING_PROFILES_ACTIVE=local,dev-ui \
+    start_application java -Dsun.net.http.retryPost=false
+}
+
+stop_application() {
   local pid
   if ! pid="$(running_pid)"; then
     rm -f "$pid_file"
-    echo "The order service does not run."
+    echo "$label does not run."
     return
   fi
   # A normal "kill" lets Spring shut down cleanly. "kill -9" is only for a process that does not stop.
@@ -133,42 +162,77 @@ stop_service() {
     kill -9 "$pid"
   fi
   rm -f "$pid_file"
-  echo "The order service stopped."
+  echo "$label stopped."
 }
 
-reset_database() {
-  stop_service
-  start_postgres
-  # The role must exist before it can own the new database.
-  create_missing_databases
+# The order service first: it calls stripe-mock.
+stop_applications() {
+  use_order_service
+  stop_application
+  use_stripe_mock
+  stop_application
+}
+
+# Drops and creates one database. The role must exist before it can own the new database.
+recreate_database() {
+  local database="$1" role="$2"
   # FORCE closes the open connections. Only this database is dropped.
   admin_sql -d postgres \
     -c "DROP DATABASE IF EXISTS $database WITH (FORCE)" \
-    -c "CREATE DATABASE $database OWNER $database_role" \
+    -c "CREATE DATABASE $database OWNER $role" \
     -c "REVOKE CONNECT ON DATABASE $database FROM PUBLIC" \
-    -c "GRANT CONNECT ON DATABASE $database TO $database_role"
-  echo "The database $database is new and empty. The next start runs the migrations."
+    -c "GRANT CONNECT ON DATABASE $database TO $role"
+}
+
+reset_databases() {
+  stop_applications
+  start_postgres
+  create_missing_databases
+  recreate_database order_processing order_processing_app
+  recreate_database stripe_mock stripe_mock_app
+  echo "The databases order_processing and stripe_mock are new and empty. The next start runs the migrations."
+}
+
+status_of_application() {
+  local pid
+  if pid="$(running_pid)"; then
+    echo "$label: running, process $pid, $(is_ready && echo ready || echo 'not ready'), $url"
+  else
+    echo "$label: stopped"
+  fi
+}
+
+# The checks that are the same for each database: the number of module schemas, and no failed migration.
+verify_database() {
+  local database="$1" expected="$2" module_schemas="$3" history="$4"
+  local schemas failed
+  schemas="$(admin_sql -d "$database" -tAc "SELECT count(*) FROM pg_namespace WHERE nspname IN ($module_schemas)")"
+  [[ "$schemas" == "$expected" ]] || fail "Expected $expected module schemas in $database, found $schemas."
+
+  failed="$(admin_sql -d "$database" -tAc "SELECT count(*) FROM $history WHERE NOT success")"
+  [[ "$failed" == 0 ]] || fail "A migration of $database failed."
 }
 
 verify() {
-  is_ready || fail "The order service is not ready. Run ./dev-order-service start first."
+  use_stripe_mock
+  is_ready || fail "$label is not ready. Run ./dev-order-service start first."
+  use_order_service
+  is_ready || fail "$label is not ready. Run ./dev-order-service start first."
 
-  local schemas failed crossing
-  schemas="$(admin_sql -d "$database" -tAc "SELECT count(*) FROM pg_namespace
-    WHERE nspname IN ('ordering', 'inventory', 'payment', 'notification', 'devcatalog', 'devcustomer')")"
-  [[ "$schemas" == 6 ]] || fail "Expected 6 module schemas, found $schemas."
-
-  failed="$(admin_sql -d "$database" -tAc "SELECT count(*) FROM flyway_schema_history WHERE NOT success")"
-  [[ "$failed" == 0 ]] || fail "A migration failed."
+  verify_database order_processing 6 \
+    "'ordering', 'inventory', 'payment', 'notification', 'devcatalog', 'devcustomer'" flyway_schema_history
+  # Flyway keeps the history table of stripe-mock in its only schema.
+  verify_database stripe_mock 1 "'stripe_mock'" stripe_mock.flyway_schema_history
 
   # The schema boundary check of schema.md, section 2: no foreign key crosses two schemas.
-  crossing="$(admin_sql -d "$database" -tAc "SELECT c.conname FROM pg_constraint c
+  local crossing
+  crossing="$(admin_sql -d order_processing -tAc "SELECT c.conname FROM pg_constraint c
     JOIN pg_class f ON f.oid = c.conrelid
     JOIN pg_class t ON t.oid = c.confrelid
     WHERE c.contype = 'f' AND f.relnamespace <> t.relnamespace")"
   [[ -z "$crossing" ]] || fail "Foreign keys cross two schemas: $crossing"
 
-  echo "Order service verification: PASS"
+  echo "Order service and stripe-mock verification: PASS"
 }
 
 case "${1:-help}" in
@@ -176,33 +240,34 @@ case "${1:-help}" in
     scripts/init-local-env.sh
     start_postgres
     create_missing_databases
-    start_service
+    # stripe-mock first: the order service calls it.
+    start_stripe_mock
+    start_order_service
     ;;
   infra)
-    # For a service that runs from IntelliJ IDEA: the database without the jar.
+    # For a service that runs from IntelliJ IDEA: the databases without the jars.
     scripts/init-local-env.sh
     start_postgres
     create_missing_databases
     echo "PostgreSQL is ready. Start 'Order Processing Service (local IDE)' in IntelliJ IDEA."
     ;;
   stop)
-    stop_service
+    stop_applications
     ;;
   status)
-    if pid="$(running_pid)"; then
-      echo "Order service: running, process $pid, $(is_ready && echo ready || echo 'not ready'), $url"
-    else
-      echo "Order service: stopped"
-    fi
+    use_stripe_mock
+    status_of_application
+    use_order_service
+    status_of_application
     scripts/init-local-env.sh >/dev/null
     "${compose[@]}" ps postgres
     ;;
   reset)
     scripts/init-local-env.sh
-    reset_database
+    reset_databases
     ;;
   test)
-    ./gradlew :services:order-processing-service:check architectureCheck contractCheck secretCheck
+    ./gradlew :services:order-processing-service:check :tools:stripe-mock:check architectureCheck contractCheck secretCheck
     ;;
   verify)
     scripts/init-local-env.sh >/dev/null

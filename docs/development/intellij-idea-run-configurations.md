@@ -74,13 +74,19 @@ Full `./dev verify` is primarily for the Docker-run stack. For IDE-run services,
 
 ## Order Processing Service
 
-The order service needs only PostgreSQL. Prepare it with this command, from the repository root:
+The order service needs PostgreSQL, and stripe-mock for payments. Prepare PostgreSQL with this command, from the repository root:
 
 ```bash
 ./dev-order-service infra
 ```
 
-`infra` starts PostgreSQL and creates the `order_processing` database if it is missing. It does not start the service. Then start `Order Processing Service (local IDE)` with Run or Debug.
+`infra` starts PostgreSQL and creates the `order_processing` and `stripe_mock` databases if they are missing. It starts no application. Start stripe-mock in a second terminal:
+
+```bash
+./gradlew :tools:stripe-mock:bootRun --args='--spring.profiles.active=local'
+```
+
+Then start `Order Processing Service (local IDE)` with Run or Debug.
 
 The configuration sets these values:
 
@@ -92,7 +98,7 @@ The configuration sets these values:
 
 The order service writes ECS JSON logs in every other profile (`lld.md`, section 14). The `idea` profile writes plain text, and shows the log fields `orderId`, `paymentAttemptId` and `checkoutKey` after the logger name. The service refuses `idea` unless `local` or `test` is also active, so plain-text logs cannot reach production.
 
-Do not run `./dev-order-service start` and the IDE run at the same time, because both use port 8083. Stop the script run with `./dev-order-service stop`. With the IDE run, `./dev-order-service verify` also works.
+Do not run `./dev-order-service start` and the IDE run at the same time, because both use port 8083. Stop the script run with `./dev-order-service stop`. With the IDE run, `./dev-order-service verify` also works, while stripe-mock runs.
 
 ## Secret Handling
 

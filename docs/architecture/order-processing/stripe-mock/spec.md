@@ -1061,5 +1061,4 @@ Before you review the PR:
 | # | Point | Decided by |
 |---|---|---|
 | 1 | Final phase 2 `event` columns, phase 2 classes, journal queries | the design session of COM-119 |
-| 2 | The script details | COM-136 |
-| 3 | The order service still reads a decline from a canceled intent | [COM-137](https://shubhamjagtap.atlassian.net/browse/COM-137) |
+| 2 | The order service still reads a decline from a canceled intent | [COM-137](https://shubhamjagtap.atlassian.net/browse/COM-137) |

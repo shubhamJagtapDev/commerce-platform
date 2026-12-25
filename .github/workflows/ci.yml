@@ -52,6 +52,15 @@ jobs:
         run: |
           ./dev-order-service start
           ./dev-order-service verify
+          ./dev-order-service status
+          # "reset" must leave an empty stripe_mock: the marker table must be gone.
+          psql=(docker compose --env-file .env -f deployment/local/compose.yaml exec -T postgres
+            psql -X -v ON_ERROR_STOP=1 -U postgres -d stripe_mock)
+          "${psql[@]}" -c 'CREATE TABLE stripe_mock.reset_marker ()'
+          ./dev-order-service reset
+          test "$("${psql[@]}" -tAc "SELECT to_regclass('stripe_mock.reset_marker') IS NULL")" = t
+          ./dev-order-service start
+          ./dev-order-service verify
 
       - name: Generate validation evidence manifest
         run: ./dev digest > validation-evidence.sha256
