@@ -32,11 +32,15 @@ dependencies {
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:testcontainers-postgresql")
+    // The real SDK is the client of the tests.
+    testImplementation(libs.stripe.java)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // The JDK must not send a POST a second time. If it does, one SDK call becomes two calls.
+    jvmArgs("-Dsun.net.http.retryPost=false")
 }
 
 // The local profile reads the .env file of the repository root.

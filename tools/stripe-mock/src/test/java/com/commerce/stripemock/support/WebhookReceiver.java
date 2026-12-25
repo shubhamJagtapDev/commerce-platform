@@ -1,0 +1,104 @@
+package com.commerce.stripemock.support;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Objects;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+
+/** The webhook endpoint of a test, on a free port. It stores each request and answers as the test sets it. */
+public final class WebhookReceiver implements AutoCloseable {
+
+    /** One request: the exact body and the {@code Stripe-Signature} header, as {@code constructEvent} needs them. */
+    public record Delivery(String body, String signature) {}
+
+    private final BlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
+    private final HttpServer server;
+    // A late answer must not hold up the next request.
+    private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
+    private volatile int answerStatus = 200;
+    private volatile Duration answerDelay = Duration.ZERO;
+
+    private WebhookReceiver(HttpServer server) {
+        this.server = server;
+    }
+
+    public static WebhookReceiver start() {
+        try {
+            HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+            WebhookReceiver receiver = new WebhookReceiver(server);
+            server.createContext("/webhooks/stripe", receiver::receive);
+            server.setExecutor(receiver.threads);
+            server.start();
+            return receiver;
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+    }
+
+    public URI url() {
+        InetSocketAddress address = server.getAddress();
+        return URI.create("http://" + address.getHostString() + ":" + address.getPort() + "/webhooks/stripe");
+    }
+
+    /** The status of each later answer, for example {@code 500} to make the sender try again. */
+    public void answerWith(int status) {
+        answerStatus = status;
+    }
+
+    /** The wait before each later answer, to make the sender reach its reply timeout. */
+    public void answerAfter(Duration delay) {
+        answerDelay = delay;
+    }
+
+    /** The oldest delivery that no test has read. It waits until one arrives, and fails after the limit. */
+    public Delivery next(Duration limit) throws InterruptedException {
+        Delivery delivery = deliveries.poll(limit.toMillis(), TimeUnit.MILLISECONDS);
+        if (delivery == null) {
+            throw new AssertionError("No webhook arrived in " + limit);
+        }
+        return delivery;
+    }
+
+    private void receive(HttpExchange exchange) throws IOException {
+        try (exchange) {
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String signature =
+                    Objects.requireNonNullElse(exchange.getRequestHeaders().getFirst("Stripe-Signature"), "");
+            // Read both before "add": after it, the test can set the answer of the next request.
+            int status = answerStatus;
+            Duration delay = answerDelay;
+            deliveries.add(new Delivery(body, signature));
+            waitFor(delay);
+            // -1: the answer has no body.
+            exchange.sendResponseHeaders(status, -1);
+        }
+    }
+
+    private static void waitFor(Duration delay) throws InterruptedIOException {
+        try {
+            Thread.sleep(delay);
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("The receiver closed during a late answer.");
+        }
+    }
+
+    @Override
+    public void close() {
+        server.stop(0);
+        // Interrupts the late answers, so that "close" does not wait for them.
+        threads.shutdownNow();
+    }
+}

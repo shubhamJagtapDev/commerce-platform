@@ -12,6 +12,7 @@ Use these run configurations when you want readable service logs and debugger su
 | Identity Access Service | IntelliJ IDEA |
 | Catalog Service | IntelliJ IDEA |
 | Order Processing Service | IntelliJ IDEA |
+| stripe-mock | IntelliJ IDEA |
 
 The IDE profiles use `SPRING_PROFILES_ACTIVE=dev,idea`. The `idea` profile imports the ignored local `.env` file and rewrites service-to-container hostnames to localhost endpoints.
 
@@ -46,6 +47,7 @@ The compound `Commerce Services (local IDE)` configuration starts the three Spri
 | Catalog | `http://localhost:8081` |
 | Catalog Swagger UI | `http://localhost:8081/swagger-ui.html` |
 | Order Processing | `http://127.0.0.1:8083` |
+| stripe-mock | `http://127.0.0.1:8084` |
 | Keycloak | `http://localhost:8082` |
 | PostgreSQL | `localhost:55432` |
 
@@ -80,15 +82,12 @@ The order service needs PostgreSQL, and stripe-mock for payments. Prepare Postgr
 ./dev-order-service infra
 ```
 
-`infra` starts PostgreSQL and creates the `order_processing` and `stripe_mock` databases if they are missing. It starts no application. Start stripe-mock in a second terminal:
+`infra` starts PostgreSQL and creates the `order_processing` and `stripe_mock` databases if they are missing. It starts no application. Then start these configurations with Run or Debug:
 
-```bash
-./gradlew :tools:stripe-mock:bootRun --args='--spring.profiles.active=local'
-```
+1. `Stripe Mock (local IDE)`: port 8084, profiles `local,idea`.
+2. `Order Processing Service (local IDE)`: port 8083.
 
-Then start `Order Processing Service (local IDE)` with Run or Debug.
-
-The configuration sets these values:
+The order service configuration sets these values:
 
 | Value | Why |
 |---|---|
@@ -98,7 +97,7 @@ The configuration sets these values:
 
 The order service writes ECS JSON logs in every other profile (`lld.md`, section 14). The `idea` profile writes plain text, and shows the log fields `orderId`, `paymentAttemptId` and `checkoutKey` after the logger name. The service refuses `idea` unless `local` or `test` is also active, so plain-text logs cannot reach production.
 
-Do not run `./dev-order-service start` and the IDE run at the same time, because both use port 8083. Stop the script run with `./dev-order-service stop`. With the IDE run, `./dev-order-service verify` also works, while stripe-mock runs.
+Do not run `./dev-order-service start` and the IDE run at the same time, because both use ports 8083 and 8084. Stop the script run with `./dev-order-service stop`. With the IDE run, `./dev-order-service verify` also works, while stripe-mock runs.
 
 ## Secret Handling
 

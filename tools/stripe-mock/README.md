@@ -13,7 +13,9 @@ The design is in [`docs/architecture/order-processing/stripe-mock/`](../../docs/
 ./gradlew :tools:stripe-mock:bootRun --args='--spring.profiles.active=local'
 ```
 
-It starts only with the profile `local` or `test`. `./dev-order-service reset` deletes all its data.
+In IntelliJ IDEA, run `./dev-order-service infra` and then the configuration `Stripe Mock (local IDE)`.
+
+stripe-mock starts only with the profile `local` or `test`. `./dev-order-service reset` deletes all its data.
 
 ## Database
 
@@ -34,3 +36,8 @@ It adds the database and the role, and keeps the other data. `./dev reset` is no
 
 Under `local`, stripe-mock takes its API key and signing secret from `STRIPE_API_KEY` and `STRIPE_WEBHOOK_SECRET`
 in `.env`. The order service reads the same values. They are not keys of a Stripe account.
+
+## Tests
+
+`StripeMockTestApplication` starts stripe-mock for a test: a PostgreSQL container, a free port, a webhook receiver and
+a `stripe-java` client. `SmokeTest` shows its use.

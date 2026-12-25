@@ -51,5 +51,6 @@ purpose. When you add or change a rule, change its fixture too.
 ## Run and test
 
 Use `./dev-order-service start|infra|stop|status|reset|test|verify`. `start` needs Java 25 and Docker. It also runs stripe-mock. The logs are
-`.dev-order-service/service.log` and `.dev-order-service/stripe-mock.log`. To debug, run `infra`, start stripe-mock (`tools/stripe-mock/README.md`), and then the IntelliJ IDEA configuration
-`Order Processing Service (local IDE)`. Its `idea` profile writes plain-text logs. A change to a shared file also needs `./dev test` and `./dev verify`.
+`.dev-order-service/service.log` and `.dev-order-service/stripe-mock.log`. To debug, run `infra`, and then the IntelliJ IDEA configurations
+`Stripe Mock (local IDE)` and `Order Processing Service (local IDE)`. The `idea` profile writes plain-text logs. A change
+to a shared file also needs `./dev test` and `./dev verify`.
