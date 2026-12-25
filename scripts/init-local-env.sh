@@ -41,6 +41,8 @@ ensure_value KEYCLOAK_DB_USER keycloak_app
 ensure_value KEYCLOAK_DB_PASSWORD "$keycloak_db_password"
 ensure_value ORDER_DB_USER order_processing_app
 ensure_value ORDER_DB_PASSWORD "$(openssl rand -hex 24)"
+ensure_value STRIPE_MOCK_DB_USER stripe_mock_app
+ensure_value STRIPE_MOCK_DB_PASSWORD "$(openssl rand -hex 24)"
 # Only for stripe-mock on this machine. These are not keys of a Stripe account.
 ensure_value STRIPE_API_KEY "local_$(openssl rand -hex 24)"
 ensure_value STRIPE_WEBHOOK_SECRET "local_$(openssl rand -hex 24)"

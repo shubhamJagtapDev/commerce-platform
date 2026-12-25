@@ -1,0 +1,6 @@
+# For a run from IntelliJ IDEA. The main file must not set this: it would write color codes into a log file.
+spring:
+  output:
+    ansi:
+      # The IntelliJ console shows colors, but Spring cannot detect it.
+      enabled: always

@@ -797,7 +797,7 @@ spring:
 server.port: 8084
 ```
 
-- **`application-local.yml`:** `server.address: 127.0.0.1`, and the datasource of the compose PostgreSQL. COM-136 fixes the names of the database variables.
+- **`application-local.yml`:** `server.address: 127.0.0.1`, and the datasource of the compose PostgreSQL. The database variables are `STRIPE_MOCK_DB_URL`, `STRIPE_MOCK_DB_USER` and `STRIPE_MOCK_DB_PASSWORD` (COM-139).
 - **Flyway** gets its own connection with no statement limit, as in the order service ([its LLD, 9.5](../lld.md#95-migrations)).
 - **Constants in code:** the batch sizes 50 and 500, and the 3 tries of a claim. No test changes them.
 

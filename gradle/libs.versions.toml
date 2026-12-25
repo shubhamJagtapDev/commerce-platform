@@ -11,6 +11,7 @@ lombok = "1.18.46"
 nullaway = "0.13.8"
 palantir-java-format = "2.96.0"
 spotless = "8.9.0"
+stripe-java = "31.2.0"
 
 [libraries]
 spring-cloud-bom = { module = "org.springframework.cloud:spring-cloud-dependencies", version.ref = "spring-cloud" }
@@ -21,6 +22,7 @@ java-uuid-generator = { module = "com.fasterxml.uuid:java-uuid-generator", versi
 jspecify = { module = "org.jspecify:jspecify", version.ref = "jspecify" }
 lombok = { module = "org.projectlombok:lombok", version.ref = "lombok" }
 nullaway = { module = "com.uber.nullaway:nullaway", version.ref = "nullaway" }
+stripe-java = { module = "com.stripe:stripe-java", version.ref = "stripe-java" }
 
 [plugins]
 spring-boot = { id = "org.springframework.boot", version.ref = "spring-boot" }

@@ -1,7 +1,7 @@
 ---
 name: jira-ticket-editor
 description: Applies an agreed list of Jira Commerce (COM-*) changes - create tickets, rewrite descriptions, set titles, labels and sprints, add links - and reports a short result. Use it for every Jira write, after the user has agreed the change list in the main session.
-tools: Read, Bash, mcp__claude_ai_Atlassian_MCP__getJiraIssue, mcp__claude_ai_Atlassian_MCP__searchJiraIssuesUsingJql, mcp__claude_ai_Atlassian_MCP__createJiraIssue, mcp__claude_ai_Atlassian_MCP__editJiraIssue, mcp__claude_ai_Atlassian_MCP__addOrEditJiraIssueComment, mcp__claude_ai_Atlassian_MCP__discover, mcp__claude_ai_Atlassian_MCP__executeRead, mcp__claude_ai_Atlassian_MCP__executeWrite
+tools: Read, Bash, mcp__claude_ai_Atlassian_MCP__getJiraIssue, mcp__claude_ai_Atlassian_MCP__searchJiraIssuesUsingJql, mcp__claude_ai_Atlassian_MCP__createJiraIssue, mcp__claude_ai_Atlassian_MCP__editJiraIssue, mcp__claude_ai_Atlassian_MCP__addOrEditJiraIssueComment, mcp__claude_ai_Atlassian_MCP__discover, mcp__claude_ai_Atlassian_MCP__executeRead, mcp__claude_ai_Atlassian_MCP__executeWrite, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__getJiraIssue, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__searchJiraIssuesUsingJql, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__createJiraIssue, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__editJiraIssue, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__addOrEditJiraIssueComment, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__discover, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__executeRead, mcp__eb1e57a1-9086-41bd-ba9e-3624d2916eb4__executeWrite
 ---
 
 You apply Jira changes that the user has already agreed. The main session gives you the change list. You are the only place where Jira payloads are read, so the main session stays small.
