@@ -1,0 +1,90 @@
+package com.commerce.stripemock.stripeapi;
+
+import org.jspecify.annotations.Nullable;
+
+/**
+ * A status and a Stripe error. A use case throws it to undo its transaction. Each factory is one row of the error
+ * catalogue (api.md, section 2.6), so this class holds every error text of stripe-mock.
+ */
+public class StripeException extends RuntimeException {
+
+    private final int statusCode;
+    private final StripeError error;
+
+    private StripeException(int statusCode, StripeError error) {
+        super(error.message());
+        this.statusCode = statusCode;
+        this.error = error;
+    }
+
+    public static StripeException missingParameter(String name) {
+        return badRequest("parameter_missing", name, "Missing required param: " + name + ".");
+    }
+
+    public static StripeException unknownParameter(String name) {
+        return badRequest("parameter_unknown", name, "Received unknown parameter: " + name);
+    }
+
+    public static StripeException invalidInteger(String name, String value) {
+        return badRequest("parameter_invalid_integer", name, "Invalid integer: " + value);
+    }
+
+    /** A bad value that Stripe gives no code. */
+    public static StripeException invalidValue(String param, String message) {
+        return badRequest(null, param, message);
+    }
+
+    /** For a feature that Stripe has and stripe-mock does not (api.md, A2). */
+    public static StripeException notSupported(String name, String value) {
+        return invalidValue(
+                name,
+                "stripe-mock does not support " + name + "=" + value
+                        + ". See docs/architecture/order-processing/stripe-mock/api.md.");
+    }
+
+    public static StripeException amountTooSmall(long minimum) {
+        return badRequest("amount_too_small", "amount", "Amount must be at least " + minimum + " minor units.");
+    }
+
+    public static StripeException invalidRequestBody() {
+        return badRequest(null, null, "Invalid request body.");
+    }
+
+    public static StripeException missingApiKey() {
+        return invalidRequest(401, null, null, "You did not provide an API key.");
+    }
+
+    /** Only the last characters of the key that the caller sent. */
+    public static StripeException invalidApiKey(String lastCharacters) {
+        return invalidRequest(401, null, null, "Invalid API Key provided: sk_test_****" + lastCharacters);
+    }
+
+    public static StripeException unknownUrl(String method, String path) {
+        return invalidRequest(404, null, null, "Unrecognized request URL (" + method + ": " + path + ").");
+    }
+
+    public static StripeException noSuchIntent(String id, String param) {
+        return invalidRequest(404, "resource_missing", param, "No such payment_intent: '" + id + "'");
+    }
+
+    public static StripeException internalError() {
+        return new StripeException(500, new StripeError("api_error", null, null, "An unknown error occurred."));
+    }
+
+    int statusCode() {
+        return statusCode;
+    }
+
+    StripeError error() {
+        return error;
+    }
+
+    private static StripeException badRequest(@Nullable String code, @Nullable String param, String message) {
+        return invalidRequest(400, code, param, message);
+    }
+
+    private static StripeException invalidRequest(
+            int status, @Nullable String code, @Nullable String param, String message) {
+        return new StripeException(status, new StripeError("invalid_request_error", code, param, message));
+    }
+}

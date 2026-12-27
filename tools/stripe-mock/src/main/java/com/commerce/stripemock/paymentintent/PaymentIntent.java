@@ -1,0 +1,70 @@
+package com.commerce.stripemock.paymentintent;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.Map;
+import java.util.TreeMap;
+import lombok.Getter;
+import org.hibernate.annotations.Generated;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
+import org.jspecify.annotations.Nullable;
+
+/** A row of {@code payment_intent}. It has no setters: a later method changes all fields that belong together. */
+@Entity
+@Table(name = "payment_intent", schema = "stripe_mock")
+@Getter
+class PaymentIntent {
+
+    @Id
+    private String id;
+
+    private long amount;
+
+    @JdbcTypeCode(SqlTypes.CHAR)
+    @Column(length = 3)
+    private String currency;
+
+    @Enumerated(EnumType.STRING)
+    private PaymentIntentStatus status;
+
+    @Enumerated(EnumType.STRING)
+    private CaptureMethod captureMethod;
+
+    private boolean redirectsAllowed;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    private Map<String, String> metadata;
+
+    /** PostgreSQL computes it from the metadata. */
+    @Generated
+    @Column(insertable = false, updatable = false)
+    private @Nullable String scenarioLabel;
+
+    private Instant createdAt;
+
+    /** A copy, so that nobody changes the row through it. */
+    public Map<String, String> getMetadata() {
+        return Collections.unmodifiableMap(new TreeMap<>(metadata));
+    }
+
+    /** For JPA only. */
+    protected PaymentIntent() {}
+
+    PaymentIntent(String id, CreateCommand command, Instant createdAt) {
+        this.id = id;
+        this.amount = command.amount();
+        this.currency = command.currency();
+        this.status = PaymentIntentStatus.REQUIRES_PAYMENT_METHOD;
+        this.captureMethod = command.captureMethod();
+        this.redirectsAllowed = command.redirectsAllowed();
+        this.metadata = command.metadata();
+        this.createdAt = createdAt;
+    }
+}

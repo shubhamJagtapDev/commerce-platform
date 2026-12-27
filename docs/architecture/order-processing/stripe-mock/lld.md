@@ -45,7 +45,7 @@ This document says how stripe-mock is built in code: packages, classes, transact
 
 ```mermaid
 flowchart TD
-    IN["/v1 request"] --> F["StripeApiFilter<br/>Request-Id, API key"]
+    IN["/v1 request"] --> F["StripeHeadersFilter, StripeApiAuthFilter<br/>Request-Id, API key"]
     F --> C["Controller<br/>reads StripeForm, checks parameters, finds the label"]
     C --> SC["StripeCalls<br/>claim → hook → work → save → hook"]
     SC --> UC["Use case<br/>lock, state rules, change"]
@@ -83,7 +83,10 @@ com.commerce.stripemock
 ├── StripeMockApplication
 │
 ├── stripeapi                    the rules of every /v1 call
-│   ├── StripeApiFilter          Request-Id, Stripe-Version, API key
+│   ├── StripeHeadersFilter      Request-Id, Stripe-Version, the log line
+│   ├── StripeApiAuthFilter      API key
+│   ├── StripeApiConfiguration   filter order, form resolver
+│   ├── StripeOptionsController  404 for OPTIONS
 │   ├── StripeForm               reads and checks form parameters
 │   ├── StripeFormResolver       lets a controller take a StripeForm parameter
 │   ├── Operation                enum: payment_intent.create, …
@@ -161,7 +164,8 @@ This section implements the order of [`api.md`, 2.3](api.md#23-order-of-checks-a
 
 | Step | Class | A failure gives |
 |---|---|---|
-| 1. New `Request-Id`; headers `Request-Id` and `Stripe-Version`; API key | `StripeApiFilter` | `401` |
+| 1. New `Request-Id`; headers `Request-Id` and `Stripe-Version` | `StripeHeadersFilter` | — |
+| 1. API key | `StripeApiAuthFilter` | `401` |
 | 2. Method and path | Spring, then `StripeErrorHandler` | `404` |
 | 3. Parameters and key length | Controller with `StripeForm` | `400`, no claim |
 | 4. Label | Controller | — |
@@ -169,7 +173,7 @@ This section implements the order of [`api.md`, 2.3](api.md#23-order-of-checks-a
 
 ### 3.1 Filter, form and controller
 
-**`StripeApiFilter`** is a `OncePerRequestFilter`, registered for `/v1/*` only. It must be a filter, because the key check comes before the `404` for an unknown path. It writes its own `401` body with `StripeReplies`. It compares the key with `MessageDigest.isEqual`, and never logs it.
+**Two `OncePerRequestFilter`s**, registered for `/v1/*` only (amended 2026-12-27, COM-142). `StripeHeadersFilter` runs first: it sets `Request-Id` and `Stripe-Version`, so that a `401` also has them, and writes the log line. `StripeApiAuthFilter` runs second. It must be a filter, because the key check comes before the `404` for an unknown path. It writes its own `401` body with `StripeReplies`. It compares the key with `MessageDigest.isEqual`, and never logs it.
 
 **`StripeForm`** holds the decoded parameters as a sorted map from name to value (L9).
 
@@ -306,12 +310,14 @@ A `POST` with another content type, such as JSON, has no parameters, so it gets 
 
 It is a recorded exception to the RFC 9457 rule of the coding standard (DEC-007 decision 6).
 
+**No springdoc annotations on `/v1`** (recorded 2026-12-27, COM-142). `/v1` copies Stripe and has no contract of ours (DEC-007 decision 7), so the springdoc rule of the root `AGENTS.md` does not apply to it.
+
 ### 3.6 One place makes the HTTP response
 
 `StripeReplies` is the only class that turns an error or a reply record into text, and a `StripeReply` into a response.
 
 - `replies.of(StripeException)` makes the text. The exception itself holds only the status and a `StripeError`, so its static factories need no JSON mapper.
-- `replies.toResponse(StripeReply)` sets `Content-Type: application/json` and `Stripe-Should-Retry` by status ([`api.md`, 2.4](api.md#24-reply-headers)). `StripeCalls`, `StripeErrorHandler` and `StripeApiFilter` all use it, so a `401` and a parameter `400` have the same headers as any other reply. With no explicit type, Spring can send a `String` as `text/plain` (**tested**).
+- `replies.toResponse(StripeReply)` sets `Content-Type: application/json` and `Stripe-Should-Retry` by status ([`api.md`, 2.4](api.md#24-reply-headers)). `StripeCalls`, `StripeErrorHandler` and `StripeApiAuthFilter` all use it, so a `401` and a parameter `400` have the same headers as any other reply. With no explicit type, Spring can send a `String` as `text/plain` (**tested**).
 - Its methods take plain values and `Object`, never a type of `paymentintent` or `refund`. Otherwise the packages have a cycle.
 
 ## 4. Idempotency in code
@@ -811,7 +817,7 @@ Plain text, one line for each `/v1` call and one for each webhook try (L28):
 ```
 
 - `logging.pattern.console` in `application.yml` is the pattern of the order service's `application-idea.yml`. It prints the log fields (MDC) in `{…}`.
-- `StripeApiFilter` sets `requestId`. `StripeCalls` and `WebhookSender` set `label`. Each one clears its field in `finally`.
+- `StripeHeadersFilter` sets `requestId` and writes the line of each `/v1` call, so a `401` and a `404` also have one (amended 2026-12-27, COM-142). Its logger and text are `METHOD path key=K → status`. `StripeCalls` (from 116-2) and `WebhookSender` set `label`. Each one clears its field when it ends.
 - `application-idea.yml` holds only `spring.output.ansi.enabled: always`. In the main file, it would write color codes into the log file of `./dev-order-service`.
 - An unexpected error is one `ERROR` line with its stack trace.
 - **Never logged:** the API key and the signing secret.

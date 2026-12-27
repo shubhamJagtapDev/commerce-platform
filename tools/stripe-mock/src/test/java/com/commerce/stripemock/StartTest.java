@@ -43,14 +43,14 @@ class StartTest {
     }
 
     @Test
-    void flywayCreatesTheSchemaWithNoTableOfOurs() {
+    void flywayCreatesTheSchema() {
         JdbcClient jdbc = application.getBean(JdbcClient.class);
 
         List<String> tables = jdbc.sql("select tablename from pg_tables where schemaname = 'stripe_mock'")
                 .query(String.class)
                 .list();
 
-        assertThat(tables).containsExactly("flyway_schema_history");
+        assertThat(tables).containsExactlyInAnyOrder("flyway_schema_history", "payment_intent");
     }
 
     @Test

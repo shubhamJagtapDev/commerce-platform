@@ -11,6 +11,7 @@ import java.util.stream.Stream;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
  * stripe-mock as a phase 1 test needs it (spec.md, section 7): a real PostgreSQL, a free port, a webhook receiver and
@@ -71,6 +72,11 @@ public final class StripeMockTestApplication implements AutoCloseable {
 
     public StripeClient client() {
         return client;
+    }
+
+    /** For a test that reads a table of schema.md. */
+    public JdbcClient jdbc() {
+        return context.getBean(JdbcClient.class);
     }
 
     public WebhookReceiver receiver() {
