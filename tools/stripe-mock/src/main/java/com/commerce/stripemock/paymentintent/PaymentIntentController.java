@@ -1,8 +1,10 @@
 package com.commerce.stripemock.paymentintent;
 
 import com.commerce.stripemock.platform.StripeMockProperties;
+import com.commerce.stripemock.stripeapi.StripeCall;
 import com.commerce.stripemock.stripeapi.StripeCalls;
 import com.commerce.stripemock.stripeapi.StripeForm;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Set;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,14 +32,16 @@ class PaymentIntentController {
     }
 
     @PostMapping("/v1/payment_intents")
-    ResponseEntity<String> create(StripeForm form) {
+    ResponseEntity<String> create(HttpServletRequest request, StripeForm form) {
         var command = CreateCommand.from(form, properties.amount().minimumMinor());
-        return calls.run(() -> createPaymentIntent.run(command));
+        var call = StripeCall.of(request, form);
+        return calls.run(call, () -> createPaymentIntent.run(command));
     }
 
     @GetMapping("/v1/payment_intents/{id}")
-    ResponseEntity<String> retrieve(@PathVariable String id, StripeForm form) {
+    ResponseEntity<String> retrieve(@PathVariable String id, StripeForm form, HttpServletRequest request) {
         form.rejectUnknown(Set.of(), Set.of());
-        return calls.run(() -> retrievePaymentIntent.run(id));
+        var call = StripeCall.of(request, form);
+        return calls.run(call, () -> retrievePaymentIntent.run(id));
     }
 }

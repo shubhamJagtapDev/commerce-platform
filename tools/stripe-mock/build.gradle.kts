@@ -37,6 +37,7 @@ dependencies {
     testImplementation(libs.archunit.junit5)
     // The real SDK is the client of the tests.
     testImplementation(libs.stripe.java)
+    testImplementation(libs.java.uuid.generator)
     testCompileOnly(libs.jspecify)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

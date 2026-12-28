@@ -38,5 +38,18 @@ public class StripeReplies {
         return response.body(reply.body());
     }
 
+    /**
+     * Sends the saved text unchanged, with the headers that mark a replay. {@link StripeHeadersFilter} already set a new
+     * {@code Request-Id}.
+     */
+    public ResponseEntity<String> toReplay(StripeReply saved, String originalRequestId) {
+        ResponseEntity<String> savedResponse = toResponse(saved);
+        return ResponseEntity.status(savedResponse.getStatusCode())
+                .headers(savedResponse.getHeaders())
+                .header("Idempotent-Replayed", "true")
+                .header("Original-Request", originalRequestId)
+                .body(savedResponse.getBody());
+    }
+
     private record ErrorBody(StripeError error) {}
 }

@@ -1,6 +1,9 @@
 package com.commerce.stripemock.stripeapi;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -19,10 +22,27 @@ public final class StripeForm {
     private static final int MAX_METADATA_KEYS = 50;
     private static final int MAX_METADATA_KEY_LENGTH = 40;
     private static final int MAX_METADATA_VALUE_LENGTH = 500;
+    /** The order of api.md, section 2.5. The order of {@code String} is UTF-16, which differs for characters such as emoji. */
+    private static final Comparator<String> UTF_8_BYTE_ORDER =
+            Comparator.comparing((text) -> text.getBytes(StandardCharsets.UTF_8), Arrays::compareUnsigned);
+
     private final SortedMap<String, String> parameters;
 
     StripeForm(Map<String, String> parameters) {
         this.parameters = Collections.unmodifiableSortedMap(new TreeMap<>(parameters));
+    }
+
+    /** The SHA-256 of the text in api.md, section 2.5: method, path, then one line for each parameter. */
+    byte[] requestHash(String method, String path) {
+        StringBuilder text = new StringBuilder();
+        text.append(method).append("\n").append(path).append("\n");
+        parameters.entrySet().stream()
+                .sorted(Map.Entry.comparingByKey(UTF_8_BYTE_ORDER))
+                .forEach(parameter -> text.append(parameter.getKey())
+                        .append("=")
+                        .append(parameter.getValue())
+                        .append("\n"));
+        return Sha256Hasher.of(text.toString());
     }
 
     /**

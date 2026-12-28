@@ -2,6 +2,6 @@ package com.commerce.stripemock.stripeapi;
 
 import org.jspecify.annotations.Nullable;
 
-/** A reply as text. Idempotency (116-2) saves this text and sends it again. */
+/** A reply as text. For an idempotency key, this text is saved and sent again unchanged. */
 public record StripeReply(
         int statusCode, String body, @Nullable String objectId) {}

@@ -71,6 +71,40 @@ public class StripeException extends RuntimeException {
         return new StripeException(500, new StripeError("api_error", null, null, "An unknown error occurred."));
     }
 
+    /** Stripe's own text (api.md, section 2.6). */
+    public static StripeException keyTooLong(int length) {
+        return new StripeException(
+                400,
+                new StripeError(
+                        "idempotency_error",
+                        null,
+                        null,
+                        "Idempotent key length is " + length
+                                + " characters long, which is outside accepted lengths. Idempotent Keys must be 1-255 characters long."));
+    }
+
+    /** The idempotency key was first used with another body. */
+    public static StripeException anotherBody() {
+        return new StripeException(
+                400,
+                new StripeError(
+                        "idempotency_error",
+                        null,
+                        null,
+                        "Keys for idempotent requests can only be used with the same parameters they were first used with."));
+    }
+
+    /** The first call with this idempotency key still runs. The client may try again. */
+    public static StripeException keyInUse(String key) {
+        return new StripeException(
+                409,
+                new StripeError(
+                        "idempotency_error",
+                        "idempotency_key_in_use",
+                        null,
+                        "There is currently another in-progress request using this Idempotent Key " + key));
+    }
+
     int statusCode() {
         return statusCode;
     }

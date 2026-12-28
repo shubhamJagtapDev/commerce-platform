@@ -1,6 +1,7 @@
 package com.commerce.stripemock.paymentintent;
 
 import static com.commerce.stripemock.support.RawStripeHttp.assertError;
+import static com.commerce.stripemock.support.RawStripeHttp.header;
 import static com.commerce.stripemock.support.RawStripeHttp.json;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -251,10 +252,6 @@ class PaymentIntentRequestRulesTest {
         }
         assertThat(replies.stream().map(reply -> header(reply, "Request-Id")).collect(Collectors.toSet()))
                 .hasSize(replies.size());
-    }
-
-    private static String header(HttpResponse<String> reply, String name) {
-        return reply.headers().firstValue(name).orElse("");
     }
 
     private static String keys(int count) {

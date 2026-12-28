@@ -620,7 +620,7 @@ An arrow means "must be done first". Slices with no arrow between them can be bu
 | **116-5** Cancel a payment | cancel an open intent, and see a paid one refuse it | cancel; its event; the race with a confirm | 116-4 | T116-33 to 35 |
 | **116-6** Refund a payment | refund in two parts, and see the third refused | table `refund`; create, retrieve, list; the lock on the charge | 116-3 | T116-36 to 44 |
 | **116-7** A refund changes later | watch a refund become `failed` by itself | the two refund cards; the timer; its events | 116-6 | T116-45 to 49 |
-| **116-8** Phase 2 can stand around a call | run the stub tests | `CallHook`, `Decision`, `CallResult`, `NoCallHook`; the calls in `StripeCalls`; the public types of `lld.md` 7.3 | 116-3 | T116-50 to 55 |
+| **116-8** Phase 2 can stand around a call | run the stub tests | `CallHook`, `Decision`, `CallResult`, `NoCallHook`; the calls in `StripeCalls`; the label of each call and its log field; the public types of `lld.md` 7.3 | 116-3 | T116-50 to 55 |
 
 **Parameter tests grow with the endpoints.** T116-05 to 07 start with create in 116-1. Each later slice adds the rows for the parameters of its own endpoints.
 
@@ -766,7 +766,7 @@ Before you write the code:
 - [ ] **LLD** [§3.4 Unexpected errors (L10)](lld.md#34-unexpected-errors-l10) — what happens to the claim after an unexpected error.
 - [ ] **LLD** [§4 Idempotency in code](lld.md#4-idempotency-in-code) — the claim in code, and why not `persist`.
 - [ ] **LLD** [§9 Transactions](lld.md#9-transactions) — which transaction holds what.
-- [ ] **LLD** [§10.3 `RetentionCleanup` (COM-116)](lld.md#103-retentioncleanup-com-116) — when a run stops.
+- [ ] **LLD** [§10.3 `IdempotencyRetentionCleanupJob` (COM-116)](lld.md#103-idempotencyretentioncleanupjob-com-116) — when a run stops.
 - [ ] **LLD** [§11.1 Start](lld.md#111-start) — why the startup cleanup is not an `ApplicationRunner`.
 - [ ] **Spike** [Flow 3: idempotency](../spikes/stripe/observed-behaviour.md#flow-3-idempotency) — what real Stripe did.
 - [ ] **PostgreSQL concepts** [§6 INSERT … ON CONFLICT](../postgres-concepts.md#6-insert--on-conflict) — `ON CONFLICT DO NOTHING`.
@@ -875,6 +875,8 @@ Before you write the code:
 - [ ] **LLD** [§7.3 What must be public for `control`](lld.md#73-what-must-be-public-for-control) — what must be public.
 - [ ] **LLD** [§3.2 `StripeCalls`](lld.md#32-stripecalls) — `refuse`, `answer`, and a hook that fails.
 - [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the six stub tests of `/v1`.
+- [ ] **LLD** [§3.1 Filter, form and controller](lld.md#31-filter-form-and-controller) — where the label of each operation comes from.
+- [ ] **LLD** [§13 Logs and health](lld.md#13-logs-and-health) — the log field `label`, and the open question about its line.
 - [ ] **Flows** [§11 Phase 2: the `/v1` hook positions](flows.md#11-phase-2-the-v1-hook-positions) — what phase 2 does at each position.
 - [ ] **Schema** [§6.1 Claim an idempotency key (C5)](schema.md#61-claim-an-idempotency-key-c5) — what the table holds at each position.
 - [ ] **Gate:** I can show where the hook positions are in my code, and what a second call with the same key gets at each one. Then I start.

@@ -30,12 +30,30 @@ public final class RawStripeHttp {
 
     /** With the valid API key. A {@code null} body sends none. */
     public HttpResponse<String> send(String method, String path, @Nullable String form) {
-        return sendAs("Bearer " + stripeMock.property("stripe-mock.api-key"), method, path, form);
+        return exchange(validKey(), null, method, path, form);
+    }
+
+    /** With the valid API key and this {@code Idempotency-Key} header. */
+    public HttpResponse<String> sendWithKey(String idempotencyKey, String method, String path, @Nullable String form) {
+        return exchange(validKey(), idempotencyKey, method, path, form);
     }
 
     /** With this {@code Authorization} header, or without one. */
     public HttpResponse<String> sendAs(
             @Nullable String authorization, String method, String path, @Nullable String form) {
+        return exchange(authorization, null, method, path, form);
+    }
+
+    private String validKey() {
+        return "Bearer " + stripeMock.property("stripe-mock.api-key");
+    }
+
+    private HttpResponse<String> exchange(
+            @Nullable String authorization,
+            @Nullable String idempotencyKey,
+            String method,
+            String path,
+            @Nullable String form) {
         HttpRequest.Builder request = HttpRequest.newBuilder(stripeMock.url(path))
                 .timeout(LIMIT)
                 .method(
@@ -46,6 +64,9 @@ public final class RawStripeHttp {
         }
         if (authorization != null) {
             request.header("Authorization", authorization);
+        }
+        if (idempotencyKey != null) {
+            request.header("Idempotency-Key", idempotencyKey);
         }
         try {
             return HTTP.send(request.build(), HttpResponse.BodyHandlers.ofString());
@@ -61,15 +82,25 @@ public final class RawStripeHttp {
         return JSON.readTree(body);
     }
 
+    /** The value of a reply header, or an empty text. */
+    public static String header(HttpResponse<String> reply, String name) {
+        return reply.headers().firstValue(name).orElse("");
+    }
+
     /**
      * Checks the status and Stripe's error body (api.md 2.6), and gives the {@code error} object. A {@code null} code
      * or param means that the member is left out.
      */
     public static JsonNode assertError(
             HttpResponse<String> reply, int status, @Nullable String code, @Nullable String param) {
+        return assertError(reply, status, "invalid_request_error", code, param);
+    }
+
+    public static JsonNode assertError(
+            HttpResponse<String> reply, int status, String type, @Nullable String code, @Nullable String param) {
         assertThat(reply.statusCode()).as(reply.body()).isEqualTo(status);
         JsonNode error = json(reply.body()).path("error");
-        assertThat(error.path("type").asString("")).as(reply.body()).isEqualTo("invalid_request_error");
+        assertThat(error.path("type").asString("")).as(reply.body()).isEqualTo(type);
         assertThat(error.path("message").asString("")).as(reply.body()).isNotBlank();
         assertMember(error, "code", code);
         assertMember(error, "param", param);

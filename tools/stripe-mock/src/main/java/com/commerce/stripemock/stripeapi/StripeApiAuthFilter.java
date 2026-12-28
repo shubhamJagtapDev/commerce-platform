@@ -39,9 +39,14 @@ class StripeApiAuthFilter extends OncePerRequestFilter {
         filterChain.doFilter(request, response);
     }
 
+    /** The key without its scheme, for example without {@code Bearer}. */
+    static String apiKeyOf(String authorization) {
+        return authorization.substring(authorization.lastIndexOf(' ') + 1);
+    }
+
     /** The last 4 characters of the key. A short key gives none, so it is never echoed in full. */
     private static String lastFour(String authorization) {
-        String key = authorization.substring(authorization.lastIndexOf(' ') + 1);
+        String key = apiKeyOf(authorization);
         return key.length() < 8 ? "" : key.substring(key.length() - 4);
     }
 

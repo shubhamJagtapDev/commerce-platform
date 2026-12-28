@@ -56,7 +56,7 @@ flowchart TD
     subgraph BG["Background"]
         WS["WebhookSender"]
         RT["RefundTimer"]
-        RC["RetentionCleanup"]
+        RC["IdempotencyRetentionCleanupJob"]
     end
     BG --> DB
     WS --> OS["Order service<br/>/webhooks/stripe"]
@@ -99,8 +99,9 @@ com.commerce.stripemock
 │   ├── Caller                   Request-Id and key, for the event
 │   ├── IdempotencyRecord, IdempotencyRecordId, IdempotencyRecords
 │   ├── IdempotencyClaims, ClaimResult
-│   ├── LeftoverClaimCleanup     at startup
-│   ├── RetentionCleanup         every hour
+│   ├── Sha256Hasher             the API key hash and the request hash
+│   ├── LeftoverClaimCleanJob    at startup
+│   ├── IdempotencyRetentionCleanupJob  every hour
 │   └── CallHook, Decision, CallResult, NoCallHook
 │
 ├── paymentintent
@@ -205,7 +206,7 @@ ResponseEntity<String> confirm(@PathVariable String id, StripeForm form, HttpSer
 
 `StripeCall.of` also checks the length of `Idempotency-Key`, after the parameters. More than 255 characters gives `400 idempotency_error`.
 
-**The label (L18).** The controller reads it before the claim, because a replay and a `409` also need it for the hook. A label never changes, so the early read is safe.
+**The label (L18), from 116-8.** The controller reads it before the claim, because a replay and a `409` also need it for the hook. A label never changes, so the early read is safe.
 
 | Operation | Label |
 |---|---|
@@ -287,8 +288,8 @@ private StripeReply workAndSave(StripeCall call, @Nullable Claim claim, Function
 | Case | What happens to the claim | A retry with the same key |
 |---|---|---|
 | One connection is lost, the database is alive | Deleted at once, on another connection from the pool | Runs normally |
-| The database is down | The delete also fails. `LeftoverClaimCleanup` removes the claim at the next start | `500` while it is down, then `409` until the restart |
-| stripe-mock crashes | `LeftoverClaimCleanup` | Runs normally after the start |
+| The database is down | The delete also fails. `LeftoverClaimCleanJob` removes the claim at the next start | `500` while it is down, then `409` until the restart |
+| stripe-mock crashes | `LeftoverClaimCleanJob` | Runs normally after the start |
 | The claim worked, but its answer was lost | Released by key and request ID | Runs normally |
 | The commit of the work was done, but its answer was lost | Stays: the delete only removes a claim with no reply | Gets the saved reply |
 
@@ -322,7 +323,7 @@ It is a recorded exception to the RFC 9457 rule of the coding standard (DEC-007 
 
 ## 4. Idempotency in code
 
-`IdempotencyClaims` owns the table. Its methods use `@Transactional` with the default propagation, `REQUIRED`. So `save` joins the transaction of `workAndSave`, and starts its own when `refuse` calls it. **Do not use `MANDATORY` here:** a saved fault `500` has no open transaction.
+`IdempotencyClaims` owns the table. The write methods of its repository, `IdempotencyRecords`, use `@Transactional` with the default propagation, `REQUIRED` (amended 2026-12-28, COM-143). `claim` itself has no transaction, so the claim commits before the work. So `save` joins the transaction of `workAndSave`, and starts its own when `refuse` calls it. **Do not use `MANDATORY` here:** a saved fault `500` has no open transaction.
 
 ```java
 ClaimResult claim(StripeCall call) {
@@ -660,8 +661,8 @@ List<Event> lockDue(Instant now, Limit limit);
 | Send: claim | `WebhookSender` | lock one event → `shouldSend` → lease, only if the answer is `true` |
 | Send: record | `WebhookSender` | event result → delivery row → `afterSend` |
 | Refund timer batch | `RefundTimer` | up to 50 refunds and their events |
-| Cleanup batch | `RetentionCleanup` | up to 500 rows |
-| Leftover claims | `LeftoverClaimCleanup` | one `DELETE`, at startup |
+| Cleanup batch | `IdempotencyRetentionCleanupJob` | up to 500 rows |
+| Leftover claims | `LeftoverClaimCleanJob` | one `DELETE`, at startup |
 
 All run under `READ COMMITTED`. The hook waits, and the webhook HTTP call, run between transactions. So a call that is held for 90 s holds no connection and no lock.
 
@@ -726,7 +727,7 @@ The length of the list is the number of retries. `StartupCheck` refuses an empty
 
 Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `Caller.NONE`.
 
-### 10.3 `RetentionCleanup` (COM-116)
+### 10.3 `IdempotencyRetentionCleanupJob` (COM-116)
 
 Runs every `idempotency.cleanup-interval` (1 h). It deletes 500 rows, commits, and repeats until a batch is not full. HQL supports the statement of [`schema.md`, section 7](schema.md#7-retention-and-cleanup) with a row value and `limit` (**tested**).
 
@@ -738,11 +739,11 @@ Runs every `idempotency.cleanup-interval` (1 h). It deletes 500 rows, commits, a
 flowchart LR
     A["ProfileCheck<br/>local or test only"] --> B["StartupCheck<br/>configuration"]
     B --> C["Flyway"] --> D["JPA, all beans"]
-    D --> E["LeftoverClaimCleanup"]
+    D --> E["LeftoverClaimCleanJob"]
     E --> F["Port 8084 opens,<br/>jobs start"]
 ```
 
-**`LeftoverClaimCleanup` implements `SmartInitializingSingleton`** (L20). Spring calls it once, after all beans exist and **before** the port opens (**tested** with Flyway and JPA). It deletes every claim with no reply.
+**`LeftoverClaimCleanJob` implements `SmartInitializingSingleton`** (L20). Spring calls it once, after all beans exist and **before** the port opens (**tested** with Flyway and JPA). It deletes every claim with no reply.
 
 > **Do not use an `ApplicationRunner`.** At that moment the port is already open (**tested**). A new call could claim its key, and the cleanup would delete that live claim. The call would then roll back with a `500`.
 
@@ -817,7 +818,7 @@ Plain text, one line for each `/v1` call and one for each webhook try (L28):
 ```
 
 - `logging.pattern.console` in `application.yml` is the pattern of the order service's `application-idea.yml`. It prints the log fields (MDC) in `{…}`.
-- `StripeHeadersFilter` sets `requestId` and writes the line of each `/v1` call, so a `401` and a `404` also have one (amended 2026-12-27, COM-142). Its logger and text are `METHOD path key=K → status`. `StripeCalls` (from 116-2) and `WebhookSender` set `label`. Each one clears its field when it ends.
+- `StripeHeadersFilter` sets `requestId` and writes the line of each `/v1` call, so a `401` and a `404` also have one (amended 2026-12-27, COM-142). Its logger and text are `METHOD path key=K → status`. `StripeCalls` (from 116-8, amended 2026-12-28, COM-143) and `WebhookSender` set `label`. Each one clears its field when it ends. `StripeHeadersFilter` writes its line after `StripeCalls` returns, so 116-8 must also decide how the label gets into that line.
 - `application-idea.yml` holds only `spring.output.ansi.enabled: always`. In the main file, it would write color codes into the log file of `./dev-order-service`.
 - An unexpected error is one `ERROR` line with its stack trace.
 - **Never logged:** the API key and the signing secret.
