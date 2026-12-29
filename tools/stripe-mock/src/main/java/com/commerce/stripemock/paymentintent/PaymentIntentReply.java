@@ -22,13 +22,28 @@ record PaymentIntentReply(
         boolean livemode,
         Map<String, String> metadata,
         @Nullable String latestCharge,
-        @Nullable Object lastPaymentError,
-        @Nullable Object nextAction,
+        @Nullable LastPaymentError lastPaymentError,
+        @Nullable NextAction nextAction,
         @Nullable Long canceledAt,
         @Nullable String cancellationReason) {
 
-    static PaymentIntentReply of(PaymentIntent intent) {
-        // The slices 116-4 and 116-5 fill the empty fields.
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    record LastPaymentError(
+            String type, @Nullable String code, DeclineCode declineCode, String charge, String message) {}
+
+    @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+    record NextAction(String type, UseStripeSdk useStripeSdk) {
+
+        @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
+        record UseStripeSdk(String type) {}
+
+        static final NextAction USE_STRIPE_SDK =
+                new NextAction("use_stripe_sdk", new UseStripeSdk("three_d_secure_redirect"));
+    }
+
+    /** {@code latestCharge} is the charge of {@code latest_charge_id}, or {@code null} when the intent has none. */
+    static PaymentIntentReply of(PaymentIntent intent, @Nullable Charge latestCharge) {
+        // The slice 116-5 fills the empty fields.
         return new PaymentIntentReply(
                 intent.getId(),
                 "payment_intent",
@@ -41,9 +56,22 @@ record PaymentIntentReply(
                 false,
                 intent.getMetadata(),
                 intent.getLatestChargeId(),
-                null,
-                null,
+                lastPaymentError(intent, latestCharge),
+                intent.getStatus() == PaymentIntentStatus.REQUIRES_ACTION ? NextAction.USE_STRIPE_SDK : null,
                 null,
                 null);
+    }
+
+    /** The rule of schema.md, section 3. No column holds the error, so a later success clears it with no write. */
+    private static @Nullable LastPaymentError lastPaymentError(PaymentIntent intent, @Nullable Charge latestCharge) {
+        if (intent.getStatus() != PaymentIntentStatus.REQUIRES_PAYMENT_METHOD || latestCharge == null) {
+            return null;
+        }
+        DeclineCode declineCode = latestCharge.getDeclineCode();
+        if (declineCode == null) {
+            return null;
+        }
+        return new LastPaymentError(
+                "card_error", latestCharge.getFailureCode(), declineCode, latestCharge.getId(), declineCode.message);
     }
 }

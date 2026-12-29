@@ -94,7 +94,7 @@ com.commerce.stripemock
 │   ├── StripeReply              status, body text, object ID
 │   ├── StripeReplies            makes a StripeReply from a reply record
 │   ├── StripeError              the error body
-│   ├── StripeException          status + StripeError; an error that must NOT be saved for the key
+│   ├── StripeException          status + StripeError; thrown: not saved for the key. Given to replies.of: saved (3.3)
 │   ├── StripeErrorHandler       errors before StripeCalls: parameters, unknown path
 │   ├── EventCaller              Request-Id and key, for the event
 │   ├── IdempotencyRecord, IdempotencyRecordId, IdempotencyRecords
@@ -110,7 +110,7 @@ com.commerce.stripemock
 │   ├── PaymentIntent, PaymentIntentStatus, PaymentIntents
 │   ├── Charge, ChargeStatus, Charges
 │   ├── PaymentIntentReply
-│   └── TestCard
+│   └── TestCard, ConfirmResult, DeclineCode
 │
 ├── refund
 │   ├── RefundController
@@ -371,10 +371,10 @@ StripeReply run(ConfirmCommand command, EventCaller caller) {                   
             .orElseThrow(() -> StripeException.noSuchPaymentMethod(command.paymentMethod(), replyOf(intent)));
 
     if (!intent.canConfirm()) {
-        return replies.unexpectedState("confirm", replyOf(intent));            // 400, saved
+        return replies.of(StripeException.unexpectedState("confirm", intent.status().value, replyOf(intent)));   // 400, saved
     }
     if (intent.needsReturnUrl() && command.returnUrl() == null) {
-        return replies.returnUrlRequired();                                    // 400, saved
+        return replies.of(StripeException.returnUrlRequired());                // 400, saved
     }
     return switch (card.confirmResult()) {
         case SUCCEEDS        -> succeed(intent, card, caller);
@@ -389,9 +389,12 @@ private StripeReply decline(PaymentIntent intent, TestCard card, EventCaller cal
     intent.decline(charge.id());                                               // JPA saves this change at the commit
     var reply = PaymentIntentReply.of(intent, charge);
     events.write(PAYMENT_INTENT_PAYMENT_FAILED, reply, intent.scenarioLabel(), caller);
-    return replies.cardDeclined(card.declineCode(), card.message(), reply);    // 402, saved
+    var code = card.declineCode();
+    return replies.of(StripeException.cardDeclined(code.value, code.message, reply));    // 402, saved
 }
 ```
+
+`replies.of(exception)` makes a reply from the exception object and throws nothing, so the transaction commits (amended 2026-12-29, COM-145).
 
 The order of the checks is the table in [`api.md`, 3.2](api.md#32-post-v1payment_intentsidconfirm). The lock comes first, so a second confirm waits and then sees the new state.
 
@@ -441,9 +444,11 @@ One enum constant for each row of [`api.md`, section 4](api.md#4-test-payment-me
 VISA("pm_card_visa", SUCCEEDS, AT_ONCE),
 REFUND_FAIL("pm_card_refundFail", SUCCEEDS, FAILS_LATER),
 PENDING_REFUND("pm_card_pendingRefund", SUCCEEDS, SETTLES_LATER),
-DECLINED("pm_card_chargeDeclined", "generic_decline", "Your card was declined."),
+CHARGE_DECLINED("pm_card_chargeDeclined", DeclineCode.GENERIC_DECLINE),
 …
 ```
+
+`ConfirmResult` names the branch of the confirm. `DeclineCode` holds the reason of a decline and its message, because `Charge` and the replies also use it (amended 2026-12-29, COM-145).
 
 Refund code reads the behaviour from the charge: `TestCard.find(charge.paymentMethod())`.
 

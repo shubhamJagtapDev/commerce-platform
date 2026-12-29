@@ -9,12 +9,13 @@ import org.jspecify.annotations.Nullable;
 record StripeError(
         String type,
         @Nullable String code,
+        @JsonProperty("decline_code") @Nullable String declineCode,
         @Nullable String param,
         String message,
         @JsonProperty("payment_intent") @Nullable Object paymentIntent) {
 
     /** For an error that does not show the intent. */
     StripeError(String type, @Nullable String code, @Nullable String param, String message) {
-        this(type, code, param, message, null);
+        this(type, code, null, param, message, null);
     }
 }

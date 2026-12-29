@@ -28,6 +28,6 @@ class CreatePaymentIntent {
         var intent = new PaymentIntent(ids.paymentIntent(), command, DatabaseTime.now(clock));
         // persist, not save: the ID is set in code, so save would first run a SELECT.
         entityManager.persist(intent);
-        return replies.ok(PaymentIntentReply.of(intent), intent.getId());
+        return replies.ok(PaymentIntentReply.of(intent, null), intent.getId());
     }
 }

@@ -79,4 +79,15 @@ class PaymentIntent {
         this.status = PaymentIntentStatus.SUCCEEDED;
         this.latestChargeId = chargeId;
     }
+
+    /** The intent is open again, also after {@code requires_action}. */
+    void decline(String chargeId) {
+        this.status = PaymentIntentStatus.REQUIRES_PAYMENT_METHOD;
+        this.latestChargeId = chargeId;
+    }
+
+    /** No charge exists for this confirm, so the latest charge stays. */
+    void requireAction() {
+        this.status = PaymentIntentStatus.REQUIRES_ACTION;
+    }
 }

@@ -4,7 +4,8 @@ import com.fasterxml.jackson.annotation.JsonValue;
 import jakarta.persistence.EnumeratedValue;
 
 public enum EventType {
-    PAYMENT_INTENT_SUCCEEDED("payment_intent.succeeded");
+    PAYMENT_INTENT_SUCCEEDED("payment_intent.succeeded"),
+    PAYMENT_INTENT_PAYMENT_FAILED("payment_intent.payment_failed");
 
     @EnumeratedValue
     @JsonValue

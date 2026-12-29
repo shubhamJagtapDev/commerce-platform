@@ -9,16 +9,18 @@ import org.springframework.stereotype.Component;
 @Component
 class RetrievePaymentIntent {
 
-    private final PaymentIntents intents;
+    private final PaymentIntents paymentIntentsRepo;
+    private final Charges chargesRepo;
     private final StripeReplies replies;
 
-    RetrievePaymentIntent(PaymentIntents intents, StripeReplies replies) {
-        this.intents = intents;
+    RetrievePaymentIntent(PaymentIntents paymentIntentsRepo, Charges chargesRepo, StripeReplies replies) {
+        this.paymentIntentsRepo = paymentIntentsRepo;
+        this.chargesRepo = chargesRepo;
         this.replies = replies;
     }
 
     StripeReply run(String id) {
-        var intent = intents.findById(id).orElseThrow(() -> StripeException.noSuchIntent(id, "intent"));
-        return replies.ok(PaymentIntentReply.of(intent), intent.getId());
+        var intent = paymentIntentsRepo.findById(id).orElseThrow(() -> StripeException.noSuchIntent(id, "intent"));
+        return replies.ok(PaymentIntentReply.of(intent, chargesRepo.latestOf(intent)), intent.getId());
     }
 }

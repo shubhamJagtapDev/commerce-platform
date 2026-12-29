@@ -3,8 +3,9 @@ package com.commerce.stripemock.stripeapi;
 import org.jspecify.annotations.Nullable;
 
 /**
- * A status and a Stripe error. A use case throws it to undo its transaction. Each factory is one row of the error
- * catalogue (api.md, section 2.6), so this class holds every error text of stripe-mock.
+ * A status and a Stripe error. A use case throws it to undo its transaction, or gives it to {@link StripeReplies#of} to
+ * commit and save it. Each factory is a row of the error catalogue (api.md, section 2.6), so this class holds the error
+ * texts of stripe-mock. Only the text of a decline comes from the caller.
  */
 public class StripeException extends RuntimeException {
 
@@ -129,6 +130,12 @@ public class StripeException extends RuntimeException {
                         + "automatic_payment_methods[allow_redirects]=never.");
     }
 
+    /** The use case must return this reply and not throw it: a decline has a failed charge and an event to keep. */
+    public static StripeException cardDeclined(String declineCode, String message, Object paymentIntent) {
+        return new StripeException(
+                402, new StripeError("card_error", "card_declined", declineCode, null, message, paymentIntent));
+    }
+
     int statusCode() {
         return statusCode;
     }
@@ -143,7 +150,8 @@ public class StripeException extends RuntimeException {
 
     private static StripeException badRequestWithIntent(
             String code, @Nullable String param, String message, Object paymentIntent) {
-        return new StripeException(400, new StripeError("invalid_request_error", code, param, message, paymentIntent));
+        return new StripeException(
+                400, new StripeError("invalid_request_error", code, null, param, message, paymentIntent));
     }
 
     private static StripeException invalidRequest(

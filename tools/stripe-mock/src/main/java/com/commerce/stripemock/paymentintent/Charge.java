@@ -10,11 +10,16 @@ import java.time.Instant;
 import lombok.Getter;
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
+import org.jspecify.annotations.Nullable;
 
 @Entity
 @Table(name = "charge", schema = "stripe_mock")
 @Getter
 class Charge {
+
+    /** Every decline of stripe-mock has this code. {@link DeclineCode} holds the reason. */
+    static final String CARD_DECLINED = "card_declined";
+
     @Id
     private String id;
 
@@ -30,6 +35,11 @@ class Charge {
     private ChargeStatus status;
 
     private String paymentMethod;
+
+    private @Nullable String failureCode;
+
+    @Enumerated(EnumType.STRING)
+    private @Nullable DeclineCode declineCode;
 
     private Instant createdAt;
 
@@ -48,5 +58,12 @@ class Charge {
 
     static Charge succeeded(String id, PaymentIntent intent, TestCard card, Instant createdAt) {
         return new Charge(id, intent, ChargeStatus.SUCCEEDED, card, createdAt);
+    }
+
+    static Charge failed(String id, PaymentIntent intent, TestCard card, Instant createdAt) {
+        var charge = new Charge(id, intent, ChargeStatus.FAILED, card, createdAt);
+        charge.failureCode = CARD_DECLINED;
+        charge.declineCode = card.declineCode();
+        return charge;
     }
 }

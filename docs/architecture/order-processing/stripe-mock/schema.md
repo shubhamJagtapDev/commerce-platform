@@ -462,7 +462,7 @@ Code builds these fields each time it makes a reply (C1). Each fact is stored on
 | PaymentIntent `next_action` | fixed `use_stripe_sdk` object when `status = requires_action`, else `null` |
 | Refund `payment_intent`, `currency` | the refunded charge |
 
-**`last_payment_error` rule.** The reply builder loads the intent with its latest charge (one join):
+**`last_payment_error` rule.** The reply builder gets the intent and its latest charge. When the call did not make that charge, the code reads it by its primary key. This second read is safe, because a charge never changes (amended 2026-12-29, COM-145):
 
 | Intent `status` | Latest charge | `last_payment_error` |
 |---|---|---|
