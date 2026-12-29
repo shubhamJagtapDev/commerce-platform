@@ -1,5 +1,6 @@
 package com.commerce.stripemock.paymentintent;
 
+import java.time.Instant;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.PropertyNamingStrategies;
@@ -25,7 +26,7 @@ record PaymentIntentReply(
         @Nullable LastPaymentError lastPaymentError,
         @Nullable NextAction nextAction,
         @Nullable Long canceledAt,
-        @Nullable String cancellationReason) {
+        @Nullable CancellationReason cancellationReason) {
 
     @JsonNaming(PropertyNamingStrategies.SnakeCaseStrategy.class)
     record LastPaymentError(
@@ -43,7 +44,7 @@ record PaymentIntentReply(
 
     /** {@code latestCharge} is the charge of {@code latest_charge_id}, or {@code null} when the intent has none. */
     static PaymentIntentReply of(PaymentIntent intent, @Nullable Charge latestCharge) {
-        // The slice 116-5 fills the empty fields.
+        Instant canceledAt = intent.getCanceledAt();
         return new PaymentIntentReply(
                 intent.getId(),
                 "payment_intent",
@@ -58,8 +59,8 @@ record PaymentIntentReply(
                 intent.getLatestChargeId(),
                 lastPaymentError(intent, latestCharge),
                 intent.getStatus() == PaymentIntentStatus.REQUIRES_ACTION ? NextAction.USE_STRIPE_SDK : null,
-                null,
-                null);
+                canceledAt == null ? null : canceledAt.getEpochSecond(),
+                intent.getCancellationReason());
     }
 
     /** The rule of schema.md, section 3. No column holds the error, so a later success clears it with no write. */

@@ -20,18 +20,21 @@ class PaymentIntentController {
     private final CreatePaymentIntent createPaymentIntent;
     private final RetrievePaymentIntent retrievePaymentIntent;
     private final ConfirmPaymentIntent confirmPaymentIntent;
+    private final CancelPaymentIntent cancelPaymentIntent;
 
     PaymentIntentController(
             StripeMockProperties properties,
             StripeCalls calls,
             CreatePaymentIntent createPaymentIntent,
             RetrievePaymentIntent retrievePaymentIntent,
-            ConfirmPaymentIntent confirmPaymentIntent) {
+            ConfirmPaymentIntent confirmPaymentIntent,
+            CancelPaymentIntent cancelPaymentIntent) {
         this.properties = properties;
         this.calls = calls;
         this.createPaymentIntent = createPaymentIntent;
         this.retrievePaymentIntent = retrievePaymentIntent;
         this.confirmPaymentIntent = confirmPaymentIntent;
+        this.cancelPaymentIntent = cancelPaymentIntent;
     }
 
     @PostMapping("/v1/payment_intents")
@@ -53,5 +56,12 @@ class PaymentIntentController {
         var command = ConfirmCommand.from(id, form);
         var call = StripeCall.of(request, form);
         return calls.run(call, () -> confirmPaymentIntent.run(command, call.eventCaller()));
+    }
+
+    @PostMapping("/v1/payment_intents/{id}/cancel")
+    ResponseEntity<String> cancel(@PathVariable String id, HttpServletRequest request, StripeForm form) {
+        var command = CancelCommand.from(id, form);
+        var call = StripeCall.of(request, form);
+        return calls.run(call, () -> cancelPaymentIntent.run(command, call.eventCaller()));
     }
 }

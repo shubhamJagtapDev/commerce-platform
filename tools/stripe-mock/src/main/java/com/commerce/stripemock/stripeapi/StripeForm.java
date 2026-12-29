@@ -51,10 +51,10 @@ public final class StripeForm {
      */
     public void rejectUnknown(Set<String> accepted, Set<String> notSupported) {
         for (String name : parameters.keySet()) {
-            boolean known = accepted.contains(name)
+            boolean listedForEndpoint = accepted.contains(name)
                     || (isMetadata(name) && accepted.contains(METADATA))
                     || notSupported.contains(baseName(name));
-            if (!known) {
+            if (!listedForEndpoint) {
                 throw StripeException.unknownParameter(name);
             }
         }

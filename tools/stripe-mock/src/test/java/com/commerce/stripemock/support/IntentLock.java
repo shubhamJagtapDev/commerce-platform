@@ -10,8 +10,8 @@ import java.sql.SQLException;
 import java.time.Duration;
 
 /**
- * Holds the row lock of one intent in the test's own transaction, so that a confirm must wait. {@link #close} releases
- * it. stripe-mock stops to wait after 3 s ({@code lock_timeout}).
+ * Holds the row lock of one intent in the test's own transaction, so that a confirm or a cancel must wait.
+ * {@link #close} releases it. stripe-mock stops to wait after 3 s ({@code lock_timeout}).
  */
 public final class IntentLock implements AutoCloseable {
 

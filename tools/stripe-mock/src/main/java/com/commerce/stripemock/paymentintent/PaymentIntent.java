@@ -48,6 +48,12 @@ class PaymentIntent {
     private @Nullable String scenarioLabel;
 
     private @Nullable String latestChargeId;
+
+    private @Nullable Instant canceledAt;
+
+    @Enumerated(EnumType.STRING)
+    private @Nullable CancellationReason cancellationReason;
+
     private Instant createdAt;
 
     /** A copy, so that nobody changes the row through it. */
@@ -69,8 +75,16 @@ class PaymentIntent {
         this.createdAt = createdAt;
     }
 
-    // we don't confirm the payment intent which is either success or canceled
     boolean canConfirm() {
+        return isOpen();
+    }
+
+    boolean canCancel() {
+        return isOpen();
+    }
+
+    /** {@code succeeded} and {@code canceled} are final. */
+    private boolean isOpen() {
         return this.status.equals(PaymentIntentStatus.REQUIRES_PAYMENT_METHOD)
                 || this.status.equals(PaymentIntentStatus.REQUIRES_ACTION);
     }
@@ -89,5 +103,12 @@ class PaymentIntent {
     /** No charge exists for this confirm, so the latest charge stays. */
     void requireAction() {
         this.status = PaymentIntentStatus.REQUIRES_ACTION;
+    }
+
+    /** The latest charge stays: after a decline, it is still the failed one. */
+    void cancel(@Nullable CancellationReason reason, Instant now) {
+        this.status = PaymentIntentStatus.CANCELED;
+        this.canceledAt = now;
+        this.cancellationReason = reason;
     }
 }

@@ -181,6 +181,20 @@ class PaymentIntentRequestRulesTest {
         assertError(http.send("POST", PATH + "/pi_missing/confirm", form), 400, code, param);
     }
 
+    /** T116-05 and T116-06 for cancel (api.md 3.4). It has no parameter for T116-07. The intent does not exist. */
+    @ParameterizedTest(name = "{0}: {1} {2}")
+    @CsvSource(
+            nullValues = "none",
+            value = {
+                "cancellation_reason=bored, none, cancellation_reason",
+                "zzz=1, parameter_unknown, zzz",
+                "cancellation_reason=bored&zzz=1, parameter_unknown, zzz",
+                "metadata[a]=b, parameter_unknown, metadata[a]"
+            })
+    void aBadParameterOfCancelGives400(String form, @Nullable String code, String param) {
+        assertError(http.send("POST", PATH + "/pi_missing/cancel", form), 400, code, param);
+    }
+
     /** The messages of api.md, sections 2.1 and 2.6. */
     @ParameterizedTest
     @CsvSource(
