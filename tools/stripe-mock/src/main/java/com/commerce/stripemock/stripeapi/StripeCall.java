@@ -47,4 +47,8 @@ public record StripeCall(
     public String requiredKey() {
         return Objects.requireNonNull(this.idempotencyKey);
     }
+
+    public EventCaller eventCaller() {
+        return new EventCaller(requestId, idempotencyKey);
+    }
 }

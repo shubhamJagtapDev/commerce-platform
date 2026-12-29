@@ -28,7 +28,7 @@ record PaymentIntentReply(
         @Nullable String cancellationReason) {
 
     static PaymentIntentReply of(PaymentIntent intent) {
-        // A new intent has no charge and is not canceled. The slices 116-3 to 116-5 fill these fields.
+        // The slices 116-4 and 116-5 fill the empty fields.
         return new PaymentIntentReply(
                 intent.getId(),
                 "payment_intent",
@@ -40,7 +40,7 @@ record PaymentIntentReply(
                 intent.getCreatedAt().getEpochSecond(),
                 false,
                 intent.getMetadata(),
-                null,
+                intent.getLatestChargeId(),
                 null,
                 null,
                 null,

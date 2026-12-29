@@ -96,7 +96,7 @@ com.commerce.stripemock
 │   ├── StripeError              the error body
 │   ├── StripeException          status + StripeError; an error that must NOT be saved for the key
 │   ├── StripeErrorHandler       errors before StripeCalls: parameters, unknown path
-│   ├── Caller                   Request-Id and key, for the event
+│   ├── EventCaller              Request-Id and key, for the event
 │   ├── IdempotencyRecord, IdempotencyRecordId, IdempotencyRecords
 │   ├── IdempotencyClaims, ClaimResult
 │   ├── Sha256Hasher             the API key hash and the request hash
@@ -146,7 +146,7 @@ flowchart LR
     PI & R & S & W & C --> P["platform"]
 ```
 
-`webhook` uses only `Caller` from `stripeapi`. `stripeapi` uses no other capability package, so the controller gives it the label and the object ID.
+`webhook` uses only `EventCaller` from `stripeapi`. `stripeapi` uses no other capability package, so the controller gives it the label and the object ID.
 
 One ArchUnit test class checks two rules (L29):
 
@@ -221,7 +221,7 @@ An unknown ID has no label (`null`), so no fault rule can match.
 ### 3.2 `StripeCalls`
 
 ```java
-public ResponseEntity<String> run(StripeCall call, Function<Caller, StripeReply> work) {
+public ResponseEntity<String> run(StripeCall call, Function<EventCaller, StripeReply> work) {
     if (!call.hasKey()) {                                   // every GET, and a POST with no key
         return process(call, null, work);
     }
@@ -233,7 +233,7 @@ public ResponseEntity<String> run(StripeCall call, Function<Caller, StripeReply>
     };
 }
 
-private ResponseEntity<String> process(StripeCall call, @Nullable Claim claim, Function<Caller, StripeReply> work) {
+private ResponseEntity<String> process(StripeCall call, @Nullable Claim claim, Function<EventCaller, StripeReply> work) {
     Decision decision = Decision.proceed();
     StripeReply reply;
     try {
@@ -253,9 +253,9 @@ private ResponseEntity<String> process(StripeCall call, @Nullable Claim claim, F
     return answer(call, decision, reply);
 }
 
-private StripeReply workAndSave(StripeCall call, @Nullable Claim claim, Function<Caller, StripeReply> work) {
+private StripeReply workAndSave(StripeCall call, @Nullable Claim claim, Function<EventCaller, StripeReply> work) {
     return tx.execute(status -> {
-        StripeReply reply = work.apply(call.caller());
+        StripeReply reply = work.apply(call.eventCaller());
         if (claim != null) {
             claims.save(claim, reply);                      // must change exactly 1 row, else it throws
         }
@@ -364,7 +364,7 @@ int insertClaim(…);        // 1 = we own the key, 0 = somebody was first
 ### 5.1 Confirm, as the pattern for the others
 
 ```java
-StripeReply run(ConfirmCommand command, Caller caller) {                       // inside workAndSave's transaction
+StripeReply run(ConfirmCommand command, EventCaller caller) {                       // inside workAndSave's transaction
     var intent = intents.lockById(command.intentId())
             .orElseThrow(() -> StripeException.noSuchIntent(command.intentId(), "intent"));
     var card = TestCard.find(command.paymentMethod())
@@ -383,7 +383,7 @@ StripeReply run(ConfirmCommand command, Caller caller) {                       /
     };
 }
 
-private StripeReply decline(PaymentIntent intent, TestCard card, Caller caller) {
+private StripeReply decline(PaymentIntent intent, TestCard card, EventCaller caller) {
     var charge = Charge.failed(ids.charge(), intent, card, DatabaseTime.now(clock));
     entityManager.persist(charge);                                             // a new row
     intent.decline(charge.id());                                               // JPA saves this change at the commit
@@ -485,19 +485,19 @@ flowchart LR
 
 `jsonb` does not keep the order of `metadata` keys. So a later retrieve can show them in another order than the create reply. No test may compare that order.
 
-### 6.3 `EventWriter` and `Caller`
+### 6.3 `EventWriter` and `EventCaller`
 
 ```java
-public record Caller(@Nullable String requestId, @Nullable String idempotencyKey) {
-    public static final Caller NONE = new Caller(null, null);      // the refund timer and a settle call
+public record EventCaller(@Nullable String requestId, @Nullable String idempotencyKey) {
+    public static final EventCaller NONE = new EventCaller(null, null);      // the refund timer and a settle call
 }
 
-events.write(EventType type, Object dataObject, @Nullable String label, Caller caller);
+events.write(EventType type, Object dataObject, @Nullable String label, EventCaller caller);
 ```
 
 `EventWriter` makes the event ID, builds `EventReply`, converts it to text and persists the `Event`. It joins the open transaction (`propagation = MANDATORY`), so an event can never commit without its change.
 
-`Caller` is a parameter, not a `ThreadLocal` (L15). A use case that forgets it does not compile.
+`EventCaller` is a parameter, not a `ThreadLocal` (L15). Its name was `Caller` before COM-144 (2026-12-29). A use case that forgets it does not compile.
 
 COM-121 adds one line here: the new event also sets `next_attempt_at = now` ([`schema.md`, 2.2](schema.md#22-com-121-webhook-delivery)).
 
@@ -602,7 +602,7 @@ Phase 2 may not change phase 1 classes. So these are `public` from the start:
 
 | Package | Public for phase 2 | Used for |
 |---|---|---|
-| `stripeapi` | `CallHook`, `Decision`, `CallResult`, `StripeCall`, `Operation`, `Caller`; `StripeReplies` with a method for a fault error (status, optional code) | the `/v1` hook, building a `Refuse` |
+| `stripeapi` | `CallHook`, `Decision`, `CallResult`, `StripeCall`, `Operation`, `EventCaller`; `StripeReplies` with a method for a fault error (status, optional code) | the `/v1` hook, building a `Refuse` |
 | | `IdempotencyClaims.expire(key)` | `DELETE /_control/idempotency-keys/{key}` |
 | `webhook` | `DeliveryHook`, `SendResult`, `Event` with `id()`, `type()`, `scenarioLabel()` and `dueAt(…)`; `EventType`, `EventWriter` | the delivery hook, settle |
 | `refund` | `Refund.settle()`, `Refund.fail(…)`, `Refunds.lockById(…)`, `RefundReply` | settle |
@@ -725,7 +725,7 @@ The length of the list is the number of retries. `StartupCheck` refuses an empty
 
 ### 10.2 `RefundTimer` (COM-116)
 
-Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `Caller.NONE`.
+Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `EventCaller.NONE`.
 
 ### 10.3 `IdempotencyRetentionCleanupJob` (COM-116)
 

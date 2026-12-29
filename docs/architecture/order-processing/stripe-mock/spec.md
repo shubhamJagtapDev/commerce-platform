@@ -790,7 +790,7 @@ Before you write the code:
 - [ ] **LLD** [§5.2 State rules on the entities](lld.md#52-state-rules-on-the-entities) — state rules on the entities.
 - [ ] **LLD** [§5.4 `TestCard`](lld.md#54-testcard) — the test card enum.
 - [ ] **LLD** [§6.1 From object to text](lld.md#61-from-object-to-text) — the event holds the object, not the text.
-- [ ] **LLD** [§6.3 `EventWriter` and `Caller`](lld.md#63-eventwriter-and-caller) — the event writer, and why it needs an open transaction.
+- [ ] **LLD** [§6.3 `EventWriter` and `EventCaller`](lld.md#63-eventwriter-and-eventcaller) — the event writer, and why it needs an open transaction.
 - [ ] **LLD** [§8.3 Locks](lld.md#83-locks) — locks, and the lock order.
 - [ ] **Spike** [Flow 1: create and confirm](../spikes/stripe/observed-behaviour.md#flow-1-create-and-confirm) — the confirm rows.
 - [ ] **Spike** [Added checks (COM-113, 2026-12-22)](../spikes/stripe/observed-behaviour.md#added-checks-com-113-2026-12-22) — which confirm errors Stripe saves.
@@ -896,7 +896,7 @@ Before you write the code:
 - [ ] **Flows** [§8 Webhook delivery and retries](flows.md#8-webhook-delivery-and-retries) — the normal path, and "an event that never committed".
 - [ ] **LLD** [§10.1 `WebhookSender` (COM-121)](lld.md#101-webhooksender-com-121) — the loop, the client and the three times.
 - [ ] **LLD** [§5.2 State rules on the entities](lld.md#52-state-rules-on-the-entities) — the `Event` rows.
-- [ ] **LLD** [§6.3 `EventWriter` and `Caller`](lld.md#63-eventwriter-and-caller) — the one line that this ticket adds.
+- [ ] **LLD** [§6.3 `EventWriter` and `EventCaller`](lld.md#63-eventwriter-and-eventcaller) — the one line that this ticket adds.
 - [ ] **LLD** [§8.2 Mapping traps](lld.md#82-mapping-traps) — `reply_status` was not tested: check it first.
 - [ ] **LLD** [§8.3 Locks](lld.md#83-locks) — `lockDue`.
 - [ ] **LLD** [§9 Transactions](lld.md#9-transactions) — the two sender transactions.

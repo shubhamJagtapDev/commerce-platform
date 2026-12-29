@@ -104,6 +104,12 @@ public final class StripeForm {
         };
     }
 
+    /** An empty value counts as not sent. */
+    public @Nullable String optionalText(String name) {
+        String value = parameters.get(name);
+        return value == null || value.isEmpty() ? null : value;
+    }
+
     /** The choice whose text is the value of the parameter. */
     public <T> @Nullable T optionalChoice(String name, List<T> choices, Function<T, String> text) {
         String value = parameters.get(name);

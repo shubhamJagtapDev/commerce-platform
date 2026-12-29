@@ -47,6 +47,7 @@ class PaymentIntent {
     @Column(insertable = false, updatable = false)
     private @Nullable String scenarioLabel;
 
+    private @Nullable String latestChargeId;
     private Instant createdAt;
 
     /** A copy, so that nobody changes the row through it. */
@@ -66,5 +67,16 @@ class PaymentIntent {
         this.redirectsAllowed = command.redirectsAllowed();
         this.metadata = command.metadata();
         this.createdAt = createdAt;
+    }
+
+    // we don't confirm the payment intent which is either success or canceled
+    boolean canConfirm() {
+        return this.status.equals(PaymentIntentStatus.REQUIRES_PAYMENT_METHOD)
+                || this.status.equals(PaymentIntentStatus.REQUIRES_ACTION);
+    }
+
+    void succeed(String chargeId) {
+        this.status = PaymentIntentStatus.SUCCEEDED;
+        this.latestChargeId = chargeId;
     }
 }

@@ -50,7 +50,9 @@ class StartTest {
                 .query(String.class)
                 .list();
 
-        assertThat(tables).containsExactlyInAnyOrder("flyway_schema_history", "payment_intent", "idempotency_record");
+        assertThat(tables)
+                .containsExactlyInAnyOrder(
+                        "flyway_schema_history", "payment_intent", "idempotency_record", "charge", "event");
     }
 
     @Test

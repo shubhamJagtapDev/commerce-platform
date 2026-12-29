@@ -1,21 +1,20 @@
-package com.commerce.stripemock.stripeapi;
+package com.commerce.stripemock.support;
 
-import com.commerce.stripemock.support.StripeMockTestApplication;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
 /** Reads and writes {@code idempotency_record} as schema.md 2.1 describes it, without the code of stripe-mock. */
-final class IdempotencyRows {
+public final class IdempotencyRows {
 
     private final StripeMockTestApplication stripeMock;
 
-    IdempotencyRows(StripeMockTestApplication stripeMock) {
+    public IdempotencyRows(StripeMockTestApplication stripeMock) {
         this.stripeMock = stripeMock;
     }
 
     /** A call that still runs, or that a stop cut. {@code hashedText} is the text of api.md 2.5. */
-    void insertClaim(String key, String hashedText) {
+    public void insertClaim(String key, String hashedText) {
         stripeMock.jdbc().sql("""
                         insert into stripe_mock.idempotency_record
                                (api_key_hash, idempotency_key, request_hash, request_id, created_at)
@@ -23,7 +22,7 @@ final class IdempotencyRows {
                         """).params(apiKeyHash(), key, sha256(hashedText)).update();
     }
 
-    void insertSavedReplies(String keyPrefix, int count, String age) {
+    public void insertSavedReplies(String keyPrefix, int count, String age) {
         stripeMock
                 .jdbc()
                 .sql("""
@@ -37,7 +36,15 @@ final class IdempotencyRows {
                 .update();
     }
 
-    int count(String keyPrefix) {
+    /** Deletes a claim as another process would, while its call still runs. Gives the number of deleted rows. */
+    public int deleteClaim(String key) {
+        return stripeMock.jdbc().sql("""
+                        delete from stripe_mock.idempotency_record
+                         where idempotency_key = ? and response_status is null
+                        """).param(key).update();
+    }
+
+    public int count(String keyPrefix) {
         return stripeMock
                 .jdbc()
                 .sql("select count(*) from stripe_mock.idempotency_record where starts_with(idempotency_key, ?)")

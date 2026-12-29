@@ -21,6 +21,14 @@ public class StripeIds {
         return "pi_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
     }
 
+    public String charge() {
+        return "ch_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
+    }
+
+    public String event() {
+        return "evt_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
+    }
+
     private String randomText(int length) {
         StringBuilder text = new StringBuilder(length);
         for (int i = 0; i < length; i++) {

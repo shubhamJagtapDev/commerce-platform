@@ -1,7 +1,16 @@
 package com.commerce.stripemock.paymentintent;
 
+import jakarta.persistence.LockModeType;
+import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
 @Repository
-interface PaymentIntents extends JpaRepository<PaymentIntent, String> {}
+interface PaymentIntents extends JpaRepository<PaymentIntent, String> {
+    /** Calls that change one intent run one at a time. This must be the first read of the intent in a transaction. */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select intent from PaymentIntent intent where intent.id = :id")
+    Optional<PaymentIntent> lockById(String id);
+}

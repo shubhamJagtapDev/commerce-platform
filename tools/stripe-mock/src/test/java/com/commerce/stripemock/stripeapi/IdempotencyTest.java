@@ -6,6 +6,7 @@ import static com.commerce.stripemock.support.RawStripeHttp.json;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
+import com.commerce.stripemock.support.IdempotencyRows;
 import com.commerce.stripemock.support.RawStripeHttp;
 import com.commerce.stripemock.support.StripeMockTestApplication;
 import com.commerce.stripemock.support.TestKeys;

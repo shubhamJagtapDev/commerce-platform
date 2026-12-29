@@ -1,6 +1,7 @@
 package com.commerce.stripemock.stripeapi;
 
 import com.commerce.stripemock.platform.LogField;
+import com.commerce.stripemock.platform.StripeApiVersion;
 import com.commerce.stripemock.platform.StripeIds;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -18,8 +19,6 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Slf4j
 class StripeHeadersFilter extends OncePerRequestFilter {
 
-    private static final String STRIPE_API_VERSION = "2025-12-15.clover";
-
     private final StripeIds stripeIds;
 
     StripeHeadersFilter(StripeIds stripeIds) {
@@ -31,7 +30,7 @@ class StripeHeadersFilter extends OncePerRequestFilter {
             throws ServletException, IOException {
         String requestId = stripeIds.requestId();
         response.setHeader("Request-Id", requestId);
-        response.setHeader("Stripe-Version", STRIPE_API_VERSION);
+        response.setHeader("Stripe-Version", StripeApiVersion.CURRENT);
         request.setAttribute("Request-Id", requestId);
 
         try (MDC.MDCCloseable field = MDC.putCloseable(LogField.REQUEST_ID, requestId)) {

@@ -161,6 +161,26 @@ class PaymentIntentRequestRulesTest {
         assertError(http.send("POST", PATH, form), 400, code, param);
     }
 
+    /**
+     * T116-05 to T116-07 for confirm (api.md 2.2 and 3.2). The intent does not exist, so the {@code 400} also proves
+     * that the parameters are checked before the intent is read.
+     */
+    @ParameterizedTest(name = "{0}: {1} {2}")
+    @CsvSource(
+            nullValues = "none",
+            value = {
+                "return_url=https://shop.example/return, parameter_missing, payment_method",
+                "payment_method=pm_card_visa&zzz=1, parameter_unknown, zzz",
+                "zzz=1, parameter_unknown, zzz",
+                "payment_method=pm_card_visa&metadata[a]=b, parameter_unknown, metadata[a]",
+                "confirmation_token=ctoken_1&zzz=1, parameter_unknown, zzz",
+                "confirmation_token=ctoken_1, none, confirmation_token",
+                "payment_method=pm_card_visa&error_on_requires_action=true, none, error_on_requires_action"
+            })
+    void aBadParameterOfConfirmGives400(String form, @Nullable String code, String param) {
+        assertError(http.send("POST", PATH + "/pi_missing/confirm", form), 400, code, param);
+    }
+
     /** The messages of api.md, sections 2.1 and 2.6. */
     @ParameterizedTest
     @CsvSource(
@@ -197,7 +217,19 @@ class PaymentIntentRequestRulesTest {
                 .doesNotContain(stripeMock.property("stripe-mock.api-key"));
     }
 
-    /** T116-07. {@code confirmation_token} is a parameter of confirm, so the slice 116-3 adds its row. */
+    /** T116-07 for confirm. */
+    @ParameterizedTest
+    @ValueSource(strings = {"confirmation_token=ctoken_1", "error_on_requires_action=true"})
+    void anUnsupportedFeatureOfConfirmIsRefusedByName(String parameter) {
+        HttpResponse<String> reply =
+                http.send("POST", PATH + "/pi_missing/confirm", "payment_method=pm_card_visa&" + parameter);
+
+        assertThat(json(reply.body()).path("error").path("message").asString(""))
+                .startsWith("stripe-mock does not support " + parameter)
+                .contains("api.md");
+    }
+
+    /** T116-07 for create. */
     @ParameterizedTest
     @CsvSource({
         "confirm=true, confirm, confirm=true",

@@ -4,6 +4,7 @@ import static com.commerce.stripemock.support.RawStripeHttp.header;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import com.commerce.stripemock.support.IdempotencyRows;
 import com.commerce.stripemock.support.RawStripeHttp;
 import com.commerce.stripemock.support.StripeMockTestApplication;
 import com.commerce.stripemock.support.TestKeys;

@@ -8,6 +8,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
+import javax.sql.DataSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -77,6 +78,11 @@ public final class StripeMockTestApplication implements AutoCloseable {
     /** For a test that reads a table of schema.md. */
     public JdbcClient jdbc() {
         return context.getBean(JdbcClient.class);
+    }
+
+    /** For a test that needs its own open transaction. */
+    DataSource dataSource() {
+        return context.getBean(DataSource.class);
     }
 
     public WebhookReceiver receiver() {

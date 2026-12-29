@@ -105,6 +105,30 @@ public class StripeException extends RuntimeException {
                         "There is currently another in-progress request using this Idempotent Key " + key));
     }
 
+    /** {@code paymentIntent} is the reply object. This package must not know its class (lld.md, section 2.2). */
+    public static StripeException noSuchPaymentMethod(String paymentMethod, Object paymentIntent) {
+        return badRequestWithIntent(
+                "resource_missing", "payment_method", "No such PaymentMethod: '" + paymentMethod + "'", paymentIntent);
+    }
+
+    /** {@code action} is the verb of the message, such as {@code confirm}. */
+    public static StripeException unexpectedState(String action, String paymentIntentStatus, Object paymentIntent) {
+        return badRequestWithIntent(
+                "payment_intent_unexpected_state",
+                null,
+                "You cannot " + action + " this PaymentIntent because it has a status of " + paymentIntentStatus + ".",
+                paymentIntent);
+    }
+
+    public static StripeException returnUrlRequired() {
+        return badRequest(
+                null,
+                null,
+                "This PaymentIntent requires a return_url because it allows redirect-based payment methods. "
+                        + "Pass return_url, or create the PaymentIntent with "
+                        + "automatic_payment_methods[allow_redirects]=never.");
+    }
+
     int statusCode() {
         return statusCode;
     }
@@ -115,6 +139,11 @@ public class StripeException extends RuntimeException {
 
     private static StripeException badRequest(@Nullable String code, @Nullable String param, String message) {
         return invalidRequest(400, code, param, message);
+    }
+
+    private static StripeException badRequestWithIntent(
+            String code, @Nullable String param, String message, Object paymentIntent) {
+        return new StripeException(400, new StripeError("invalid_request_error", code, param, message, paymentIntent));
     }
 
     private static StripeException invalidRequest(
