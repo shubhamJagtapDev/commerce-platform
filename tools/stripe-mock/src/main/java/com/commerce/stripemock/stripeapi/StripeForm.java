@@ -81,15 +81,13 @@ public final class StripeForm {
     }
 
     public long requiredInteger(String name) {
-        String value = requiredText(name);
-        if (DIGITS.matcher(value).matches()) {
-            try {
-                return Long.parseLong(value);
-            } catch (NumberFormatException tooLarge) {
-                // Falls through to the same error.
-            }
-        }
-        throw StripeException.invalidInteger(name, value);
+        return integerOf(name, requiredText(name));
+    }
+
+    /** An empty value is a bad integer, not a missing one. */
+    public @Nullable Long optionalInteger(String name) {
+        String value = parameters.get(name);
+        return value == null ? null : integerOf(name, value);
     }
 
     public @Nullable Boolean optionalBoolean(String name) {
@@ -147,6 +145,17 @@ public final class StripeForm {
     private static String baseName(String name) {
         int bracket = name.indexOf('[');
         return bracket < 0 ? name : name.substring(0, bracket);
+    }
+
+    private static long integerOf(String name, String value) {
+        if (DIGITS.matcher(value).matches()) {
+            try {
+                return Long.parseLong(value);
+            } catch (NumberFormatException tooLarge) {
+                // Falls through to the same error.
+            }
+        }
+        throw StripeException.invalidInteger(name, value);
     }
 
     private static boolean isMetadata(String name) {

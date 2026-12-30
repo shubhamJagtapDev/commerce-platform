@@ -7,9 +7,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import com.commerce.stripemock.support.IdempotencyRows;
-import com.commerce.stripemock.support.IntentLock;
 import com.commerce.stripemock.support.RawStripeHttp;
+import com.commerce.stripemock.support.RowLock;
 import com.commerce.stripemock.support.StripeMockTestApplication;
+import com.commerce.stripemock.support.StripeRows;
 import com.commerce.stripemock.support.TestKeys;
 import com.stripe.exception.InvalidRequestException;
 import java.net.http.HttpResponse;
@@ -38,7 +39,7 @@ class CancelPaymentIntentTest {
     private static StripeMockTestApplication stripeMock;
     private static RawStripeHttp http;
     private static IdempotencyRows keyRows;
-    private static PaymentRows rows;
+    private static StripeRows rows;
 
     private final TestKeys keys;
     /** The {@code order_id} of the intents of this test. PostgreSQL makes it the label. */
@@ -54,7 +55,7 @@ class CancelPaymentIntentTest {
         stripeMock = StripeMockTestApplication.start();
         http = new RawStripeHttp(stripeMock);
         keyRows = new IdempotencyRows(stripeMock);
-        rows = new PaymentRows(stripeMock);
+        rows = new StripeRows(stripeMock);
     }
 
     @AfterAll
@@ -105,7 +106,7 @@ class CancelPaymentIntentTest {
         assertNullMember(intent, "last_payment_error");
         assertNullMember(intent, "cancellation_reason");
         assertThat(rows.events(label))
-                .extracting(PaymentRows.EventRow::type)
+                .extracting(StripeRows.EventRow::type)
                 .containsExactly("payment_intent.payment_failed", "payment_intent.canceled");
         assertThat(read(intentId)).isEqualTo(intent);
     }
@@ -125,9 +126,7 @@ class CancelPaymentIntentTest {
         assertThat(intent.path("cancellation_reason").asString("")).isEqualTo("abandoned");
         assertNullMember(intent, "last_payment_error");
         assertNullMember(intent, "next_action");
-        assertThat(rows.events(label))
-                .extracting(PaymentRows.EventRow::type)
-                .containsExactly("payment_intent.canceled");
+        assertThat(rows.events(label)).extracting(StripeRows.EventRow::type).containsExactly("payment_intent.canceled");
     }
 
     /** api.md 3.4: the {@code 200} is saved, so the same key cancels once. */
@@ -217,7 +216,7 @@ class CancelPaymentIntentTest {
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<HttpResponse<String>> first;
             Future<HttpResponse<String>> second;
-            try (IntentLock lock = IntentLock.hold(stripeMock, intentId)) {
+            try (RowLock lock = RowLock.ofIntent(stripeMock, intentId)) {
                 first = threads.submit(() -> act(firstAction, keys.next(), intentId));
                 lock.awaitWaitingCalls(1);
                 second = threads.submit(() -> act(secondAction, keys.next(), intentId));
@@ -233,7 +232,7 @@ class CancelPaymentIntentTest {
         assertThat(error.path("payment_intent")).isEqualTo(json(won.body()));
         assertThat(rows.intentStatus(intentId)).isEqualTo(status);
         assertThat(rows.charges(intentId)).hasSize(charges);
-        assertThat(rows.events(label)).extracting(PaymentRows.EventRow::type).containsExactly(eventType);
+        assertThat(rows.events(label)).extracting(StripeRows.EventRow::type).containsExactly(eventType);
     }
 
     /** An open intent that needs no {@code return_url}, as the order service creates it. */

@@ -1,0 +1,51 @@
+package com.commerce.stripemock.refund;
+
+import com.commerce.stripemock.stripeapi.StripeCall;
+import com.commerce.stripemock.stripeapi.StripeCalls;
+import com.commerce.stripemock.stripeapi.StripeForm;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.Set;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/v1")
+class RefundController {
+    private final StripeCalls calls;
+    private final CreateRefund createRefund;
+    private final RetrieveRefund retrieveRefund;
+    private final ListRefunds listRefunds;
+
+    RefundController(
+            StripeCalls calls, CreateRefund createRefund, RetrieveRefund retrieveRefund, ListRefunds listRefunds) {
+        this.calls = calls;
+        this.createRefund = createRefund;
+        this.retrieveRefund = retrieveRefund;
+        this.listRefunds = listRefunds;
+    }
+
+    @PostMapping("/refunds")
+    ResponseEntity<String> create(HttpServletRequest request, StripeForm form) {
+        var command = CreateRefundCommand.from(form);
+        var call = StripeCall.of(request, form);
+        return calls.run(call, () -> createRefund.run(command, call.eventCaller()));
+    }
+
+    @GetMapping("/refunds/{id}")
+    ResponseEntity<String> retrieve(@PathVariable String id, HttpServletRequest request, StripeForm form) {
+        form.rejectUnknown(Set.of(), Set.of());
+        var call = StripeCall.of(request, form);
+        return calls.run(call, () -> retrieveRefund.run(id));
+    }
+
+    @GetMapping("/refunds")
+    ResponseEntity<String> list(HttpServletRequest request, StripeForm form) {
+        var command = ListRefundsCommand.from(form);
+        var call = StripeCall.of(request, form);
+        return calls.run(call, () -> listRefunds.run(command));
+    }
+}

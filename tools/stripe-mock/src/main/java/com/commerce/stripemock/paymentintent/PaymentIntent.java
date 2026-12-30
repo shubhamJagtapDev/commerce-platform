@@ -20,7 +20,7 @@ import org.jspecify.annotations.Nullable;
 @Entity
 @Table(name = "payment_intent", schema = "stripe_mock")
 @Getter
-class PaymentIntent {
+public class PaymentIntent {
 
     @Id
     private String id;

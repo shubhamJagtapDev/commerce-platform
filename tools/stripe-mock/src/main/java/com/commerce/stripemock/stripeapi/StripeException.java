@@ -136,6 +136,43 @@ public class StripeException extends RuntimeException {
                 402, new StripeError("card_error", "card_declined", declineCode, null, message, paymentIntent));
     }
 
+    public static StripeException integerTooSmall(String name, long minimum) {
+        return badRequest(
+                "parameter_invalid_integer", name, "This value must be greater than or equal to " + minimum + ".");
+    }
+
+    public static StripeException integerTooLarge(String name, long maximum) {
+        return badRequest(
+                "parameter_invalid_integer", name, "This value must be less than or equal to " + maximum + ".");
+    }
+
+    public static StripeException noSuchRefund(String id) {
+        return invalidRequest(404, "resource_missing", "id", "No such refund: '" + id + "'");
+    }
+
+    /** The use case must throw this one: the same key must work after the payment. */
+    public static StripeException noChargeToRefund(String intentId) {
+        return badRequest(
+                null, null, "This PaymentIntent (" + intentId + ") does not have a successful charge to refund.");
+    }
+
+    /** The use case must return this one and the two below: they are saved for the key. */
+    public static StripeException earlierRefundFailed(String chargeId) {
+        return badRequest(null, null, "A previous attempt to refund charge " + chargeId + " failed.");
+    }
+
+    public static StripeException chargeAlreadyRefunded(String chargeId) {
+        return badRequest("charge_already_refunded", null, "Charge " + chargeId + " has already been refunded.");
+    }
+
+    public static StripeException refundTooLarge(long amount, long left, String currency) {
+        return badRequest(
+                null,
+                "amount",
+                "Refund amount (" + amount + " " + currency + ") is greater than unrefunded amount on charge (" + left
+                        + " " + currency + ")");
+    }
+
     int statusCode() {
         return statusCode;
     }

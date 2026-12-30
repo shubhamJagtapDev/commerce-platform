@@ -10,32 +10,41 @@ import java.sql.SQLException;
 import java.time.Duration;
 
 /**
- * Holds the row lock of one intent in the test's own transaction, so that a confirm or a cancel must wait.
+ * Holds the lock of one row in the test's own transaction, so that a call that needs the row must wait.
  * {@link #close} releases it. stripe-mock stops to wait after 3 s ({@code lock_timeout}).
  */
-public final class IntentLock implements AutoCloseable {
+public final class RowLock implements AutoCloseable {
 
     private final StripeMockTestApplication stripeMock;
     private final Connection connection;
 
-    private IntentLock(StripeMockTestApplication stripeMock, Connection connection) {
+    private RowLock(StripeMockTestApplication stripeMock, Connection connection) {
         this.stripeMock = stripeMock;
         this.connection = connection;
     }
 
-    public static IntentLock hold(StripeMockTestApplication stripeMock, String intentId) throws SQLException {
+    /** A confirm or a cancel of the intent waits. */
+    public static RowLock ofIntent(StripeMockTestApplication stripeMock, String intentId) throws SQLException {
+        return hold(stripeMock, "select id from stripe_mock.payment_intent where id = ? for no key update", intentId);
+    }
+
+    /** A refund of the charge waits. */
+    public static RowLock ofCharge(StripeMockTestApplication stripeMock, String chargeId) throws SQLException {
+        return hold(stripeMock, "select id from stripe_mock.charge where id = ? for no key update", chargeId);
+    }
+
+    /** The same lock mode that Hibernate uses. It does not block the foreign key check of a new child row. */
+    private static RowLock hold(StripeMockTestApplication stripeMock, String lockSql, String id) throws SQLException {
         Connection connection = stripeMock.dataSource().getConnection();
         try {
             connection.setAutoCommit(false);
-            // The same lock mode that Hibernate uses. It does not block the foreign key check of a new charge.
-            try (PreparedStatement lock = connection.prepareStatement(
-                    "select id from stripe_mock.payment_intent where id = ? for no key update")) {
-                lock.setString(1, intentId);
+            try (PreparedStatement lock = connection.prepareStatement(lockSql)) {
+                lock.setString(1, id);
                 try (ResultSet row = lock.executeQuery()) {
-                    assertThat(row.next()).as("intent %s exists", intentId).isTrue();
+                    assertThat(row.next()).as("row %s exists", id).isTrue();
                 }
             }
-            return new IntentLock(stripeMock, connection);
+            return new RowLock(stripeMock, connection);
         } catch (SQLException | RuntimeException | AssertionError failed) {
             connection.close();
             throw failed;

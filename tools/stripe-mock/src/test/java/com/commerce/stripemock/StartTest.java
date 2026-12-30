@@ -52,7 +52,7 @@ class StartTest {
 
         assertThat(tables)
                 .containsExactlyInAnyOrder(
-                        "flyway_schema_history", "payment_intent", "idempotency_record", "charge", "event");
+                        "flyway_schema_history", "payment_intent", "idempotency_record", "charge", "event", "refund");
     }
 
     @Test

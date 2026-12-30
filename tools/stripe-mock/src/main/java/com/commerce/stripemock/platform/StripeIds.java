@@ -25,6 +25,10 @@ public class StripeIds {
         return "ch_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
     }
 
+    public String refund() {
+        return "re_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
+    }
+
     public String event() {
         return "evt_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
     }

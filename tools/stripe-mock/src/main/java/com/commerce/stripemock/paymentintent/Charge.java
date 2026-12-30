@@ -15,7 +15,7 @@ import org.jspecify.annotations.Nullable;
 @Entity
 @Table(name = "charge", schema = "stripe_mock")
 @Getter
-class Charge {
+public class Charge {
 
     /** Every decline of stripe-mock has this code. {@link DeclineCode} holds the reason. */
     static final String CARD_DECLINED = "card_declined";

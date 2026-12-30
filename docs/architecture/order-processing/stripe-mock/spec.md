@@ -891,7 +891,7 @@ Before you write the code:
 - [ ] **API** [§5.2 Delivery request](api.md#52-delivery-request) — the request, and how to sign it.
 - [ ] **Schema** [§2.2 COM-121: webhook delivery](schema.md#22-com-121-webhook-delivery) — the new columns and the new table.
 - [ ] **Schema** [§6.5 Webhook sender claim (C7)](schema.md#65-webhook-sender-claim-c7) — claim, send, record.
-- [ ] **Schema** [§8 Migrations](schema.md#8-migrations) — the V4 row: older events must not be sent.
+- [ ] **Schema** [§8 Migrations](schema.md#8-migrations) — the V005 row: older events must not be sent.
 - [ ] **Flows** [§1 Confirm, step by step](flows.md#1-confirm-step-by-step) — steps 12 to 15.
 - [ ] **Flows** [§8 Webhook delivery and retries](flows.md#8-webhook-delivery-and-retries) — the normal path, and "an event that never committed".
 - [ ] **LLD** [§10.1 `WebhookSender` (COM-121)](lld.md#101-webhooksender-com-121) — the loop, the client and the three times.

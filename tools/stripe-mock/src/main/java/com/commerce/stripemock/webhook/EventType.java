@@ -6,7 +6,8 @@ import jakarta.persistence.EnumeratedValue;
 public enum EventType {
     PAYMENT_INTENT_SUCCEEDED("payment_intent.succeeded"),
     PAYMENT_INTENT_PAYMENT_FAILED("payment_intent.payment_failed"),
-    PAYMENT_INTENT_CANCELED("payment_intent.canceled");
+    PAYMENT_INTENT_CANCELED("payment_intent.canceled"),
+    REFUND_CREATED("refund.created");
 
     @EnumeratedValue
     @JsonValue

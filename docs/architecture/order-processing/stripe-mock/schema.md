@@ -252,7 +252,7 @@ CREATE INDEX refund_charge ON stripe_mock.refund (charge_id);
 CREATE INDEX refund_due ON stripe_mock.refund (auto_change_at) WHERE auto_change_at IS NOT NULL;
 ```
 
-- **`payment_intent` and `currency` in the reply come from the charge** (one join). They are not stored twice.
+- **`payment_intent` and `currency` in the reply come from the charge.** They are not stored twice. The code reads the charge and the refunds with separate queries (amended 2026-12-30, COM-147). A join saves a round trip on retrieve and list, but it needs an extra class for the joined fields, and this internal tool has little traffic. Refund create must not join them: it reads the refunds in a new statement **after** the lock on the charge (6.3).
 - **`scenario_label` (C6)** is set by code at create: the refund's own `metadata[scenario]`, else the label of its intent. A generated column can read only its own row, so it cannot do the fallback. The spike showed that the order service creates refunds with no metadata, so the fallback is the usual case.
 - **`auto_change_at` (C8)** is the time of the next automatic change. The new state comes from the current state:
 
@@ -511,9 +511,9 @@ The plans were checked with `EXPLAIN` on PostgreSQL 18.4 (section 11). The table
 | Index | Kind | Serves |
 |---|---|---|
 | `payment_intent_pkey (id)` | Primary key | every intent call |
-| `charge_intent_and_id (payment_intent_id, id)` | Unique | `latest_charge` foreign key; refund list by `payment_intent` |
+| `charge_intent_and_id (payment_intent_id, id)` | Unique | `latest_charge` foreign key |
 | `charge_one_success_per_intent (payment_intent_id) WHERE status = 'succeeded'` | Partial unique | "one charge per intent" guard; find the charge to refund |
-| `refund_charge (charge_id)` | B-tree | refund total; refund list by `payment_intent` (join) |
+| `refund_charge (charge_id)` | B-tree | refund total; refund list, after a read of the intent and its latest charge |
 | `refund_due (auto_change_at) WHERE auto_change_at IS NOT NULL` | Partial | refund timer claim (6.4) |
 | `idempotency_record_pkey (api_key_hash, idempotency_key)` | Primary key | claim, replay, `DELETE /_control/idempotency-keys/{key}` |
 | `idempotency_record_created_at (created_at)` | B-tree | retention batch (section 7) |
@@ -687,18 +687,19 @@ Run it until a batch is not full. After the delete, a retry with an old key runs
 
 ## 8. Migrations
 
-The database starts empty. One Flyway history covers the schema. Migrations never change after they run outside an ephemeral database (coding standard 6.4). The names are a suggestion; the content per ticket is fixed.
+The database starts empty. One Flyway history covers the schema. Migrations never change after they run outside an ephemeral database (coding standard 6.4). The names are a suggestion; the content per ticket is fixed. The table shows the committed files of COM-116, so the later numbers moved up by one (amended 2026-12-30, COM-147).
 
 | Ticket | Migration | Content |
 |---|---|---|
 | COM-136 | — | Flyway configured, no tables (grilling Q19) |
-| COM-116 | `V1__create_payment_objects.sql` | `payment_intent`, `charge`, the latest-charge foreign key, `refund`, their indexes |
-| COM-116 | `V2__create_idempotency_record.sql` | `idempotency_record`, its index |
-| COM-116 | `V3__create_event.sql` | `event` (no delivery columns) |
-| COM-121 | `V4__add_webhook_delivery.sql` | `event` delivery columns, `event_due`, `webhook_delivery`. Then `UPDATE event SET delivery_status = 'delivered', next_attempt_at = NULL`, so events written before COM-121 are not all sent at its first start |
-| COM-119 | `V5__create_fault_rule.sql` | `fault_rule`, `fault_rule_match` |
-| COM-119 | `V6__create_journal_entry.sql` | `journal_entry`, its index, `event_scenario`, `payment_intent_scenario`, `refund_scenario` |
-| COM-119 | `V7__add_event_delivery_plan.sql` | the provisional `event` columns (section 2.3), final after the COM-119 design session |
+| COM-116 | `V001__create_payment_objects.sql` | `payment_intent` |
+| COM-116 | `V002__create_idempotency_record.sql` | `idempotency_record`, its index |
+| COM-116 | `V003__create_charge_and_event.sql` | `charge`, its indexes, the latest-charge foreign key, `event` (no delivery columns) |
+| COM-116 | `V004__create_refund.sql` | `refund`, its indexes |
+| COM-121 | `V005__add_webhook_delivery.sql` | `event` delivery columns, `event_due`, `webhook_delivery`. Then `UPDATE event SET delivery_status = 'delivered', next_attempt_at = NULL`, so events written before COM-121 are not all sent at its first start |
+| COM-119 | `V006__create_fault_rule.sql` | `fault_rule`, `fault_rule_match` |
+| COM-119 | `V007__create_journal_entry.sql` | `journal_entry`, its index, `event_scenario`, `payment_intent_scenario`, `refund_scenario` |
+| COM-119 | `V008__add_event_delivery_plan.sql` | the provisional `event` columns (section 2.3), final after the COM-119 design session |
 
 ## 9. Choices made in COM-113
 
@@ -742,4 +743,4 @@ Also checked:
 - `scenario_label` gave `O-42`, `F06:run-7` (both keys sent) and `NULL` (no keys).
 - `ON CONFLICT DO NOTHING` on an existing claim inserted nothing.
 - `DELETE` of a scenario's rules kept its journal rows.
-- `EXPLAIN` used `fault_rule_match` (with `LockRows`) for 6.6, `event_due` for 6.5, `refund_due` for 6.4, `refund_charge` for the refund total, and `charge_intent_and_id` with `refund_charge` for the refund list.
+- `EXPLAIN` used `fault_rule_match` (with `LockRows`) for 6.6, `event_due` for 6.5, `refund_due` for 6.4, `refund_charge` for the refund total, and `charge_intent_and_id` with `refund_charge` for the refund list. That list plan was for the earlier design with a join. Since COM-147, the list reads the intent, its latest charge and then the refunds, and was not checked again with `EXPLAIN`.

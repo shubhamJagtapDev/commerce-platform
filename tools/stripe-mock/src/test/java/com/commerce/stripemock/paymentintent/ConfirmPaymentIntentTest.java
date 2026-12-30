@@ -7,9 +7,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import com.commerce.stripemock.support.IdempotencyRows;
-import com.commerce.stripemock.support.IntentLock;
 import com.commerce.stripemock.support.RawStripeHttp;
+import com.commerce.stripemock.support.RowLock;
 import com.commerce.stripemock.support.StripeMockTestApplication;
+import com.commerce.stripemock.support.StripeRows;
 import com.commerce.stripemock.support.TestKeys;
 import com.stripe.exception.CardException;
 import com.stripe.exception.StripeException;
@@ -41,7 +42,7 @@ class ConfirmPaymentIntentTest {
     private static StripeMockTestApplication stripeMock;
     private static RawStripeHttp http;
     private static IdempotencyRows keyRows;
-    private static PaymentRows rows;
+    private static StripeRows rows;
 
     private final TestKeys keys;
     /** The {@code order_id} of the intents of this test. PostgreSQL makes it the label. */
@@ -57,7 +58,7 @@ class ConfirmPaymentIntentTest {
         stripeMock = StripeMockTestApplication.start();
         http = new RawStripeHttp(stripeMock);
         keyRows = new IdempotencyRows(stripeMock);
-        rows = new PaymentRows(stripeMock);
+        rows = new StripeRows(stripeMock);
     }
 
     @AfterAll
@@ -87,7 +88,7 @@ class ConfirmPaymentIntentTest {
         assertThat(paid.getLastPaymentError()).isNull();
         assertThat(paid.getMetadata()).containsEntry("order_id", label);
         assertThat(rows.charges(intentId))
-                .containsExactly(new PaymentRows.ChargeRow(
+                .containsExactly(new StripeRows.ChargeRow(
                         paid.getLatestCharge(), 129_900L, "inr", "succeeded", "pm_card_visa", null, null));
     }
 
@@ -277,7 +278,7 @@ class ConfirmPaymentIntentTest {
         String key = keys.next();
 
         HttpResponse<String> failed;
-        try (IntentLock ignored = IntentLock.hold(stripeMock, intentId)) {
+        try (RowLock ignored = RowLock.ofIntent(stripeMock, intentId)) {
             failed = confirm(key, intentId, VISA);
         }
         int keysAfterTheError = keyRows.count(key);
@@ -300,7 +301,7 @@ class ConfirmPaymentIntentTest {
         HttpResponse<String> reply;
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<HttpResponse<String>> running;
-            try (IntentLock lock = IntentLock.hold(stripeMock, intentId)) {
+            try (RowLock lock = RowLock.ofIntent(stripeMock, intentId)) {
                 running = threads.submit(() -> confirm(key, intentId, VISA));
                 lock.awaitWaitingCalls(1);
                 assertThat(keyRows.deleteClaim(key)).isEqualTo(1);
@@ -323,7 +324,7 @@ class ConfirmPaymentIntentTest {
         try (ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor()) {
             Future<HttpResponse<String>> one;
             Future<HttpResponse<String>> two;
-            try (IntentLock lock = IntentLock.hold(stripeMock, intentId)) {
+            try (RowLock lock = RowLock.ofIntent(stripeMock, intentId)) {
                 one = threads.submit(() -> confirm(keys.next(), intentId, VISA));
                 two = threads.submit(() -> confirm(keys.next(), intentId, VISA));
                 lock.awaitWaitingCalls(2);
@@ -367,7 +368,7 @@ class ConfirmPaymentIntentTest {
                         {"type": "card_error", "code": "card_declined", "decline_code": "%s", "charge": "%s", "message": "%s"}
                         """.formatted(declineCode, chargeId, message)));
         assertThat(rows.charges(intentId))
-                .containsExactly(new PaymentRows.ChargeRow(
+                .containsExactly(new StripeRows.ChargeRow(
                         chargeId, 129_900L, "inr", "failed", card, "card_declined", declineCode));
         assertThat(rows.events(label)).singleElement().satisfies(event -> {
             assertThat(event.type()).isEqualTo("payment_intent.payment_failed");
@@ -426,10 +427,10 @@ class ConfirmPaymentIntentTest {
         assertThat(intent.path("status").asString("")).isEqualTo("succeeded");
         assertNullMember(intent, "last_payment_error");
         assertThat(rows.charges(intentId))
-                .extracting(PaymentRows.ChargeRow::status)
+                .extracting(StripeRows.ChargeRow::status)
                 .containsExactly("failed", "succeeded");
         assertThat(rows.events(label))
-                .extracting(PaymentRows.EventRow::type)
+                .extracting(StripeRows.EventRow::type)
                 .containsExactly("payment_intent.payment_failed", "payment_intent.succeeded");
     }
 

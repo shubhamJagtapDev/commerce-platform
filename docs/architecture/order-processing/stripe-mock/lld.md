@@ -429,7 +429,7 @@ An entity has no setters. A method changes all fields that belong together, so a
 ### 5.3 Refund create
 
 1. Find the intent. Not found: throw `404` with `param: id`.
-2. Lock its successful charge: `charges.lockSucceeded(intentId)`. None: **throw** the `400` (not saved, seen).
+2. Lock its successful charge: `charges.lockSucceededCharge(intentId)`. None: **throw** the `400` (not saved, seen).
 3. Read all refunds of the charge. Compute the sum of `pending` and `succeeded` ones, and whether one `failed`.
 4. A failed one: return that `400`. Nothing left: return `charge_already_refunded`. Amount larger than what is left: return the `400` with `param: amount`.
 5. Create the refund by the card's refund behaviour, with its label and `auto_change_at`. Write `refund.created`. Return `200`.
