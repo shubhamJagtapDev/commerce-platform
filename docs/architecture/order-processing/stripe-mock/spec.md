@@ -859,7 +859,7 @@ Before you write the code:
 - [ ] **Schema** [§2.1 COM-116: objects, idempotency and event rows](schema.md#21-com-116-objects-idempotency-and-event-rows) — `auto_change_at` and its rule by status.
 - [ ] **Schema** [§6.4 Refund timer claim (C8)](schema.md#64-refund-timer-claim-c8) — the timer claim.
 - [ ] **LLD** [§5.2 State rules on the entities](lld.md#52-state-rules-on-the-entities) — `settle` and `fail`.
-- [ ] **LLD** [§10.2 `RefundTimer` (COM-116)](lld.md#102-refundtimer-com-116) — the timer.
+- [ ] **LLD** [§10.2 `RefundStatusChangeJob` (COM-116)](lld.md#102-refundstatuschangejob-com-116) — the timer.
 - [ ] **LLD** [§11.2 Threads](lld.md#112-threads) — the job threads.
 - [ ] **Spike** [Flow 2b: refund that fails (2025-12-15.clover)](../spikes/stripe/observed-behaviour.md#flow-2b-refund-that-fails-2025-12-15clover) — what real Stripe did.
 - [ ] **PostgreSQL concepts** [§12 SKIP LOCKED leases](../postgres-concepts.md#12-skip-locked-leases) — `SKIP LOCKED`.

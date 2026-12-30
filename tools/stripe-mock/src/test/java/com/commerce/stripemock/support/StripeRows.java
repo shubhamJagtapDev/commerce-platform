@@ -7,7 +7,7 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * The rows of the Stripe objects and events, as schema.md 2.1 describes them. It reads them, and it sets up a refund
- * state that no call can make yet.
+ * state without a wait for the job.
  */
 public final class StripeRows {
 
@@ -55,7 +55,7 @@ public final class StripeRows {
                         """).param(intentId).query(RefundRow.class).list();
     }
 
-    /** Makes the refund {@code failed}, as the refund timer of COM-148 does later. */
+    /** Makes the refund {@code failed}, as the job does, but at once. */
     public void failRefund(String refundId) {
         int changed = stripeMock.jdbc().sql("""
                         update stripe_mock.refund

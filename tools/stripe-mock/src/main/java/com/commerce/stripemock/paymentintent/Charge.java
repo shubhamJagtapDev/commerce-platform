@@ -56,6 +56,11 @@ public class Charge {
         this.createdAt = createdAt;
     }
 
+    /** The card decides it. A charge exists only for a known card, so the card is always found. */
+    public RefundBehavior refundBehavior() {
+        return TestCard.find(paymentMethod).orElseThrow().refundBehavior();
+    }
+
     static Charge succeeded(String id, PaymentIntent intent, TestCard card, Instant createdAt) {
         return new Charge(id, intent, ChargeStatus.SUCCEEDED, card, createdAt);
     }

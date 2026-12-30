@@ -7,7 +7,9 @@ public enum EventType {
     PAYMENT_INTENT_SUCCEEDED("payment_intent.succeeded"),
     PAYMENT_INTENT_PAYMENT_FAILED("payment_intent.payment_failed"),
     PAYMENT_INTENT_CANCELED("payment_intent.canceled"),
-    REFUND_CREATED("refund.created");
+    REFUND_CREATED("refund.created"),
+    REFUND_UPDATED("refund.updated"),
+    REFUND_FAILED("refund.failed");
 
     @EnumeratedValue
     @JsonValue

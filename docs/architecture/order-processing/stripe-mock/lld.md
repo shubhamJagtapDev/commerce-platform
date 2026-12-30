@@ -55,7 +55,7 @@ flowchart TD
     SC --> DB
     subgraph BG["Background"]
         WS["WebhookSender"]
-        RT["RefundTimer"]
+        RT["RefundStatusChangeJob"]
         RC["IdempotencyRetentionCleanupJob"]
     end
     BG --> DB
@@ -110,14 +110,14 @@ com.commerce.stripemock
 │   ├── PaymentIntent, PaymentIntentStatus, PaymentIntents
 │   ├── Charge, ChargeStatus, Charges
 │   ├── PaymentIntentReply
-│   └── TestCard, ConfirmResult, DeclineCode
+│   └── TestCard, ConfirmResult, DeclineCode, RefundBehavior
 │
 ├── refund
 │   ├── RefundController
 │   ├── CreateRefund, RetrieveRefund, ListRefunds
 │   ├── Refund, RefundStatus, Refunds
 │   ├── RefundReply, RefundListReply
-│   └── RefundTimer
+│   └── RefundStatusChangeJob
 │
 ├── webhook
 │   ├── Event, EventType, Events, EventWriter, EventReply        COM-116
@@ -441,16 +441,16 @@ Step 3 reads rows, not a SQL sum. A test charge has few refunds, and the lock of
 One enum constant for each row of [`api.md`, section 4](api.md#4-test-payment-methods) (L14):
 
 ```java
-VISA("pm_card_visa", SUCCEEDS, AT_ONCE),
-REFUND_FAIL("pm_card_refundFail", SUCCEEDS, FAILS_LATER),
-PENDING_REFUND("pm_card_pendingRefund", SUCCEEDS, SETTLES_LATER),
+VISA("pm_card_visa", ConfirmResult.SUCCEEDS),
+REFUND_FAIL("pm_card_refundFail", RefundBehavior.FAILS_LATER),
+PENDING_REFUND("pm_card_pendingRefund", RefundBehavior.SETTLES_LATER),
 CHARGE_DECLINED("pm_card_chargeDeclined", DeclineCode.GENERIC_DECLINE),
 …
 ```
 
 `ConfirmResult` names the branch of the confirm. `DeclineCode` holds the reason of a decline and its message, because `Charge` and the replies also use it (amended 2026-12-29, COM-145).
 
-Refund code reads the behaviour from the charge: `TestCard.find(charge.paymentMethod())`.
+Refund code asks the charge: `charge.refundBehavior()`. The charge finds its `TestCard`, so only the enum `RefundBehavior` is public and the card list stays inside `paymentintent` (amended 2026-12-30, COM-148).
 
 ### 5.5 IDs and time
 
@@ -665,7 +665,7 @@ List<Event> lockDue(Instant now, Limit limit);
 | **Work** | `StripeCalls.workAndSave` | lock → change → event → saved reply |
 | Send: claim | `WebhookSender` | lock one event → `shouldSend` → lease, only if the answer is `true` |
 | Send: record | `WebhookSender` | event result → delivery row → `afterSend` |
-| Refund timer batch | `RefundTimer` | up to 50 refunds and their events |
+| Refund timer batch | `RefundStatusChangeJob` | up to 50 refunds and their events |
 | Cleanup batch | `IdempotencyRetentionCleanupJob` | up to 500 rows |
 | Leftover claims | `LeftoverClaimCleanJob` | one `DELETE`, at startup |
 
@@ -728,9 +728,11 @@ The length of the list is the number of retries. `StartupCheck` refuses an empty
 
 `StartupCheck` refuses a lease that is not longer than both timeouts together.
 
-### 10.2 `RefundTimer` (COM-116)
+### 10.2 `RefundStatusChangeJob` (COM-116)
 
-Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `EventCaller.NONE`.
+Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `EventCaller.NONE`. An error rolls back the whole batch. Spring logs it, and the next run tries again.
+
+Its name was `RefundTimer` before COM-148 (2026-12-30). The other documents call this part "the refund timer".
 
 ### 10.3 `IdempotencyRetentionCleanupJob` (COM-116)
 

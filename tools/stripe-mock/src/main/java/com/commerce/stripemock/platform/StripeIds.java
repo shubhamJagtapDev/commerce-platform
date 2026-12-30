@@ -29,6 +29,11 @@ public class StripeIds {
         return "re_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
     }
 
+    /** Stripe makes a balance transaction when the money of a failed refund comes back. Here it is only an ID. */
+    public String balanceTransaction() {
+        return "txn_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
+    }
+
     public String event() {
         return "evt_" + randomText(STRIPE_OBJECT_RANDOM_TEXT_LEN);
     }

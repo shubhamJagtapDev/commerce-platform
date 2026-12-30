@@ -2,16 +2,20 @@ package com.commerce.stripemock.refund;
 
 import static com.commerce.stripemock.support.RawStripeHttp.json;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.commerce.stripemock.support.RawStripeHttp;
 import com.commerce.stripemock.support.TestKeys;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import tools.jackson.databind.JsonNode;
 
 /** The calls that a refund test needs: make a payment, refund it, and read the refunds. */
 final class RefundRequests {
 
     static final String REFUNDS = "/v1/refunds";
+    static final String REFUND_FAIL = "pm_card_refundFail";
+    static final String PENDING_REFUND = "pm_card_pendingRefund";
     private static final String INTENTS = "/v1/payment_intents";
 
     private final RawStripeHttp http;
@@ -36,8 +40,13 @@ final class RefundRequests {
     }
 
     String paidIntent(String label, long amount) {
+        return paidIntent(label, amount, "pm_card_visa");
+    }
+
+    /** The card decides what a refund of the payment does later (api.md, section 4). */
+    String paidIntent(String label, long amount, String paymentMethod) {
         String intentId = newIntent(label, amount);
-        ok(confirm(intentId, "pm_card_visa"));
+        ok(confirm(intentId, paymentMethod));
         return intentId;
     }
 
@@ -62,6 +71,16 @@ final class RefundRequests {
 
     HttpResponse<String> read(String refundId) {
         return http.send("GET", REFUNDS + "/" + refundId, null);
+    }
+
+    /** Reads the refund until the job has changed it, and returns it as it is then. */
+    JsonNode awaitStatus(JsonNode refund, String status) {
+        String refundId = refund.path("id").asString("");
+        return await().atMost(Duration.ofSeconds(15))
+                .pollInterval(Duration.ofMillis(20))
+                .until(
+                        () -> json(ok(read(refundId)).body()),
+                        now -> now.path("status").asString("").equals(status));
     }
 
     /** {@code more} is empty, or starts with {@code &}. */

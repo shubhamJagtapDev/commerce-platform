@@ -300,7 +300,7 @@ class CreateRefundTest {
         assertThat(rows.events(label)).hasSize(2);
     }
 
-    /** api.md 3.5, check 5. The test makes the refund fail, because the refund timer comes with COM-148. */
+    /** api.md 3.5, check 5. {@code RefundStatusChangeJobTest} has the same check with the real job. */
     @Test
     void afterAFailedRefundTheChargeCannotBeRefunded() {
         String intentId = requests.paidIntent(label, 1000);

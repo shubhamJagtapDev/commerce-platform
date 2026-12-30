@@ -21,6 +21,9 @@ import org.jspecify.annotations.Nullable;
 @Getter
 class Refund {
 
+    /** The only pending reason of stripe-mock. */
+    private static final String INSUFFICIENT_FUNDS = "insufficient_funds";
+
     @Id
     private String id;
 
@@ -43,6 +46,9 @@ class Refund {
 
     private @Nullable String failureBalanceTransaction;
 
+    /** When RefundStatusChangeJob changes this refund. Null: it never changes. */
+    private @Nullable Instant autoChangeAt;
+
     private Instant createdAt;
 
     /** A copy, so that nobody changes the row through it. */
@@ -57,16 +63,33 @@ class Refund {
             String id,
             Charge charge,
             long amount,
+            RefundStatus status,
             Map<String, String> metadata,
             @Nullable String scenarioLabel,
             Instant createdAt) {
         this.id = id;
         this.chargeId = charge.getId();
         this.amount = amount;
-        this.status = RefundStatus.SUCCEEDED;
+        this.status = status;
         this.metadata = metadata;
         this.scenarioLabel = scenarioLabel;
         this.createdAt = createdAt;
+    }
+
+    /** The money arrived. */
+    void settle() {
+        this.status = RefundStatus.SUCCEEDED;
+        this.pendingReason = null;
+        this.autoChangeAt = null;
+    }
+
+    /** The money came back. {@code balanceTransaction} is the ID of that movement. */
+    void fail(String reason, String balanceTransaction) {
+        this.status = RefundStatus.FAILED;
+        this.failureReason = reason;
+        this.failureBalanceTransaction = balanceTransaction;
+        this.pendingReason = null;
+        this.autoChangeAt = null;
     }
 
     static Refund succeeded(
@@ -76,6 +99,35 @@ class Refund {
             Map<String, String> metadata,
             @Nullable String scenarioLabel,
             Instant createdAt) {
-        return new Refund(id, charge, amount, metadata, scenarioLabel, createdAt);
+        return new Refund(id, charge, amount, RefundStatus.SUCCEEDED, metadata, scenarioLabel, createdAt);
+    }
+
+    /** {@code succeeded} now. {@code RefundStatusChangeJob} makes it {@code failed} at {@code failsAt}. */
+    static Refund failingLater(
+            String id,
+            Charge charge,
+            long amount,
+            Map<String, String> metadata,
+            @Nullable String scenarioLabel,
+            Instant createdAt,
+            Instant failsAt) {
+        var refund = new Refund(id, charge, amount, RefundStatus.SUCCEEDED, metadata, scenarioLabel, createdAt);
+        refund.autoChangeAt = failsAt;
+        return refund;
+    }
+
+    /** {@code pending} now. {@code RefundStatusChangeJob} makes it {@code succeeded} at {@code settlesAt}. */
+    static Refund pending(
+            String id,
+            Charge charge,
+            long amount,
+            Map<String, String> metadata,
+            @Nullable String scenarioLabel,
+            Instant createdAt,
+            Instant settlesAt) {
+        var refund = new Refund(id, charge, amount, RefundStatus.PENDING, metadata, scenarioLabel, createdAt);
+        refund.pendingReason = INSUFFICIENT_FUNDS;
+        refund.autoChangeAt = settlesAt;
+        return refund;
     }
 }

@@ -33,6 +33,11 @@ public final class RowLock implements AutoCloseable {
         return hold(stripeMock, "select id from stripe_mock.charge where id = ? for no key update", chargeId);
     }
 
+    /** The job skips the refund. */
+    public static RowLock ofRefund(StripeMockTestApplication stripeMock, String refundId) throws SQLException {
+        return hold(stripeMock, "select id from stripe_mock.refund where id = ? for no key update", refundId);
+    }
+
     /** The same lock mode that Hibernate uses. It does not block the foreign key check of a new child row. */
     private static RowLock hold(StripeMockTestApplication stripeMock, String lockSql, String id) throws SQLException {
         Connection connection = stripeMock.dataSource().getConnection();
@@ -65,8 +70,12 @@ public final class RowLock implements AutoCloseable {
                         """).query(Integer.class).single();
     }
 
+    /** A second call does nothing, so a test can release the lock early. */
     @Override
     public void close() throws SQLException {
+        if (connection.isClosed()) {
+            return;
+        }
         try (connection) {
             connection.rollback();
         }
