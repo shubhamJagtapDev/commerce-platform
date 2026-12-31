@@ -201,6 +201,7 @@ Stripe also sends `doc_url` and `request_log_url` (seen). stripe-mock leaves the
 | 400 | `invalid_request_error` | — | any | bad boolean, bad choice, metadata limits, not supported (2.2) | mock |
 | 400 | `invalid_request_error` | `amount_too_small` | create | "Amount must be at least 50 minor units." | seen (code) |
 | 400 | `invalid_request_error` | `parameter_invalid_integer` | refund create | "This value must be greater than or equal to 1." (`param: amount`; `amount=0`) | seen (2026-12-22) |
+| 400 | `invalid_request_error` | `parameter_invalid_integer` | refund list | "This value must be greater than or equal to 1." (`param: limit`; `limit=0`), "This value must be less than or equal to 100." (`param: limit`; `limit=101`) | mock |
 | 400 | `idempotency_error` | — | any `POST` | "Idempotent key length is <n> characters long, which is outside accepted lengths. Idempotent Keys must be 1-255 characters long." (`param` left out) | seen (2026-12-22) |
 | 400 | `invalid_request_error` | — | any | "Invalid request body." (a broken `%` code, more than 1000 parameters, or a form over 2 MB; `param` left out) | mock |
 | 400 | `invalid_request_error` | — | create | "Invalid currency: <value>." (not 3 lower-case letters) | mock |

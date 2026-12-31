@@ -620,7 +620,7 @@ An arrow means "must be done first". Slices with no arrow between them can be bu
 | **116-5** Cancel a payment | cancel an open intent, and see a paid one refuse it | cancel; its event; the race with a confirm | 116-4 | T116-33 to 35 |
 | **116-6** Refund a payment | refund in two parts, and see the third refused | table `refund`; create, retrieve, list; the lock on the charge | 116-3 | T116-36 to 44 |
 | **116-7** A refund changes later | watch a refund become `failed` by itself | the two refund cards; the timer; its events | 116-6 | T116-45 to 49 |
-| **116-8** Phase 2 can stand around a call | run the stub tests | `CallHook`, `Decision`, `CallResult`, `NoCallHook`; the calls in `StripeCalls`; the public types of `lld.md` 7.3 | 116-3 | T116-50 to 55 |
+| **116-8** Phase 2 can stand around a call | run the stub tests | `CallHook`, `Decision`, `CallResult`, `NoCallHook`; the calls in `StripeCalls`; the label of each call and its log field; the public types of `lld.md` 7.3 | 116-3 | T116-50 to 55 |
 
 **Parameter tests grow with the endpoints.** T116-05 to 07 start with create in 116-1. Each later slice adds the rows for the parameters of its own endpoints.
 
@@ -766,7 +766,7 @@ Before you write the code:
 - [ ] **LLD** [§3.4 Unexpected errors (L10)](lld.md#34-unexpected-errors-l10) — what happens to the claim after an unexpected error.
 - [ ] **LLD** [§4 Idempotency in code](lld.md#4-idempotency-in-code) — the claim in code, and why not `persist`.
 - [ ] **LLD** [§9 Transactions](lld.md#9-transactions) — which transaction holds what.
-- [ ] **LLD** [§10.3 `RetentionCleanup` (COM-116)](lld.md#103-retentioncleanup-com-116) — when a run stops.
+- [ ] **LLD** [§10.3 `IdempotencyRetentionCleanupJob` (COM-116)](lld.md#103-idempotencyretentioncleanupjob-com-116) — when a run stops.
 - [ ] **LLD** [§11.1 Start](lld.md#111-start) — why the startup cleanup is not an `ApplicationRunner`.
 - [ ] **Spike** [Flow 3: idempotency](../spikes/stripe/observed-behaviour.md#flow-3-idempotency) — what real Stripe did.
 - [ ] **PostgreSQL concepts** [§6 INSERT … ON CONFLICT](../postgres-concepts.md#6-insert--on-conflict) — `ON CONFLICT DO NOTHING`.
@@ -790,7 +790,7 @@ Before you write the code:
 - [ ] **LLD** [§5.2 State rules on the entities](lld.md#52-state-rules-on-the-entities) — state rules on the entities.
 - [ ] **LLD** [§5.4 `TestCard`](lld.md#54-testcard) — the test card enum.
 - [ ] **LLD** [§6.1 From object to text](lld.md#61-from-object-to-text) — the event holds the object, not the text.
-- [ ] **LLD** [§6.3 `EventWriter` and `Caller`](lld.md#63-eventwriter-and-caller) — the event writer, and why it needs an open transaction.
+- [ ] **LLD** [§6.3 `EventWriter` and `EventCaller`](lld.md#63-eventwriter-and-eventcaller) — the event writer, and why it needs an open transaction.
 - [ ] **LLD** [§8.3 Locks](lld.md#83-locks) — locks, and the lock order.
 - [ ] **Spike** [Flow 1: create and confirm](../spikes/stripe/observed-behaviour.md#flow-1-create-and-confirm) — the confirm rows.
 - [ ] **Spike** [Added checks (COM-113, 2026-12-22)](../spikes/stripe/observed-behaviour.md#added-checks-com-113-2026-12-22) — which confirm errors Stripe saves.
@@ -859,7 +859,7 @@ Before you write the code:
 - [ ] **Schema** [§2.1 COM-116: objects, idempotency and event rows](schema.md#21-com-116-objects-idempotency-and-event-rows) — `auto_change_at` and its rule by status.
 - [ ] **Schema** [§6.4 Refund timer claim (C8)](schema.md#64-refund-timer-claim-c8) — the timer claim.
 - [ ] **LLD** [§5.2 State rules on the entities](lld.md#52-state-rules-on-the-entities) — `settle` and `fail`.
-- [ ] **LLD** [§10.2 `RefundTimer` (COM-116)](lld.md#102-refundtimer-com-116) — the timer.
+- [ ] **LLD** [§10.2 `RefundStatusChangeJob` (COM-116)](lld.md#102-refundstatuschangejob-com-116) — the timer.
 - [ ] **LLD** [§11.2 Threads](lld.md#112-threads) — the job threads.
 - [ ] **Spike** [Flow 2b: refund that fails (2025-12-15.clover)](../spikes/stripe/observed-behaviour.md#flow-2b-refund-that-fails-2025-12-15clover) — what real Stripe did.
 - [ ] **PostgreSQL concepts** [§12 SKIP LOCKED leases](../postgres-concepts.md#12-skip-locked-leases) — `SKIP LOCKED`.
@@ -875,6 +875,8 @@ Before you write the code:
 - [ ] **LLD** [§7.3 What must be public for `control`](lld.md#73-what-must-be-public-for-control) — what must be public.
 - [ ] **LLD** [§3.2 `StripeCalls`](lld.md#32-stripecalls) — `refuse`, `answer`, and a hook that fails.
 - [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the six stub tests of `/v1`.
+- [ ] **LLD** [§3.1 Filter, form and controller](lld.md#31-filter-form-and-controller) — where the label of each operation comes from.
+- [ ] **LLD** [§13 Logs and health](lld.md#13-logs-and-health) — the log field `label`, and the open question about its line.
 - [ ] **Flows** [§11 Phase 2: the `/v1` hook positions](flows.md#11-phase-2-the-v1-hook-positions) — what phase 2 does at each position.
 - [ ] **Schema** [§6.1 Claim an idempotency key (C5)](schema.md#61-claim-an-idempotency-key-c5) — what the table holds at each position.
 - [ ] **Gate:** I can show where the hook positions are in my code, and what a second call with the same key gets at each one. Then I start.
@@ -889,12 +891,12 @@ Before you write the code:
 - [ ] **API** [§5.2 Delivery request](api.md#52-delivery-request) — the request, and how to sign it.
 - [ ] **Schema** [§2.2 COM-121: webhook delivery](schema.md#22-com-121-webhook-delivery) — the new columns and the new table.
 - [ ] **Schema** [§6.5 Webhook sender claim (C7)](schema.md#65-webhook-sender-claim-c7) — claim, send, record.
-- [ ] **Schema** [§8 Migrations](schema.md#8-migrations) — the V4 row: older events must not be sent.
+- [ ] **Schema** [§8 Migrations](schema.md#8-migrations) — the V005 row: older events must not be sent.
 - [ ] **Flows** [§1 Confirm, step by step](flows.md#1-confirm-step-by-step) — steps 12 to 15.
 - [ ] **Flows** [§8 Webhook delivery and retries](flows.md#8-webhook-delivery-and-retries) — the normal path, and "an event that never committed".
 - [ ] **LLD** [§10.1 `WebhookSender` (COM-121)](lld.md#101-webhooksender-com-121) — the loop, the client and the three times.
 - [ ] **LLD** [§5.2 State rules on the entities](lld.md#52-state-rules-on-the-entities) — the `Event` rows.
-- [ ] **LLD** [§6.3 `EventWriter` and `Caller`](lld.md#63-eventwriter-and-caller) — the one line that this ticket adds.
+- [ ] **LLD** [§6.3 `EventWriter` and `EventCaller`](lld.md#63-eventwriter-and-eventcaller) — the one line that this ticket adds.
 - [ ] **LLD** [§8.2 Mapping traps](lld.md#82-mapping-traps) — `reply_status` was not tested: check it first.
 - [ ] **LLD** [§8.3 Locks](lld.md#83-locks) — `lockDue`.
 - [ ] **LLD** [§9 Transactions](lld.md#9-transactions) — the two sender transactions.

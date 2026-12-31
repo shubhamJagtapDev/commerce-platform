@@ -76,3 +76,6 @@ management:
 
 server:
   port: 8084
+  tomcat:
+    # stripe-java leaves [ and ] raw in a query, for example expand[0]=latest_charge. Tomcat refuses them by default.
+    relaxed-query-chars: "[,]"

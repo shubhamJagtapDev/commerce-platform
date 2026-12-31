@@ -1,5 +1,6 @@
 package com.commerce.stripemock.platform;
 
+import java.time.Clock;
 import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.AbstractDependsOnBeanFactoryPostProcessor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -23,6 +24,11 @@ class PlatformConfiguration {
         scheduler.setPoolSize(3);
         scheduler.setThreadNamePrefix("stripe-mock-jobs-");
         return scheduler;
+    }
+
+    @Bean
+    Clock clock() {
+        return Clock.systemUTC();
     }
 
     @Bean

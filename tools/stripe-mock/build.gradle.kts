@@ -19,6 +19,8 @@ java {
 
 dependencies {
     compileOnly(libs.jspecify)
+    compileOnly(libs.lombok)
+    annotationProcessor(libs.lombok)
     errorprone(libs.error.prone.core)
     errorprone(libs.nullaway)
 
@@ -32,8 +34,11 @@ dependencies {
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:testcontainers-postgresql")
+    testImplementation(libs.archunit.junit5)
     // The real SDK is the client of the tests.
     testImplementation(libs.stripe.java)
+    testImplementation(libs.java.uuid.generator)
+    testCompileOnly(libs.jspecify)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 

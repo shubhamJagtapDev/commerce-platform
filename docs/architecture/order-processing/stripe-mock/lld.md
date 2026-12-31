@@ -45,7 +45,7 @@ This document says how stripe-mock is built in code: packages, classes, transact
 
 ```mermaid
 flowchart TD
-    IN["/v1 request"] --> F["StripeApiFilter<br/>Request-Id, API key"]
+    IN["/v1 request"] --> F["StripeHeadersFilter, StripeApiAuthFilter<br/>Request-Id, API key"]
     F --> C["Controller<br/>reads StripeForm, checks parameters, finds the label"]
     C --> SC["StripeCalls<br/>claim → hook → work → save → hook"]
     SC --> UC["Use case<br/>lock, state rules, change"]
@@ -55,8 +55,8 @@ flowchart TD
     SC --> DB
     subgraph BG["Background"]
         WS["WebhookSender"]
-        RT["RefundTimer"]
-        RC["RetentionCleanup"]
+        RT["RefundStatusChangeJob"]
+        RC["IdempotencyRetentionCleanupJob"]
     end
     BG --> DB
     WS --> OS["Order service<br/>/webhooks/stripe"]
@@ -83,7 +83,10 @@ com.commerce.stripemock
 ├── StripeMockApplication
 │
 ├── stripeapi                    the rules of every /v1 call
-│   ├── StripeApiFilter          Request-Id, Stripe-Version, API key
+│   ├── StripeHeadersFilter      Request-Id, Stripe-Version, the log line
+│   ├── StripeApiAuthFilter      API key
+│   ├── StripeApiConfiguration   filter order, form resolver
+│   ├── StripeOptionsController  404 for OPTIONS
 │   ├── StripeForm               reads and checks form parameters
 │   ├── StripeFormResolver       lets a controller take a StripeForm parameter
 │   ├── Operation                enum: payment_intent.create, …
@@ -91,13 +94,14 @@ com.commerce.stripemock
 │   ├── StripeReply              status, body text, object ID
 │   ├── StripeReplies            makes a StripeReply from a reply record
 │   ├── StripeError              the error body
-│   ├── StripeException          status + StripeError; an error that must NOT be saved for the key
+│   ├── StripeException          status + StripeError; thrown: not saved for the key. Given to replies.of: saved (3.3)
 │   ├── StripeErrorHandler       errors before StripeCalls: parameters, unknown path
-│   ├── Caller                   Request-Id and key, for the event
+│   ├── EventCaller              Request-Id and key, for the event
 │   ├── IdempotencyRecord, IdempotencyRecordId, IdempotencyRecords
 │   ├── IdempotencyClaims, ClaimResult
-│   ├── LeftoverClaimCleanup     at startup
-│   ├── RetentionCleanup         every hour
+│   ├── Sha256Hasher             the API key hash and the request hash
+│   ├── LeftoverClaimCleanJob    at startup
+│   ├── IdempotencyRetentionCleanupJob  every hour
 │   └── CallHook, Decision, CallResult, NoCallHook
 │
 ├── paymentintent
@@ -106,14 +110,14 @@ com.commerce.stripemock
 │   ├── PaymentIntent, PaymentIntentStatus, PaymentIntents
 │   ├── Charge, ChargeStatus, Charges
 │   ├── PaymentIntentReply
-│   └── TestCard
+│   └── TestCard, ConfirmResult, DeclineCode, RefundBehavior
 │
 ├── refund
 │   ├── RefundController
 │   ├── CreateRefund, RetrieveRefund, ListRefunds
 │   ├── Refund, RefundStatus, Refunds
 │   ├── RefundReply, RefundListReply
-│   └── RefundTimer
+│   └── RefundStatusChangeJob
 │
 ├── webhook
 │   ├── Event, EventType, Events, EventWriter, EventReply        COM-116
@@ -142,7 +146,7 @@ flowchart LR
     PI & R & S & W & C --> P["platform"]
 ```
 
-`webhook` uses only `Caller` from `stripeapi`. `stripeapi` uses no other capability package, so the controller gives it the label and the object ID.
+`webhook` uses only `EventCaller` from `stripeapi`. `stripeapi` uses no other capability package, so the controller gives it the label and the object ID.
 
 One ArchUnit test class checks two rules (L29):
 
@@ -161,7 +165,8 @@ This section implements the order of [`api.md`, 2.3](api.md#23-order-of-checks-a
 
 | Step | Class | A failure gives |
 |---|---|---|
-| 1. New `Request-Id`; headers `Request-Id` and `Stripe-Version`; API key | `StripeApiFilter` | `401` |
+| 1. New `Request-Id`; headers `Request-Id` and `Stripe-Version` | `StripeHeadersFilter` | — |
+| 1. API key | `StripeApiAuthFilter` | `401` |
 | 2. Method and path | Spring, then `StripeErrorHandler` | `404` |
 | 3. Parameters and key length | Controller with `StripeForm` | `400`, no claim |
 | 4. Label | Controller | — |
@@ -169,7 +174,7 @@ This section implements the order of [`api.md`, 2.3](api.md#23-order-of-checks-a
 
 ### 3.1 Filter, form and controller
 
-**`StripeApiFilter`** is a `OncePerRequestFilter`, registered for `/v1/*` only. It must be a filter, because the key check comes before the `404` for an unknown path. It writes its own `401` body with `StripeReplies`. It compares the key with `MessageDigest.isEqual`, and never logs it.
+**Two `OncePerRequestFilter`s**, registered for `/v1/*` only (amended 2026-12-27, COM-142). `StripeHeadersFilter` runs first: it sets `Request-Id` and `Stripe-Version`, so that a `401` also has them, and writes the log line. `StripeApiAuthFilter` runs second. It must be a filter, because the key check comes before the `404` for an unknown path. It writes its own `401` body with `StripeReplies`. It compares the key with `MessageDigest.isEqual`, and never logs it.
 
 **`StripeForm`** holds the decoded parameters as a sorted map from name to value (L9).
 
@@ -201,7 +206,7 @@ ResponseEntity<String> confirm(@PathVariable String id, StripeForm form, HttpSer
 
 `StripeCall.of` also checks the length of `Idempotency-Key`, after the parameters. More than 255 characters gives `400 idempotency_error`.
 
-**The label (L18).** The controller reads it before the claim, because a replay and a `409` also need it for the hook. A label never changes, so the early read is safe.
+**The label (L18), from 116-8.** The controller reads it before the claim, because a replay and a `409` also need it for the hook. A label never changes, so the early read is safe.
 
 | Operation | Label |
 |---|---|
@@ -216,7 +221,7 @@ An unknown ID has no label (`null`), so no fault rule can match.
 ### 3.2 `StripeCalls`
 
 ```java
-public ResponseEntity<String> run(StripeCall call, Function<Caller, StripeReply> work) {
+public ResponseEntity<String> run(StripeCall call, Function<EventCaller, StripeReply> work) {
     if (!call.hasKey()) {                                   // every GET, and a POST with no key
         return process(call, null, work);
     }
@@ -228,7 +233,7 @@ public ResponseEntity<String> run(StripeCall call, Function<Caller, StripeReply>
     };
 }
 
-private ResponseEntity<String> process(StripeCall call, @Nullable Claim claim, Function<Caller, StripeReply> work) {
+private ResponseEntity<String> process(StripeCall call, @Nullable Claim claim, Function<EventCaller, StripeReply> work) {
     Decision decision = Decision.proceed();
     StripeReply reply;
     try {
@@ -248,9 +253,9 @@ private ResponseEntity<String> process(StripeCall call, @Nullable Claim claim, F
     return answer(call, decision, reply);
 }
 
-private StripeReply workAndSave(StripeCall call, @Nullable Claim claim, Function<Caller, StripeReply> work) {
+private StripeReply workAndSave(StripeCall call, @Nullable Claim claim, Function<EventCaller, StripeReply> work) {
     return tx.execute(status -> {
-        StripeReply reply = work.apply(call.caller());
+        StripeReply reply = work.apply(call.eventCaller());
         if (claim != null) {
             claims.save(claim, reply);                      // must change exactly 1 row, else it throws
         }
@@ -283,8 +288,8 @@ private StripeReply workAndSave(StripeCall call, @Nullable Claim claim, Function
 | Case | What happens to the claim | A retry with the same key |
 |---|---|---|
 | One connection is lost, the database is alive | Deleted at once, on another connection from the pool | Runs normally |
-| The database is down | The delete also fails. `LeftoverClaimCleanup` removes the claim at the next start | `500` while it is down, then `409` until the restart |
-| stripe-mock crashes | `LeftoverClaimCleanup` | Runs normally after the start |
+| The database is down | The delete also fails. `LeftoverClaimCleanJob` removes the claim at the next start | `500` while it is down, then `409` until the restart |
+| stripe-mock crashes | `LeftoverClaimCleanJob` | Runs normally after the start |
 | The claim worked, but its answer was lost | Released by key and request ID | Runs normally |
 | The commit of the work was done, but its answer was lost | Stays: the delete only removes a claim with no reply | Gets the saved reply |
 
@@ -306,17 +311,19 @@ A `POST` with another content type, such as JSON, has no parameters, so it gets 
 
 It is a recorded exception to the RFC 9457 rule of the coding standard (DEC-007 decision 6).
 
+**No springdoc annotations on `/v1`** (recorded 2026-12-27, COM-142). `/v1` copies Stripe and has no contract of ours (DEC-007 decision 7), so the springdoc rule of the root `AGENTS.md` does not apply to it.
+
 ### 3.6 One place makes the HTTP response
 
 `StripeReplies` is the only class that turns an error or a reply record into text, and a `StripeReply` into a response.
 
 - `replies.of(StripeException)` makes the text. The exception itself holds only the status and a `StripeError`, so its static factories need no JSON mapper.
-- `replies.toResponse(StripeReply)` sets `Content-Type: application/json` and `Stripe-Should-Retry` by status ([`api.md`, 2.4](api.md#24-reply-headers)). `StripeCalls`, `StripeErrorHandler` and `StripeApiFilter` all use it, so a `401` and a parameter `400` have the same headers as any other reply. With no explicit type, Spring can send a `String` as `text/plain` (**tested**).
+- `replies.toResponse(StripeReply)` sets `Content-Type: application/json` and `Stripe-Should-Retry` by status ([`api.md`, 2.4](api.md#24-reply-headers)). `StripeCalls`, `StripeErrorHandler` and `StripeApiAuthFilter` all use it, so a `401` and a parameter `400` have the same headers as any other reply. With no explicit type, Spring can send a `String` as `text/plain` (**tested**).
 - Its methods take plain values and `Object`, never a type of `paymentintent` or `refund`. Otherwise the packages have a cycle.
 
 ## 4. Idempotency in code
 
-`IdempotencyClaims` owns the table. Its methods use `@Transactional` with the default propagation, `REQUIRED`. So `save` joins the transaction of `workAndSave`, and starts its own when `refuse` calls it. **Do not use `MANDATORY` here:** a saved fault `500` has no open transaction.
+`IdempotencyClaims` owns the table. The write methods of its repository, `IdempotencyRecords`, use `@Transactional` with the default propagation, `REQUIRED` (amended 2026-12-28, COM-143). `claim` itself has no transaction, so the claim commits before the work. So `save` joins the transaction of `workAndSave`, and starts its own when `refuse` calls it. **Do not use `MANDATORY` here:** a saved fault `500` has no open transaction.
 
 ```java
 ClaimResult claim(StripeCall call) {
@@ -357,17 +364,17 @@ int insertClaim(…);        // 1 = we own the key, 0 = somebody was first
 ### 5.1 Confirm, as the pattern for the others
 
 ```java
-StripeReply run(ConfirmCommand command, Caller caller) {                       // inside workAndSave's transaction
+StripeReply run(ConfirmCommand command, EventCaller caller) {                       // inside workAndSave's transaction
     var intent = intents.lockById(command.intentId())
             .orElseThrow(() -> StripeException.noSuchIntent(command.intentId(), "intent"));
     var card = TestCard.find(command.paymentMethod())
             .orElseThrow(() -> StripeException.noSuchPaymentMethod(command.paymentMethod(), replyOf(intent)));
 
     if (!intent.canConfirm()) {
-        return replies.unexpectedState("confirm", replyOf(intent));            // 400, saved
+        return replies.of(StripeException.unexpectedState("confirm", intent.status().value, replyOf(intent)));   // 400, saved
     }
     if (intent.needsReturnUrl() && command.returnUrl() == null) {
-        return replies.returnUrlRequired();                                    // 400, saved
+        return replies.of(StripeException.returnUrlRequired());                // 400, saved
     }
     return switch (card.confirmResult()) {
         case SUCCEEDS        -> succeed(intent, card, caller);
@@ -376,15 +383,18 @@ StripeReply run(ConfirmCommand command, Caller caller) {                       /
     };
 }
 
-private StripeReply decline(PaymentIntent intent, TestCard card, Caller caller) {
+private StripeReply decline(PaymentIntent intent, TestCard card, EventCaller caller) {
     var charge = Charge.failed(ids.charge(), intent, card, DatabaseTime.now(clock));
     entityManager.persist(charge);                                             // a new row
     intent.decline(charge.id());                                               // JPA saves this change at the commit
     var reply = PaymentIntentReply.of(intent, charge);
     events.write(PAYMENT_INTENT_PAYMENT_FAILED, reply, intent.scenarioLabel(), caller);
-    return replies.cardDeclined(card.declineCode(), card.message(), reply);    // 402, saved
+    var code = card.declineCode();
+    return replies.of(StripeException.cardDeclined(code.value, code.message, reply));    // 402, saved
 }
 ```
+
+`replies.of(exception)` makes a reply from the exception object and throws nothing, so the transaction commits (amended 2026-12-29, COM-145).
 
 The order of the checks is the table in [`api.md`, 3.2](api.md#32-post-v1payment_intentsidconfirm). The lock comes first, so a second confirm waits and then sees the new state.
 
@@ -419,7 +429,7 @@ An entity has no setters. A method changes all fields that belong together, so a
 ### 5.3 Refund create
 
 1. Find the intent. Not found: throw `404` with `param: id`.
-2. Lock its successful charge: `charges.lockSucceeded(intentId)`. None: **throw** the `400` (not saved, seen).
+2. Lock its successful charge: `charges.lockSucceededCharge(intentId)`. None: **throw** the `400` (not saved, seen).
 3. Read all refunds of the charge. Compute the sum of `pending` and `succeeded` ones, and whether one `failed`.
 4. A failed one: return that `400`. Nothing left: return `charge_already_refunded`. Amount larger than what is left: return the `400` with `param: amount`.
 5. Create the refund by the card's refund behaviour, with its label and `auto_change_at`. Write `refund.created`. Return `200`.
@@ -431,14 +441,16 @@ Step 3 reads rows, not a SQL sum. A test charge has few refunds, and the lock of
 One enum constant for each row of [`api.md`, section 4](api.md#4-test-payment-methods) (L14):
 
 ```java
-VISA("pm_card_visa", SUCCEEDS, AT_ONCE),
-REFUND_FAIL("pm_card_refundFail", SUCCEEDS, FAILS_LATER),
-PENDING_REFUND("pm_card_pendingRefund", SUCCEEDS, SETTLES_LATER),
-DECLINED("pm_card_chargeDeclined", "generic_decline", "Your card was declined."),
+VISA("pm_card_visa", ConfirmResult.SUCCEEDS),
+REFUND_FAIL("pm_card_refundFail", RefundBehavior.FAILS_LATER),
+PENDING_REFUND("pm_card_pendingRefund", RefundBehavior.SETTLES_LATER),
+CHARGE_DECLINED("pm_card_chargeDeclined", DeclineCode.GENERIC_DECLINE),
 …
 ```
 
-Refund code reads the behaviour from the charge: `TestCard.find(charge.paymentMethod())`.
+`ConfirmResult` names the branch of the confirm. `DeclineCode` holds the reason of a decline and its message, because `Charge` and the replies also use it (amended 2026-12-29, COM-145).
+
+Refund code asks the charge: `charge.refundBehavior()`. The charge finds its `TestCard`, so only the enum `RefundBehavior` is public and the card list stays inside `paymentintent` (amended 2026-12-30, COM-148).
 
 ### 5.5 IDs and time
 
@@ -478,19 +490,19 @@ flowchart LR
 
 `jsonb` does not keep the order of `metadata` keys. So a later retrieve can show them in another order than the create reply. No test may compare that order.
 
-### 6.3 `EventWriter` and `Caller`
+### 6.3 `EventWriter` and `EventCaller`
 
 ```java
-public record Caller(@Nullable String requestId, @Nullable String idempotencyKey) {
-    public static final Caller NONE = new Caller(null, null);      // the refund timer and a settle call
+public record EventCaller(@Nullable String requestId, @Nullable String idempotencyKey) {
+    public static final EventCaller NONE = new EventCaller(null, null);      // the refund timer and a settle call
 }
 
-events.write(EventType type, Object dataObject, @Nullable String label, Caller caller);
+events.write(EventType type, Object dataObject, @Nullable String label, EventCaller caller);
 ```
 
 `EventWriter` makes the event ID, builds `EventReply`, converts it to text and persists the `Event`. It joins the open transaction (`propagation = MANDATORY`), so an event can never commit without its change.
 
-`Caller` is a parameter, not a `ThreadLocal` (L15). A use case that forgets it does not compile.
+`EventCaller` is a parameter, not a `ThreadLocal` (L15). Its name was `Caller` before COM-144 (2026-12-29). A use case that forgets it does not compile.
 
 COM-121 adds one line here: the new event also sets `next_attempt_at = now` ([`schema.md`, 2.2](schema.md#22-com-121-webhook-delivery)).
 
@@ -595,7 +607,7 @@ Phase 2 may not change phase 1 classes. So these are `public` from the start:
 
 | Package | Public for phase 2 | Used for |
 |---|---|---|
-| `stripeapi` | `CallHook`, `Decision`, `CallResult`, `StripeCall`, `Operation`, `Caller`; `StripeReplies` with a method for a fault error (status, optional code) | the `/v1` hook, building a `Refuse` |
+| `stripeapi` | `CallHook`, `Decision`, `CallResult`, `StripeCall`, `Operation`, `EventCaller`; `StripeReplies` with a method for a fault error (status, optional code) | the `/v1` hook, building a `Refuse` |
 | | `IdempotencyClaims.expire(key)` | `DELETE /_control/idempotency-keys/{key}` |
 | `webhook` | `DeliveryHook`, `SendResult`, `Event` with `id()`, `type()`, `scenarioLabel()` and `dueAt(…)`; `EventType`, `EventWriter` | the delivery hook, settle |
 | `refund` | `Refund.settle()`, `Refund.fail(…)`, `Refunds.lockById(…)`, `RefundReply` | settle |
@@ -653,9 +665,9 @@ List<Event> lockDue(Instant now, Limit limit);
 | **Work** | `StripeCalls.workAndSave` | lock → change → event → saved reply |
 | Send: claim | `WebhookSender` | lock one event → `shouldSend` → lease, only if the answer is `true` |
 | Send: record | `WebhookSender` | event result → delivery row → `afterSend` |
-| Refund timer batch | `RefundTimer` | up to 50 refunds and their events |
-| Cleanup batch | `RetentionCleanup` | up to 500 rows |
-| Leftover claims | `LeftoverClaimCleanup` | one `DELETE`, at startup |
+| Refund timer batch | `RefundStatusChangeJob` | up to 50 refunds and their events |
+| Cleanup batch | `IdempotencyRetentionCleanupJob` | up to 500 rows |
+| Leftover claims | `LeftoverClaimCleanJob` | one `DELETE`, at startup |
 
 All run under `READ COMMITTED`. The hook waits, and the webhook HTTP call, run between transactions. So a call that is held for 90 s holds no connection and no lock.
 
@@ -716,11 +728,13 @@ The length of the list is the number of retries. `StartupCheck` refuses an empty
 
 `StartupCheck` refuses a lease that is not longer than both timeouts together.
 
-### 10.2 `RefundTimer` (COM-116)
+### 10.2 `RefundStatusChangeJob` (COM-116)
 
-Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `Caller.NONE`.
+Runs every `refund.timer-interval` (1 s). In one transaction, it locks up to 50 due refunds with `SKIP LOCKED`. For each one it loads the charge, calls `settle()` or `fail(…)`, and writes the events of [`flows.md`, 7](flows.md#7-refund-timer) with `EventCaller.NONE`. An error rolls back the whole batch. Spring logs it, and the next run tries again.
 
-### 10.3 `RetentionCleanup` (COM-116)
+Its name was `RefundTimer` before COM-148 (2026-12-30). The other documents call this part "the refund timer".
+
+### 10.3 `IdempotencyRetentionCleanupJob` (COM-116)
 
 Runs every `idempotency.cleanup-interval` (1 h). It deletes 500 rows, commits, and repeats until a batch is not full. HQL supports the statement of [`schema.md`, section 7](schema.md#7-retention-and-cleanup) with a row value and `limit` (**tested**).
 
@@ -732,11 +746,11 @@ Runs every `idempotency.cleanup-interval` (1 h). It deletes 500 rows, commits, a
 flowchart LR
     A["ProfileCheck<br/>local or test only"] --> B["StartupCheck<br/>configuration"]
     B --> C["Flyway"] --> D["JPA, all beans"]
-    D --> E["LeftoverClaimCleanup"]
+    D --> E["LeftoverClaimCleanJob"]
     E --> F["Port 8084 opens,<br/>jobs start"]
 ```
 
-**`LeftoverClaimCleanup` implements `SmartInitializingSingleton`** (L20). Spring calls it once, after all beans exist and **before** the port opens (**tested** with Flyway and JPA). It deletes every claim with no reply.
+**`LeftoverClaimCleanJob` implements `SmartInitializingSingleton`** (L20). Spring calls it once, after all beans exist and **before** the port opens (**tested** with Flyway and JPA). It deletes every claim with no reply.
 
 > **Do not use an `ApplicationRunner`.** At that moment the port is already open (**tested**). A new call could claim its key, and the cleanup would delete that live claim. The call would then roll back with a `500`.
 
@@ -811,7 +825,7 @@ Plain text, one line for each `/v1` call and one for each webhook try (L28):
 ```
 
 - `logging.pattern.console` in `application.yml` is the pattern of the order service's `application-idea.yml`. It prints the log fields (MDC) in `{…}`.
-- `StripeApiFilter` sets `requestId`. `StripeCalls` and `WebhookSender` set `label`. Each one clears its field in `finally`.
+- `StripeHeadersFilter` sets `requestId` and writes the line of each `/v1` call, so a `401` and a `404` also have one (amended 2026-12-27, COM-142). Its logger and text are `METHOD path key=K → status`. `StripeCalls` (from 116-8, amended 2026-12-28, COM-143) and `WebhookSender` set `label`. Each one clears its field when it ends. `StripeHeadersFilter` writes its line after `StripeCalls` returns, so 116-8 must also decide how the label gets into that line.
 - `application-idea.yml` holds only `spring.output.ansi.enabled: always`. In the main file, it would write color codes into the log file of `./dev-order-service`.
 - An unexpected error is one `ERROR` line with its stack trace.
 - **Never logged:** the API key and the signing secret.
