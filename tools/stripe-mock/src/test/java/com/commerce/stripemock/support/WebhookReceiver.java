@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ExecutorService;
@@ -20,8 +21,11 @@ import java.util.concurrent.TimeUnit;
 /** The webhook endpoint of a test, on a free port. It stores each request and answers as the test sets it. */
 public final class WebhookReceiver implements AutoCloseable {
 
-    /** One request: the exact body and the {@code Stripe-Signature} header, as {@code constructEvent} needs them. */
-    public record Delivery(String body, String signature) {}
+    /**
+     * One request: the exact body and the {@code Stripe-Signature} header, as {@code constructEvent} needs them, and the
+     * two other headers of api.md, section 5.2. A missing header is an empty text.
+     */
+    public record Delivery(String body, String signature, String contentType, String userAgent) {}
 
     private final BlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
     private final HttpServer server;
@@ -71,19 +75,36 @@ public final class WebhookReceiver implements AutoCloseable {
         return delivery;
     }
 
+    /**
+     * The deliveries so far with this text in the body, for example the label of a test. It does not wait, and it leaves
+     * them for {@link #next}.
+     */
+    public List<Delivery> deliveriesWith(String text) {
+        return deliveries.stream()
+                .filter(delivery -> delivery.body().contains(text))
+                .toList();
+    }
+
     private void receive(HttpExchange exchange) throws IOException {
         try (exchange) {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            String signature =
-                    Objects.requireNonNullElse(exchange.getRequestHeaders().getFirst("Stripe-Signature"), "");
+            Delivery delivery = new Delivery(
+                    body,
+                    header(exchange, "Stripe-Signature"),
+                    header(exchange, "Content-Type"),
+                    header(exchange, "User-Agent"));
             // Read both before "add": after it, the test can set the answer of the next request.
             int status = answerStatus;
             Duration delay = answerDelay;
-            deliveries.add(new Delivery(body, signature));
+            deliveries.add(delivery);
             waitFor(delay);
             // -1: the answer has no body.
             exchange.sendResponseHeaders(status, -1);
         }
+    }
+
+    private static String header(HttpExchange exchange, String name) {
+        return Objects.requireNonNullElse(exchange.getRequestHeaders().getFirst(name), "");
     }
 
     private static void waitFor(Duration delay) throws InterruptedIOException {

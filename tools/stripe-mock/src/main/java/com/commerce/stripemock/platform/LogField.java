@@ -5,5 +5,8 @@ public final class LogField {
 
     public static final String REQUEST_ID = "requestId";
 
+    /** The scenario label of the event that is sent. */
+    public static final String LABEL = "label";
+
     private LogField() {}
 }

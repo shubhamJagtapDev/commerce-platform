@@ -30,6 +30,7 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-validation")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.flywaydb:flyway-database-postgresql")
+    implementation(libs.java.uuid.generator)
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
@@ -37,7 +38,6 @@ dependencies {
     testImplementation(libs.archunit.junit5)
     // The real SDK is the client of the tests.
     testImplementation(libs.stripe.java)
-    testImplementation(libs.java.uuid.generator)
     testCompileOnly(libs.jspecify)
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }

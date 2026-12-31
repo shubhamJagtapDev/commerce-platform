@@ -21,8 +21,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 /**
- * T136-10: the parts that a phase 1 test needs work together. stripe-mock has no {@code /v1} endpoint and sends no
- * webhook yet, so this test sends the event itself.
+ * T136-10: the parts that a phase 1 test needs work together.
  */
 class SmokeTest {
 
@@ -66,18 +65,21 @@ class SmokeTest {
                 .isEqualTo(stripeMock.receiver().url().toString());
     }
 
+    /** The test sends the event itself, to its own receiver: stripe-mock sends its events to the shared one. */
     @Test
     void theReceiverKeepsAnEventThatTheSdkAccepts() throws Exception {
         String body = "{\"id\":\"evt_smoke\",\"object\":\"event\",\"type\":\"payment_intent.succeeded\"}";
         String secret = stripeMock.property("stripe-mock.webhook.signing-secret");
 
-        int status = post(stripeMock.receiver().url(), body, signature(secret, body));
-        WebhookReceiver.Delivery delivery = stripeMock.receiver().next(LIMIT);
-        Event event = Webhook.constructEvent(delivery.body(), delivery.signature(), secret);
+        try (WebhookReceiver receiver = WebhookReceiver.start()) {
+            int status = post(receiver.url(), body, signature(secret, body));
+            WebhookReceiver.Delivery delivery = receiver.next(LIMIT);
+            Event event = Webhook.constructEvent(delivery.body(), delivery.signature(), secret);
 
-        assertThat(status).isEqualTo(200);
-        assertThat(event.getId()).isEqualTo("evt_smoke");
-        assertThat(event.getType()).isEqualTo("payment_intent.succeeded");
+            assertThat(status).isEqualTo(200);
+            assertThat(event.getId()).isEqualTo("evt_smoke");
+            assertThat(event.getType()).isEqualTo("payment_intent.succeeded");
+        }
     }
 
     /** A test of COM-121 makes the sender try again, or lets it time out. */
