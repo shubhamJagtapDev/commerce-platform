@@ -330,18 +330,22 @@ flowchart LR
 
 ## 12. Phase 2: the delivery plan
 
-The sender asks the delivery hook (`shouldSend`) at each claim, and tells it each result (`afterSend`). The interface is `DeliveryHook` in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). Phase 1 always answers "send". Phase 2 looks up a rule for `webhook.<event type>` once for each event, at its first claim (flow 13), and keeps the plan in its own columns. The sender only knows "send" or "skip".
+The sender asks the delivery hook (`shouldSend`) at each claim, and tells it each result (`afterSend`). The interface is `DeliveryHook` in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). Phase 1 always answers "send". Phase 2 looks up a rule for `webhook.<event type>` once for each event, at its first claim (flow 13), and keeps the plan in its own table. The sender only knows "send" or "skip".
 
-| Rule | Plan | Rows |
-|---|---|---|
-| none | send once, now | `delivery_planned_at` set |
-| `drop` | do not send | `delivery_status = dropped`, `delivery_rule_id` and `delivery_planned_at` set; journal entry `drop` |
-| `delay`, `millis` | first send at now + `millis` | `next_attempt_at` = now + `millis`; `delivery_rule_id` set; `delivery_planned_at` set, so the plan is not asked again after the wait |
-| `duplicate`, `count` | send, then `count` extra copies | `extra_sends_remaining = count`, `delivery_rule_id` and `delivery_planned_at` set. After the first `2xx`, each copy is one more send with the next `try_number`, until 0. A copy is never retried |
+| Rule | Plan | Row in `event_delivery_plan` | Change of `event` |
+|---|---|---|---|
+| none | send now | `rule_id` empty | none |
+| `drop` | do not send | rule, `drop` | `delivery_status = dropped`; the journal shows a `drop` entry |
+| `delay`, `millis` | first send at now + `millis` | rule, `delay` | `next_attempt_at` = now + `millis`. The next claim finds the plan, so it does not ask again |
+| `duplicate`, `count` | send, then `count` copies | rule, `duplicate`, `extra_sends = count` | after the first `2xx`, due again until all copies are sent |
+
+An event with no label gets no plan and is sent normally.
+
+**Retry or copy?** The first `2xx` is the dividing line. Before it, a failed send is retried. After it, each send is a copy and is never retried. If copy 1 fails, copy 2 is still sent, and the event stays `delivered`.
 
 **Example (F13).** Rule `webhook.payment_intent.succeeded → duplicate count 2`. The receiver gets `evt_1` three times: tries 1, 2 and 3, all `200`. The order service must store it once.
 
-The columns of this flow are provisional ([`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal)). The COM-119 design session makes them final ([`lld.md`, 17](lld.md#17-open-points)).
+The table is in [`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal), and the count of the copies in [`schema.md`, 6.8](schema.md#68-copies-sent-com-119).
 
 ## 13. Phase 2: rule match and label
 
