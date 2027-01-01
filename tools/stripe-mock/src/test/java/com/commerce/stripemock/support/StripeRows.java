@@ -2,6 +2,8 @@ package com.commerce.stripemock.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
@@ -24,6 +26,13 @@ public final class StripeRows {
 
     public record RefundRow(
             String id, long amount, String status, @Nullable String scenarioLabel) {}
+
+    /** {@code idVersion} is the version of the UUID. */
+    public record DeliveryRow(
+            int tryNumber,
+            @Nullable Integer replyStatus,
+            @Nullable String failure,
+            int idVersion) {}
 
     private final StripeMockTestApplication stripeMock;
 
@@ -88,6 +97,50 @@ public final class StripeRows {
                 .sql("select id, type, body from stripe_mock.event where scenario_label = ? order by created_at")
                 .param(label)
                 .query(EventRow.class)
+                .list();
+    }
+
+    public String deliveryStatus(String eventId) {
+        return stripeMock
+                .jdbc()
+                .sql("select delivery_status from stripe_mock.event where id = ?")
+                .param(eventId)
+                .query(String.class)
+                .single();
+    }
+
+    /** {@code null} when the event is final. */
+    public @Nullable Instant nextAttemptAt(String eventId) {
+        return stripeMock
+                .jdbc()
+                .sql("select next_attempt_at from stripe_mock.event where id = ?")
+                .param(eventId)
+                .query((row, number) -> row.getObject(1, OffsetDateTime.class))
+                .optional()
+                .map(OffsetDateTime::toInstant)
+                .orElse(null);
+    }
+
+    /** One row for each finished send of the event. */
+    public List<DeliveryRow> deliveries(String eventId) {
+        return stripeMock
+                .jdbc()
+                .sql("""
+                        select try_number, reply_status, failure, uuid_extract_version(id) as id_version
+                          from stripe_mock.webhook_delivery where event_id = ? order by try_number
+                        """)
+                .param(eventId)
+                .query(DeliveryRow.class)
+                .list();
+    }
+
+    /** The start of each finished send of the event, in the order of the tries. */
+    public List<Instant> attemptTimes(String eventId) {
+        return stripeMock
+                .jdbc()
+                .sql("select attempted_at from stripe_mock.webhook_delivery where event_id = ? order by try_number")
+                .param(eventId)
+                .query((row, number) -> row.getObject(1, OffsetDateTime.class).toInstant())
                 .list();
     }
 }

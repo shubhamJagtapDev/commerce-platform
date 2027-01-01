@@ -25,16 +25,42 @@ class Event {
 
     private String body;
 
+    @Enumerated(EnumType.STRING)
+    private DeliveryStatus deliveryStatus;
+
+    private @Nullable Instant nextAttemptAt;
+
     private Instant createdAt;
 
     /** For JPA only. */
     protected Event() {}
 
+    /** A new event is due at once. */
     Event(String id, EventType type, @Nullable String scenarioLabel, String body, Instant createdAt) {
         this.id = id;
         this.type = type;
         this.scenarioLabel = scenarioLabel;
         this.body = body;
         this.createdAt = createdAt;
+        this.deliveryStatus = DeliveryStatus.PENDING;
+        this.nextAttemptAt = createdAt;
+    }
+
+    /** For the lease now, and for a retry later. */
+    void dueAt(Instant time) {
+        this.deliveryStatus = DeliveryStatus.PENDING;
+        this.nextAttemptAt = time;
+    }
+
+    /** Final. {@code event_next_attempt_iff_pending} allows a next attempt only for a pending event. */
+    void markDelivered() {
+        this.deliveryStatus = DeliveryStatus.DELIVERED;
+        this.nextAttemptAt = null;
+    }
+
+    /** Final. The last retry failed too, so the event is not sent again. */
+    void markFailed() {
+        this.deliveryStatus = DeliveryStatus.FAILED;
+        this.nextAttemptAt = null;
     }
 }
