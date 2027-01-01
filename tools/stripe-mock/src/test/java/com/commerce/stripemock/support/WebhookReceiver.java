@@ -12,7 +12,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Queue;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -27,7 +29,12 @@ public final class WebhookReceiver implements AutoCloseable {
      */
     public record Delivery(String body, String signature, String contentType, String userAgent) {}
 
+    private record Answer(int status, Duration delay) {}
+
     private final BlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
+    /** One entry for each of the next requests. Without an entry, the two fields below decide. */
+    private final Queue<Answer> nextAnswers = new ConcurrentLinkedQueue<>();
+
     private final HttpServer server;
     // A late answer must not hold up the next request.
     private final ExecutorService threads = Executors.newVirtualThreadPerTaskExecutor();
@@ -54,6 +61,14 @@ public final class WebhookReceiver implements AutoCloseable {
     public URI url() {
         InetSocketAddress address = server.getAddress();
         return URI.create("http://" + address.getHostString() + ":" + address.getPort() + "/webhooks/stripe");
+    }
+
+    /**
+     * The answer of one request only. A second call sets the answer of the request after it. A test uses this for "fails
+     * once": it does not have to change the answer before a fast retry arrives.
+     */
+    public void answerNextWith(int status, Duration delay) {
+        nextAnswers.add(new Answer(status, delay));
     }
 
     /** The status of each later answer, for example {@code 500} to make the sender try again. */
@@ -93,13 +108,17 @@ public final class WebhookReceiver implements AutoCloseable {
                     header(exchange, "Stripe-Signature"),
                     header(exchange, "Content-Type"),
                     header(exchange, "User-Agent"));
-            // Read both before "add": after it, the test can set the answer of the next request.
-            int status = answerStatus;
-            Duration delay = answerDelay;
+            // Read it before "add": after it, the test can set the answer of the next request.
+            Answer next = nextAnswers.poll();
+            Answer answer = next != null ? next : new Answer(answerStatus, answerDelay);
             deliveries.add(delivery);
-            waitFor(delay);
+            waitFor(answer.delay());
+            if (answer.status() / 100 == 3) {
+                // A sender that follows redirects comes back here and gets the next answer.
+                exchange.getResponseHeaders().add("Location", url().toString());
+            }
             // -1: the answer has no body.
-            exchange.sendResponseHeaders(status, -1);
+            exchange.sendResponseHeaders(answer.status(), -1);
         }
     }
 

@@ -36,6 +36,11 @@ public final class StripeMockDatabase {
         };
     }
 
+    /** An own database with the newest schema, for a test that needs a sender with no events of other tests. */
+    public static DriverManagerDataSource newDatabase() {
+        return newDatabase("latest");
+    }
+
     /** An own database for a test of a migration. It has the schema of this Flyway version and no rows. */
     public static DriverManagerDataSource newDatabase(String flywayVersion) {
         String name = "stripe_mock_" + UUID.randomUUID().toString().replace("-", "");

@@ -123,7 +123,7 @@ com.commerce.stripemock
 │   ├── Event, EventType, Events, EventWriter, EventReply        COM-116
 │   ├── DeliveryStatus, WebhookDelivery, WebhookDeliveries       COM-121
 │   ├── WebhookSender, WebhookClient, WebhookSignature           COM-121
-│   └── DeliveryHook, SendResult, NoDeliveryHook                 COM-121
+│   └── DeliveryHook, WebhookSendResult, NoDeliveryHook          COM-121
 │
 ├── platform                     no Stripe rules
 │   ├── StripeMockProperties, StartupCheck, ProfileCheck, PlatformConfiguration
@@ -578,16 +578,16 @@ public interface DeliveryHook {
     boolean shouldSend(Event event);
 
     /** In the record transaction, after the sender changed the event. The hook may change it again. */
-    void afterSend(Event event, SendResult result);
+    void afterSend(Event event, WebhookSendResult result);
 }
 ```
 
 ```java
 /** Exactly one of status and failure is set. */
-public record SendResult(@Nullable Integer status, @Nullable SendFailure failure, Instant attemptedAt) {
+public record WebhookSendResult(@Nullable Integer status, @Nullable WebhookSendFailure failure, Instant attemptedAt) {
     public boolean delivered() { return status != null && status >= 200 && status < 300; }
 }
-public enum SendFailure { TIMEOUT, CONNECTION_ERROR }
+public enum WebhookSendFailure { TIMEOUT, CONNECTION_ERROR }
 ```
 
 | Fault rule | `shouldSend` | `afterSend` |
@@ -609,7 +609,7 @@ Phase 2 may not change phase 1 classes. So these are `public` from the start:
 |---|---|---|
 | `stripeapi` | `CallHook`, `Decision`, `CallResult`, `StripeCall`, `Operation`, `EventCaller`; `StripeReplies` with a method for a fault error (status, optional code) | the `/v1` hook, building a `Refuse` |
 | | `IdempotencyClaims.expire(key)` | `DELETE /_control/idempotency-keys/{key}` |
-| `webhook` | `DeliveryHook`, `SendResult`, `Event` with `id()`, `type()`, `scenarioLabel()` and `dueAt(…)`; `EventType`, `EventWriter` | the delivery hook, settle |
+| `webhook` | `DeliveryHook`, `WebhookSendResult`, `Event` with `id()`, `type()`, `scenarioLabel()` and `dueAt(…)`; `EventType`, `EventWriter` | the delivery hook, settle |
 | `refund` | `Refund.settle()`, `Refund.fail(…)`, `Refunds.lockById(…)`, `RefundReply` | settle |
 | `paymentintent` | `Charges.findById(…)` | the refund reply in settle |
 | `platform` | `StripeIds`, `UuidV7Generator`, `DatabaseTime` | IDs and times |
@@ -689,7 +689,7 @@ private boolean sendNext() {
         return false;
     }
     if (claim.get().send()) {                               // false: the hook said "skip"
-        SendResult result = client.send(claim.get().body());   // no transaction
+        WebhookSendResult result = client.send(claim.get().body());   // no transaction
         tx.executeWithoutResult(status -> record(claim.get(), result));
     }
     return true;
@@ -717,6 +717,7 @@ The length of the list is the number of retries. `StartupCheck` refuses an empty
 - Use `exchange(…)`, not `retrieve()`. It returns a `500` as a status and does not throw.
 - Redirects are not followed. A `302` counts as a failure (**tested**: the client sees `302`).
 - `HttpTimeoutException` in the cause chain means `timeout`. Any other `ResourceAccessException` means `connection_error` (**tested**).
+- A stop interrupts a running send, and that also looks like a `ResourceAccessException`. So the sender records nothing when no reply came and its thread is interrupted. The lease then sends the event again, with the same try number ([`flows.md`, 9](flows.md#9-stop-and-restart)).
 
 **The three times (L23):**
 

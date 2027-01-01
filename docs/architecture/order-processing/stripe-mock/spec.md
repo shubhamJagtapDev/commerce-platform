@@ -284,14 +284,14 @@ public interface DeliveryHook {
     boolean shouldSend(Event event);
 
     /** In the record transaction, after the sender changed the event. The hook may change it again. */
-    void afterSend(Event event, SendResult result);
+    void afterSend(Event event, WebhookSendResult result);
 }
 
 /** Exactly one of status and failure is set. */
-public record SendResult(@Nullable Integer status, @Nullable SendFailure failure, Instant attemptedAt) {
+public record WebhookSendResult(@Nullable Integer status, @Nullable WebhookSendFailure failure, Instant attemptedAt) {
     public boolean delivered() { return status != null && status >= 200 && status < 300; }
 }
-public enum SendFailure { TIMEOUT, CONNECTION_ERROR }
+public enum WebhookSendFailure { TIMEOUT, CONNECTION_ERROR }
 ```
 
 | Rule | Reason |
@@ -632,7 +632,7 @@ An arrow means "must be done first". Slices with no arrow between them can be bu
 |---|---|---|---|---|
 | **121-1** A paid order rings the webhook | pay, and see a signed event arrive | delivery columns, table `webhook_delivery`; sender with claim, send and record; signature | COM-116 | T121-01 to 06 |
 | **121-2** No event is lost | answer `500` once and get it again; restart and still get it | retries, failures, final state, lease | 121-1 | T121-07 to 12 |
-| **121-3** Phase 2 can stand around a send | run the stub test | `DeliveryHook`, `SendResult`, `NoDeliveryHook`; the two calls in the sender | 121-2 | T121-13 |
+| **121-3** Phase 2 can stand around a send | run the stub test | `DeliveryHook`, `WebhookSendResult`, `NoDeliveryHook`; the two calls in the sender | 121-2 | T121-13 |
 
 ### 9.5 COM-119: faults (Claude)
 

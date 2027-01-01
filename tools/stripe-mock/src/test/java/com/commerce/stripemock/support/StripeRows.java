@@ -133,4 +133,14 @@ public final class StripeRows {
                 .query(DeliveryRow.class)
                 .list();
     }
+
+    /** The start of each finished send of the event, in the order of the tries. */
+    public List<Instant> attemptTimes(String eventId) {
+        return stripeMock
+                .jdbc()
+                .sql("select attempted_at from stripe_mock.webhook_delivery where event_id = ? order by try_number")
+                .param(eventId)
+                .query((row, number) -> row.getObject(1, OffsetDateTime.class).toInstant())
+                .list();
+    }
 }

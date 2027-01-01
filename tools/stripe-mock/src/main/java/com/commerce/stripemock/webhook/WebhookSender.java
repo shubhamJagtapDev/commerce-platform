@@ -14,11 +14,9 @@ import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
 import org.springframework.data.domain.Limit;
-import org.springframework.http.HttpStatusCode;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.web.client.ResourceAccessException;
 
 /**
  * Sends the committed events, one at a time: claim, send, record (lld.md, section 10.1). The claim and the record are two
@@ -28,6 +26,9 @@ import org.springframework.web.client.ResourceAccessException;
 @Component
 class WebhookSender {
 
+    /** The first send is not a retry, so an event is sent one time more than this. */
+    private final int maxRetries;
+
     private final Events eventsRepo;
     private final WebhookDeliveries deliveriesRepo;
     private final EntityManager entityManager;
@@ -36,6 +37,8 @@ class WebhookSender {
     private final UuidV7Generator uuids;
     private final Clock clock;
     private final Duration lease;
+    /** The wait after each failed send. Entry 0 is the wait after the first one. */
+    private final List<Duration> retryBackoff;
 
     WebhookSender(
             Events eventsRepo,
@@ -54,14 +57,13 @@ class WebhookSender {
         this.uuids = uuids;
         this.clock = clock;
         this.lease = properties.webhook().lease();
+        this.retryBackoff = properties.webhook().retryBackoff();
+        this.maxRetries = retryBackoff.size();
     }
 
     /** What the send and the record need from the event, after its transaction has ended. */
     private record EventClaim(
             String eventId, EventType type, @Nullable String label, String body, Instant leaseUntil) {}
-
-    /** A webhook delivery send that got a {@code 2xx}. {@code attemptedAt} is only stored; it never decides who owns the event. */
-    private record WebhookDeliveredSend(Instant attemptedAt, int replyStatus) {}
 
     /**
      * Not transactional on purpose: the HTTP call must run with no open transaction. It sends until nothing is due, or
@@ -75,7 +77,24 @@ class WebhookSender {
             if (claim.isEmpty()) {
                 return;
             }
-            sendAndRecord(claim.get());
+            EventClaim eventClaim = claim.get();
+            if (eventClaim.label() != null) {
+                MDC.put(LogField.LABEL, eventClaim.label());
+            }
+            try {
+                WebhookSendResult result = client.send(eventClaim.eventId(), eventClaim.body());
+                if (result.failure() != null && Thread.currentThread().isInterrupted()) {
+                    // A stop of this application cut the send, so this is no failure of the receiver. Without a
+                    // row, the event is sent again when its lease ends, with the same try number.
+                    log.warn("{} {} was cut by a stop", eventClaim.eventId(), eventClaim.type().value);
+                    return;
+                }
+                // A second transaction: the one of the claim ended before the webhook send.
+                transaction.executeWithoutResult(_ -> recordResult(eventClaim, result));
+            } finally {
+                // The thread belongs to a pool, so the next job would show this label.
+                MDC.remove(LogField.LABEL);
+            }
         }
     }
 
@@ -90,48 +109,17 @@ class WebhookSender {
             return Optional.empty();
         }
         Event event = dueEvents.getFirst();
-        Instant leaseUntil = now.plus(lease);
+        Instant leaseUntil = DatabaseTime.of(now.plus(lease));
         event.dueAt(leaseUntil);
         return Optional.of(
                 new EventClaim(event.getId(), event.getType(), event.getScenarioLabel(), event.getBody(), leaseUntil));
     }
 
-    private void sendAndRecord(EventClaim eventClaim) {
-        if (eventClaim.label() != null) {
-            MDC.put(LogField.LABEL, eventClaim.label());
-        }
-        try {
-            Optional<WebhookDeliveredSend> delivered = sendWebhook(eventClaim);
-            // A second transaction: the one of the claim ended before the webhook send.
-            delivered.ifPresent(
-                    deliverySend -> transaction.executeWithoutResult((_) -> recordDelivered(eventClaim, deliverySend)));
-        } finally {
-            // The thread belongs to a pool, so the next job would show this label.
-            MDC.remove(LogField.LABEL);
-        }
-    }
-
     /**
-     * Empty after a failed send: a status that is not {@code 2xx}, or no reply. Then nothing is recorded, as after a
-     * crash, and the event is sent again when its lease ends. COM-151 adds the retry times and the limit.
+     * The delivery row and the new state of the event commit together. Each result gets a row, also a failure: the rows
+     * are the only retry counter.
      */
-    private Optional<WebhookDeliveredSend> sendWebhook(EventClaim eventClaim) {
-        Instant attemptedAt = DatabaseTime.now(clock);
-        try {
-            int replyStatus = client.send(eventClaim.body());
-            if (HttpStatusCode.valueOf(replyStatus).is2xxSuccessful()) {
-                return Optional.of(new WebhookDeliveredSend(attemptedAt, replyStatus));
-            }
-            log.warn("{} {} → {}", eventClaim.eventId(), eventClaim.type().value, replyStatus);
-
-        } catch (ResourceAccessException noReply) {
-            log.warn("{} {} → no reply: {}", eventClaim.eventId(), eventClaim.type().value, noReply.getMessage());
-        }
-        return Optional.empty();
-    }
-
-    /** The delivery row and the final state of the event commit together. */
-    private void recordDelivered(EventClaim eventClaim, WebhookDeliveredSend delivered) {
+    private void recordResult(EventClaim eventClaim, WebhookSendResult webhookSendResult) {
         Event event = eventsRepo.lockById(eventClaim.eventId()).orElseThrow();
 
         // An equal time proves that no other run claimed the event after us. The lock keeps this true until the commit.
@@ -140,12 +128,37 @@ class WebhookSender {
             log.warn("{} was sent, but its lease ended and another run took it", eventClaim.eventId());
             return;
         }
-        int tryNumber = deliveriesRepo.countByEventId(event.getId()) + 1;
-        WebhookDelivery deliveryRecord = new WebhookDelivery(
-                uuids.next(), eventClaim.eventId(), tryNumber, delivered.attemptedAt(), delivered.replyStatus());
+        // The event is still pending, so each earlier row is a failed send. Count before "persist", or Hibernate writes
+        // the new row first and counts it too.
+        int earlierFailures = deliveriesRepo.countByEventId(event.getId());
+        int tryNumber = earlierFailures + 1;
+        WebhookDelivery deliveryRecord =
+                new WebhookDelivery(uuids.next(), eventClaim.eventId(), tryNumber, webhookSendResult);
         entityManager.persist(deliveryRecord);
-        event.markDelivered();
-        log.info(
-                "{} {} try {} → {}", eventClaim.eventId(), eventClaim.type().value, tryNumber, delivered.replyStatus());
+        if (webhookSendResult.delivered()) {
+            log.info("{} {} try {} → {}", event.getId(), event.getType().value, tryNumber, webhookSendResult.text());
+            event.markDelivered();
+        } else if (earlierFailures < maxRetries) {
+            Duration wait = retryBackoff.get(earlierFailures);
+            // The wait starts now, at the end of the send. A slow send could use up a wait that starts with it.
+            Instant nextRetryAttemptAt = DatabaseTime.now(clock).plus(wait);
+            event.dueAt(nextRetryAttemptAt);
+            log.warn(
+                    "{} {} try {} → {}, next try in {} ms",
+                    event.getId(),
+                    event.getType().value,
+                    tryNumber,
+                    webhookSendResult.text(),
+                    wait.toMillis());
+        } else {
+            // No wait is left in the list. This state is final: nothing sends the event again.
+            event.markFailed();
+            log.warn(
+                    "{} {} try {} → {}, no try is left",
+                    event.getId(),
+                    event.getType().value,
+                    tryNumber,
+                    webhookSendResult.text());
+        }
     }
 }

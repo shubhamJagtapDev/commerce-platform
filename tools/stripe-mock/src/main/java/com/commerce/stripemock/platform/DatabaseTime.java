@@ -10,6 +10,11 @@ public final class DatabaseTime {
     private DatabaseTime() {}
 
     public static Instant now(Clock clock) {
-        return clock.instant().truncatedTo(ChronoUnit.MICROS);
+        return of(clock.instant());
+    }
+
+    /** For a computed time that is compared after the database has stored it: a duration can add nanoseconds again. */
+    public static Instant of(Instant time) {
+        return time.truncatedTo(ChronoUnit.MICROS);
     }
 }
