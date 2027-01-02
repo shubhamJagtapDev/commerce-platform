@@ -1,0 +1,20 @@
+$kind: http-request
+order: 5000
+url: "{{stripeMockBaseUrl}}/v1/payment_intents/{{journalIntentId}}/confirm"
+method: POST
+headers:
+  Authorization: "Bearer {{stripeMockApiKey}}"
+  Idempotency-Key: "{{journalConfirmKey}}"
+body:
+  type: urlencoded
+  content:
+    - key: payment_method
+      value: "pm_card_visa"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The reply is the saved one', function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.headers.get('Idempotent-Replayed')).to.eql('true');
+      });

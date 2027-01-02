@@ -142,6 +142,7 @@ A plural name (`PaymentIntents`, `Charges`, `Refunds`, `Events`) is a Spring Dat
 ```mermaid
 flowchart LR
     C["control (phase 2)"] --> R["refund"] & S["stripeapi"] & W["webhook"]
+    C -. "journal reads, HQL only" .-> PI
     R --> PI["paymentintent"]
     PI & R --> S & W
     W --> S
@@ -659,12 +660,13 @@ The developer approved these changes on 2027-01-01 (COM-153). They approved the 
 | `FaultRule`, `FaultRules`, `FaultAction`, `FaultOperation`, `FaultActionType`, `FaultPhase` | the table `fault_rule`, and the match ([`schema.md`, 6.6](schema.md#66-fault-rule-match-com-119)) | 119-1 |
 | `FaultCallHook` | `CallHook`: finds the rule, refuses or waits, writes the journal | 119-1 to 119-3 |
 | `ScenarioController` | deletes the rules of a label; reads the journal | 119-1, 119-2 |
-| `JournalEntry`, `JournalEntries`, `ReadJournal`, `JournalReply` | the table `journal_entry`, and the reads of [`schema.md`, 6.9](schema.md#69-journal-read-com-119) | 119-2 |
+| `JournalService`, `JournalEntry`, `JournalEntries`, `JournalReply` | adds the calls for the hook; the table `journal_entry`; the reads of [`schema.md`, 6.9](schema.md#69-journal-read-com-119) and their JSON (COM-155) | 119-2 |
 | `FaultDeliveryHook`, `EventDeliveryPlan`, `EventDeliveryPlans` | `DeliveryHook`, and the table `event_delivery_plan` | 119-4 |
 | `SettleRefundController`, `IdempotencyKeyController` | the two calls that end a wait | 119-5 |
 | `ControlErrorHandler`, `UnknownControlPathController`, `ProblemCode`, `ControlProblemException` and its subclasses, `Violation`, `ViolationCode` | RFC 9457 problems | 119-1 |
 | `ControlConfiguration` | strict JSON for request bodies, and the title of the OpenAPI page | 119-1 |
 
+- The journal has two exceptions to the coding standard (COM-155). `JournalEntries` selects straight into the records of `JournalReply`, because a second set of equal records would add no meaning. The reply has no limit, because a label belongs to one test run, and a test must see all its calls.
 - `ControlErrorHandler` covers only the controllers of `control`, and comes before `StripeErrorHandler`. So `StripeErrorHandler` does not change.
 - `UnknownControlPathController` maps `/_control/**`. It answers each unknown path or method with `404 not-found`, because Spring prefers the exact paths of the other controllers (L38).
 
@@ -727,13 +729,15 @@ List<Event> lockDue(Instant now, Limit limit);
 | Claim; delete claim; save a fault `500` | `IdempotencyClaims` | one statement each |
 | Use a fault rule (COM-154) | `FaultRuleService.useOldest` | lock one rule → lower `remaining`. It commits before the work |
 | **Work** | `StripeCalls.workAndSave` | lock → change → event → saved reply |
+| Add a journal entry (COM-155) | `JournalService.add` | one `INSERT`, after the commit of the work and before the reply |
+| Read the journal (COM-155) | `JournalService.read` | the reads of [`schema.md`, 6.9](schema.md#69-journal-read-com-119), read-only, `REPEATABLE READ` |
 | Send: claim | `WebhookSender` | lock one event → `shouldSend` → lease, only if the answer is `true` |
 | Send: record | `WebhookSender` | event result → delivery row → `afterSend` |
 | Refund timer batch | `RefundStatusChangeJob` | up to 50 refunds and their events |
 | Cleanup batch | `IdempotencyRetentionCleanupJob` | up to 500 rows |
 | Leftover claims | `LeftoverClaimCleanJob` | one `DELETE`, at startup |
 
-All run under `READ COMMITTED`. The hook waits, and the webhook HTTP call, run between transactions. So a call that is held for 90 s holds no connection and no lock.
+All run under `READ COMMITTED`, except the journal read, which needs one moment for all its parts. The hook waits, and the webhook HTTP call, run between transactions. So a call that is held for 90 s holds no connection and no lock.
 
 ## 10. Background work
 

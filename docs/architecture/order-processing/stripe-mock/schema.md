@@ -751,6 +751,8 @@ SELECT r.id, ch.payment_intent_id, r.status
 
 The code merges the three lists of entries by time, then by ID.
 
+**In the code (COM-155):** the reads are HQL in `JournalEntries`. The plan table and the drop entries come with slice 119-4. Until then, the code runs five of the six reads, and `faultRuleId` of a delivery is `null`.
+
 ## 7. Retention and cleanup
 
 | Table | Kept for | Cleanup |

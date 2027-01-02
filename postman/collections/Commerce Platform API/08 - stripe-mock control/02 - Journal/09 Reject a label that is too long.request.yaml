@@ -1,0 +1,18 @@
+$kind: http-request
+order: 9000
+url: "{{stripeMockBaseUrl}}/_control/scenarios/{{journalLongScenario}}/journal"
+method: GET
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('journalLongScenario', 'x'.repeat(501));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The reply names the label', function () {
+        pm.response.to.have.status(400);
+        const problem = pm.response.json();
+        pm.expect(problem.code).to.eql('INVALID_REQUEST');
+        pm.expect(problem.violations).to.eql([{ field: 'scenario', code: 'INVALID' }]);
+      });

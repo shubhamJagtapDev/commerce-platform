@@ -85,7 +85,7 @@ Each folder creates the data that it needs. Run a folder with the Collection Run
 
 ## stripe-mock control folder
 
-`08 - stripe-mock control` sets fault rules, and shows their effect on a payment. Start only the order service and stripe-mock with `./dev-order-service start`. Set `stripeMockApiKey` from `STRIPE_API_KEY` in `.env`. The description of each folder gives the sequence and the expected results.
+`08 - stripe-mock control` sets fault rules, shows their effect on a payment, and reads the journal of a scenario. Start only the order service and stripe-mock with `./dev-order-service start`. Set `stripeMockApiKey` from `STRIPE_API_KEY` in `.env`. The description of each folder gives the sequence and the expected results.
 
 ## COM-86 local customer ownership
 

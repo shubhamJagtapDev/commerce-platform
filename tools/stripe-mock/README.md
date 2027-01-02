@@ -42,6 +42,9 @@ in `.env`. The order service reads the same values. They are not keys of a Strip
 `/_control` sets fault rules for one scenario label, which is the order ID for the order service. Under `local`, the
 endpoints are at `http://127.0.0.1:8084/swagger-ui.html`. The Postman folder `08 - stripe-mock control` shows an example.
 
+`GET /_control/scenarios/{scenario}/journal` shows what stripe-mock saw for the label: the calls, the webhook sends, and
+the payment intents, charges and refunds as they are now.
+
 ## Tests
 
 `StripeMockTestApplication` starts stripe-mock for a test: a PostgreSQL container, a free port, a webhook receiver and

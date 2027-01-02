@@ -9,20 +9,23 @@ import com.commerce.stripemock.stripeapi.StripeReplies;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Component;
 
-/** Applies the fault rules to the /v1 calls (flows.md, section 11). */
+/** Applies the fault rules to the /v1 calls, and writes the calls in the journal (flows.md, section 11). */
 @Slf4j
 @Component
 class FaultCallHook implements CallHook {
 
     private final FaultRuleService faultRules;
+    private final JournalService journal;
     private final StripeReplies replies;
 
-    FaultCallHook(FaultRuleService faultRules, StripeReplies replies) {
+    FaultCallHook(FaultRuleService faultRules, JournalService journal, StripeReplies replies) {
         this.faultRules = faultRules;
+        this.journal = journal;
         this.replies = replies;
     }
 
@@ -56,7 +59,19 @@ class FaultCallHook implements CallHook {
         return new Decision.Refuse(replies.of(error), status == 500, rule.getId());
     }
 
-    /** Slice 119-2 writes the journal here. */
+    /** Every call with a label is in the journal, also one that used no rule. */
     @Override
-    public void beforeReply(StripeCall call, @Nullable Decision decision, CallResult result) {}
+    public void beforeReply(StripeCall call, @Nullable Decision decision, CallResult result) {
+        if (call.label() != null) {
+            journal.add(call, ruleIdOf(decision), result);
+        }
+    }
+
+    private static @Nullable UUID ruleIdOf(@Nullable Decision decision) {
+        return switch (decision) {
+            case null -> null;
+            case Decision.Proceed proceed -> proceed.ruleId();
+            case Decision.Refuse refuse -> refuse.ruleId();
+        };
+    }
 }

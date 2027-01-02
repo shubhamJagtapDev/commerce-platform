@@ -1,12 +1,14 @@
 package com.commerce.stripemock.control;
 
+import static com.commerce.stripemock.support.Payments.createForm;
+import static com.commerce.stripemock.support.Payments.createdId;
 import static com.commerce.stripemock.support.RawStripeHttp.assertError;
 import static com.commerce.stripemock.support.RawStripeHttp.header;
-import static com.commerce.stripemock.support.RawStripeHttp.json;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.commerce.stripemock.support.ControlHttp;
+import com.commerce.stripemock.support.Payments;
 import com.commerce.stripemock.support.RawStripeHttp;
 import com.commerce.stripemock.support.RowLock;
 import com.commerce.stripemock.support.StripeMockTestApplication;
@@ -40,6 +42,7 @@ class FaultCallTest {
     private static StripeMockTestApplication stripeMock;
     private static ControlHttp control;
     private static RawStripeHttp http;
+    private static Payments payments;
     private static StripeRows rows;
 
     private final TestKeys keys;
@@ -55,6 +58,7 @@ class FaultCallTest {
         stripeMock = StripeMockTestApplication.start();
         control = new ControlHttp(stripeMock);
         http = new RawStripeHttp(stripeMock);
+        payments = new Payments(http);
         rows = new StripeRows(stripeMock);
     }
 
@@ -66,7 +70,7 @@ class FaultCallTest {
     /** The demo of COM-154, with the client of the order service. */
     @Test
     void theRealSdkSeesARateLimitAndThenPaysWithTheSameKey() throws Exception {
-        String intentId = newIntent(label);
+        String intentId = payments.newIntent(label);
         control.addRule(label, CONFIRM, error(429), 1);
         var params = PaymentIntentConfirmParams.builder()
                 .setPaymentMethod("pm_card_visa")
@@ -83,7 +87,7 @@ class FaultCallTest {
     /** T119-04 */
     @Test
     void theOldestRuleIsUsedFirstAndEachUseLowersRemaining() {
-        String path = INTENTS + "/" + newIntent(label);
+        String path = INTENTS + "/" + payments.newIntent(label);
         control.addRule(label, "payment_intent.retrieve", error(429), 2);
         control.addRule(label, "payment_intent.retrieve", error(403), 1);
 
@@ -100,7 +104,7 @@ class FaultCallTest {
     /** T119-05. The lock makes sure that both calls want the rule before one of them gets it. */
     @Test
     void twoCallsAtTheSameMomentCannotBothUseTheLastOne() throws Exception {
-        String path = INTENTS + "/" + newIntent(label);
+        String path = INTENTS + "/" + payments.newIntent(label);
         String ruleId = control.addRule(label, "payment_intent.retrieve", error(429), 1);
 
         assertThat(statusesOfTwoCallsThatWaitFor(ruleId, path)).containsExactlyInAnyOrder(429, 200);
@@ -110,7 +114,7 @@ class FaultCallTest {
     /** schema.md 6.6: the call that loses the first rule does not get a normal reply, when a second rule matches. */
     @Test
     void theSecondOfTwoCallsAtTheSameMomentUsesTheNextRule() throws Exception {
-        String path = INTENTS + "/" + newIntent(label);
+        String path = INTENTS + "/" + payments.newIntent(label);
         String ruleId = control.addRule(label, "payment_intent.retrieve", error(429), 1);
         control.addRule(label, "payment_intent.retrieve", error(403), 1);
 
@@ -121,12 +125,12 @@ class FaultCallTest {
     /** T119-06 */
     @Test
     void aRuleTouchesOnlyItsOwnLabelAndOperation() {
-        String intentId = newIntent(label);
-        String otherIntentId = newIntent(keys.next());
+        String intentId = payments.newIntent(label);
+        String otherIntentId = payments.newIntent(keys.next());
         control.addRule(label, CONFIRM, error(429), 1);
         control.addRule(label, "payment_intent.create", error(429), 1);
 
-        assertThat(confirm(keys.next(), otherIntentId).statusCode()).isEqualTo(200);
+        assertThat(payments.confirm(keys.next(), otherIntentId).statusCode()).isEqualTo(200);
         assertThat(http.send("GET", INTENTS + "/" + intentId, null).statusCode())
                 .isEqualTo(200);
         // No label.
@@ -139,12 +143,12 @@ class FaultCallTest {
     /** T119-06 */
     @Test
     void aReplayUsesNoRule() {
-        String intentId = newIntent(label);
+        String intentId = payments.newIntent(label);
         String key = keys.next();
-        HttpResponse<String> first = confirm(key, intentId);
+        HttpResponse<String> first = payments.confirm(key, intentId);
         control.addRule(label, CONFIRM, error(500), 1);
 
-        HttpResponse<String> replay = confirm(key, intentId);
+        HttpResponse<String> replay = payments.confirm(key, intentId);
 
         assertThat(replay.statusCode()).isEqualTo(200);
         assertThat(replay.body()).isEqualTo(first.body());
@@ -155,12 +159,12 @@ class FaultCallTest {
     /** T119-07 */
     @Test
     void aServerErrorChangesNothingAndIsReplayedForItsKey() {
-        String intentId = newIntent(label);
+        String intentId = payments.newIntent(label);
         String key = keys.next();
         control.addRule(label, CONFIRM, error(500), 1);
 
-        HttpResponse<String> first = confirm(key, intentId);
-        HttpResponse<String> second = confirm(key, intentId);
+        HttpResponse<String> first = payments.confirm(key, intentId);
+        HttpResponse<String> second = payments.confirm(key, intentId);
 
         assertError(first, 500, "api_error", null, null);
         assertThat(header(first, "Stripe-Should-Retry")).isEmpty();
@@ -168,7 +172,7 @@ class FaultCallTest {
         assertThat(second.body()).isEqualTo(first.body());
         assertThat(header(second, "Idempotent-Replayed")).isEqualTo("true");
         assertNotConfirmed(intentId);
-        assertThat(confirm(keys.next(), intentId).statusCode()).isEqualTo(200);
+        assertThat(payments.confirm(keys.next(), intentId).statusCode()).isEqualTo(200);
     }
 
     /** T119-08. The types and the header are those of api.md 2.4 and 2.6. */
@@ -181,20 +185,20 @@ class FaultCallTest {
             """)
     void anyOtherErrorChangesNothingAndTheSameKeyWorksAfterIt(
             int status, @Nullable String code, String type, @Nullable String shouldRetry) {
-        String intentId = newIntent(label);
+        String intentId = payments.newIntent(label);
         String key = keys.next();
         String action = code == null
                 ? error(status)
                 : "{\"type\": \"error\", \"status\": %d, \"code\": \"%s\"}".formatted(status, code);
         control.addRule(label, CONFIRM, action, 1);
 
-        HttpResponse<String> refused = confirm(key, intentId);
+        HttpResponse<String> refused = payments.confirm(key, intentId);
 
         assertError(refused, status, type, code, null);
         assertThat(header(refused, "Stripe-Should-Retry")).isEqualTo(shouldRetry == null ? "" : shouldRetry);
         assertNotConfirmed(intentId);
 
-        HttpResponse<String> next = confirm(key, intentId);
+        HttpResponse<String> next = payments.confirm(key, intentId);
         assertThat(next.statusCode()).as(next.body()).isEqualTo(200);
         assertThat(header(next, "Idempotent-Replayed")).isEmpty();
         assertThat(rows.charges(intentId)).hasSize(1);
@@ -213,9 +217,9 @@ class FaultCallTest {
                 "refund.list"
             })
     void eachOperationCanBeRefused(String operation) {
-        String openIntentId = newIntent(label);
-        String paidIntentId = newIntent(label);
-        assertThat(confirm(keys.next(), paidIntentId).statusCode()).isEqualTo(200);
+        String openIntentId = payments.newIntent(label);
+        String paidIntentId = payments.newIntent(label);
+        assertThat(payments.confirm(keys.next(), paidIntentId).statusCode()).isEqualTo(200);
         String refundForm = "payment_intent=" + paidIntentId + "&amount=100";
         String refundId = createdId(http.send("POST", REFUNDS, refundForm));
         control.addRule(label, operation, error(403), 1);
@@ -233,13 +237,13 @@ class FaultCallTest {
     /** T119-19, the part for calls. */
     @Test
     void afterTheDeleteOfAScenarioItsCallsAreNormal() {
-        String intentId = newIntent(label);
+        String intentId = payments.newIntent(label);
         control.addRule(label, CONFIRM, error(429), 5);
-        assertThat(confirm(keys.next(), intentId).statusCode()).isEqualTo(429);
+        assertThat(payments.confirm(keys.next(), intentId).statusCode()).isEqualTo(429);
 
         control.send("DELETE", "/_control/scenarios/" + label, null);
 
-        assertThat(confirm(keys.next(), intentId).statusCode()).isEqualTo(200);
+        assertThat(payments.confirm(keys.next(), intentId).statusCode()).isEqualTo(200);
     }
 
     private int intentsWithTheLabel() {
@@ -269,7 +273,7 @@ class FaultCallTest {
             String operation, String openIntentId, String paidIntentId, String refundId, String refundForm) {
         return switch (operation) {
             case "payment_intent.create" -> http.send("POST", INTENTS, createForm(label));
-            case "payment_intent.confirm" -> confirm(keys.next(), openIntentId);
+            case "payment_intent.confirm" -> payments.confirm(keys.next(), openIntentId);
             case "payment_intent.retrieve" -> http.send("GET", INTENTS + "/" + openIntentId, null);
             case "payment_intent.cancel" -> http.send("POST", INTENTS + "/" + openIntentId + "/cancel", "");
             case "refund.create" -> http.send("POST", REFUNDS, refundForm);
@@ -286,22 +290,5 @@ class FaultCallTest {
 
     private static String error(int status) {
         return "{\"type\": \"error\", \"status\": " + status + "}";
-    }
-
-    private static String newIntent(String label) {
-        return createdId(http.send("POST", INTENTS, createForm(label)));
-    }
-
-    private static String createForm(String label) {
-        return "amount=1000&currency=inr&automatic_payment_methods[allow_redirects]=never&metadata[order_id]=" + label;
-    }
-
-    private static String createdId(HttpResponse<String> reply) {
-        assertThat(reply.statusCode()).as(reply.body()).isEqualTo(200);
-        return json(reply.body()).path("id").asString("");
-    }
-
-    private static HttpResponse<String> confirm(String key, String intentId) {
-        return http.sendWithKey(key, "POST", INTENTS + "/" + intentId + "/confirm", "payment_method=pm_card_visa");
     }
 }

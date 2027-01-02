@@ -8,6 +8,22 @@ values:
     value: 'http://localhost:8084'
   - key: stripeMockApiKey
     value: ''
+  - key: faultScenario
+    value: ''
+  - key: faultConfirmKey
+    value: ''
+  - key: faultRuleId
+    value: ''
+  - key: faultIntentId
+    value: ''
+  - key: journalScenario
+    value: ''
+  - key: journalConfirmKey
+    value: ''
+  - key: journalRuleId
+    value: ''
+  - key: journalIntentId
+    value: ''
   - key: keycloakBaseUrl
     value: 'http://localhost:8082'
   - key: realm

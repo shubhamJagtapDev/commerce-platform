@@ -11,8 +11,8 @@ scripts:
   - type: beforeRequest
     language: text/javascript
     code: |-
-      pm.variables.set('faultScenario', 'postman:' + pm.variables.replaceIn('{{$guid}}'));
-      pm.variables.set('faultConfirmKey', pm.variables.replaceIn('{{$guid}}'));
+      pm.environment.set('faultScenario', 'postman:' + pm.variables.replaceIn('{{$guid}}'));
+      pm.environment.set('faultConfirmKey', pm.variables.replaceIn('{{$guid}}'));
   - type: afterResponse
     language: text/javascript
     code: |-
@@ -20,5 +20,5 @@ scripts:
         pm.response.to.have.status(201);
         const rule = pm.response.json();
         pm.expect(rule.remaining).to.eql(1);
-        pm.variables.set('faultRuleId', rule.id);
+        pm.environment.set('faultRuleId', rule.id);
       });

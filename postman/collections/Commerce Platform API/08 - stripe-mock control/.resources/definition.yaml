@@ -9,9 +9,12 @@ description: |-
   2. Select the `Commerce Platform - Local` environment.
   3. Set `stripeMockApiKey` from `STRIPE_API_KEY` in `.env`. It is not a key of a Stripe account.
 
+  The requests save the label, the key and the IDs in the environment, so you can also send them one at a time. Request 01 of each folder sets a new label and a new key.
+
   The control API has no authentication. stripe-mock listens on this machine only.
 
   | Folder | What it proves |
   |---|---|
   | 01 - Fault rules | A rule makes one confirm fail with `429`. The same key then pays |
+  | 02 - Journal | The journal shows each confirm with its rule or its replay, and exactly one charge |
 order: 8000

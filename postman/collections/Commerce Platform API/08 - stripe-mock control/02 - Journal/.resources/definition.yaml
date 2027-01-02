@@ -1,0 +1,16 @@
+$kind: collection
+description: |-
+  Run the requests in order. Each run uses a new scenario label. The journal can also show the webhook send of the payment. Its time depends on the sender, so no request checks it.
+
+  | Request | Expected |
+  |---|---|
+  | 01 Add a rule | 201 |
+  | 02 Create a payment | 200 |
+  | 03 Confirm, and the rule refuses it | 429 |
+  | 04 Confirm again with the same key | 200 `succeeded` |
+  | 05 Confirm a third time, and get the replay | 200, `Idempotent-Replayed: true` |
+  | 06 Delete all rules of the scenario | 204 |
+  | 07 Read the journal | 200, four calls, the rule of the deleted `429`, one charge |
+  | 08 Read the journal of an unused label | 200, empty lists |
+  | 09 Reject a label that is too long | 400 `INVALID_REQUEST` |
+order: 2000
