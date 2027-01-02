@@ -3,7 +3,7 @@ package com.commerce.stripemock.webhook;
 import jakarta.persistence.EnumeratedValue;
 
 /** Why a webhook send request got no response. The database uses the lower-case value. */
-enum WebhookSendFailure {
+public enum WebhookSendFailure {
     TIMEOUT("timeout"),
     CONNECTION_ERROR("connection_error");
 

@@ -9,7 +9,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.MDC;
@@ -20,7 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Sends the committed events, one at a time: claim, send, record (lld.md, section 10.1). The claim and the record are two
- * short transactions, and the HTTP call is between them.
+ * short transactions, and the HTTP call is between them. {@link DeliveryHook} runs in both.
  */
 @Slf4j
 @Component
@@ -34,6 +33,7 @@ class WebhookSender {
     private final EntityManager entityManager;
     private final TransactionTemplate transaction;
     private final WebhookClient client;
+    private final DeliveryHook hook;
     private final UuidV7Generator uuids;
     private final Clock clock;
     private final Duration lease;
@@ -46,6 +46,7 @@ class WebhookSender {
             EntityManager entityManager,
             TransactionTemplate transaction,
             WebhookClient client,
+            DeliveryHook hook,
             UuidV7Generator uuids,
             Clock clock,
             StripeMockProperties properties) {
@@ -54,6 +55,7 @@ class WebhookSender {
         this.entityManager = entityManager;
         this.transaction = transaction;
         this.client = client;
+        this.hook = hook;
         this.uuids = uuids;
         this.clock = clock;
         this.lease = properties.webhook().lease();
@@ -61,9 +63,18 @@ class WebhookSender {
         this.maxRetries = retryBackoff.size();
     }
 
+    /** What the claim transaction found. */
+    private sealed interface ClaimOutcome {}
+
+    private record NothingDue() implements ClaimOutcome {}
+
+    /** The hook said no. Another event can still be due. */
+    private record Skipped() implements ClaimOutcome {}
+
     /** What the send and the record need from the event, after its transaction has ended. */
     private record EventClaim(
-            String eventId, EventType type, @Nullable String label, String body, Instant leaseUntil) {}
+            String eventId, EventType type, @Nullable String label, String body, Instant leaseUntil)
+            implements ClaimOutcome {}
 
     /**
      * Not transactional on purpose: the HTTP call must run with no open transaction. It sends until nothing is due, or
@@ -73,11 +84,13 @@ class WebhookSender {
     void sendDueEvents() {
         while (!Thread.currentThread().isInterrupted()) {
             // Commits before the send, so a slow receiver holds no connection and no row lock.
-            Optional<EventClaim> claim = transaction.execute(_ -> claimNextEvent());
-            if (claim.isEmpty()) {
+            ClaimOutcome claim = transaction.execute(_ -> claimNextEvent());
+            if (claim instanceof NothingDue) {
                 return;
             }
-            EventClaim eventClaim = claim.get();
+            if (!(claim instanceof EventClaim eventClaim)) {
+                continue;
+            }
             if (eventClaim.label() != null) {
                 MDC.put(LogField.LABEL, eventClaim.label());
             }
@@ -101,23 +114,28 @@ class WebhookSender {
     /**
      * Moves the next attempt to the end of the lease, so no other run takes the event during the webhook send. After a crash,
      * nobody has to clean up: the lease ends, and the event is due again.
+     *
+     * <p>After a {@code false} of the hook, the event stays as the hook set it. A lease would undo a dropped or a later
+     * event.
      */
-    private Optional<EventClaim> claimNextEvent() {
+    private ClaimOutcome claimNextEvent() {
         Instant now = DatabaseTime.now(clock);
         List<Event> dueEvents = eventsRepo.lockDue(now, Limit.of(1));
         if (dueEvents.isEmpty()) {
-            return Optional.empty();
+            return new NothingDue();
         }
         Event event = dueEvents.getFirst();
+        if (!hook.shouldSend(event)) {
+            return new Skipped();
+        }
         Instant leaseUntil = DatabaseTime.of(now.plus(lease));
         event.dueAt(leaseUntil);
-        return Optional.of(
-                new EventClaim(event.getId(), event.getType(), event.getScenarioLabel(), event.getBody(), leaseUntil));
+        return new EventClaim(event.getId(), event.getType(), event.getScenarioLabel(), event.getBody(), leaseUntil);
     }
 
     /**
      * The delivery row and the new state of the event commit together. Each result gets a row, also a failure: the rows
-     * are the only retry counter.
+     * are the only counter of the tries.
      */
     private void recordResult(EventClaim eventClaim, WebhookSendResult webhookSendResult) {
         Event event = eventsRepo.lockById(eventClaim.eventId()).orElseThrow();
@@ -128,18 +146,18 @@ class WebhookSender {
             log.warn("{} was sent, but its lease ended and another run took it", eventClaim.eventId());
             return;
         }
-        // The event is still pending, so each earlier row is a failed send. Count before "persist", or Hibernate writes
-        // the new row first and counts it too.
-        int earlierFailures = deliveriesRepo.countByEventId(event.getId());
-        int tryNumber = earlierFailures + 1;
+        // Each earlier row is a failed send, unless the hook made a delivered event due again. Then the hook sets the
+        // state again below. Count before "persist", or Hibernate writes the new row first and counts it too.
+        int earlierTries = deliveriesRepo.countByEventId(event.getId());
+        int tryNumber = earlierTries + 1;
         WebhookDelivery deliveryRecord =
                 new WebhookDelivery(uuids.next(), eventClaim.eventId(), tryNumber, webhookSendResult);
         entityManager.persist(deliveryRecord);
         if (webhookSendResult.delivered()) {
             log.info("{} {} try {} → {}", event.getId(), event.getType().value, tryNumber, webhookSendResult.text());
             event.markDelivered();
-        } else if (earlierFailures < maxRetries) {
-            Duration wait = retryBackoff.get(earlierFailures);
+        } else if (earlierTries < maxRetries) {
+            Duration wait = retryBackoff.get(earlierTries);
             // The wait starts now, at the end of the send. A slow send could use up a wait that starts with it.
             Instant nextRetryAttemptAt = DatabaseTime.now(clock).plus(wait);
             event.dueAt(nextRetryAttemptAt);
@@ -160,5 +178,7 @@ class WebhookSender {
                     tryNumber,
                     webhookSendResult.text());
         }
+        // Last, because the hook may replace the state that is set above.
+        hook.afterSend(event, webhookSendResult);
     }
 }
