@@ -920,7 +920,7 @@ A fake clock was rejected. The tests would need your class names, and `stripe-ja
 
 ## 15. Choices made in this session
 
-The product owner confirmed L1 to L30 in the COM-113 LLD session on 2026-12-22, and L31 to L33 after the design review on 2026-12-23. L34 to L37 were confirmed in the COM-153 session on 2027-01-01. Claude chose L38 and L39 there, and the developer reviews them in the PR.
+The product owner confirmed L1 to L30 in the COM-113 LLD session on 2026-12-22, and L31 to L33 after the design review on 2026-12-23. L34 to L37 were confirmed in the COM-153 session on 2027-01-01, and L38 and L39 on 2027-01-02.
 
 | # | Point | Answer |
 |---|---|---|

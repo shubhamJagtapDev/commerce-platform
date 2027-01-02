@@ -44,7 +44,7 @@ class IdempotencyClaims {
     }
 
     /**
-     * Joins the open transaction of the work. When the claim is gone it throws, so that the work is undone too. Without
+     * Joins the open transaction of the work. A refusal of the hook has no work, so there it commits alone. When the claim is gone it throws, so that the work is undone too. Without
      * that, a retry would do the work a second time.
      */
     public void save(StripeCall call, StripeReply reply) {

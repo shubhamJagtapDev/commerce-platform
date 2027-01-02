@@ -142,6 +142,13 @@ public final class StripeForm {
         return Collections.unmodifiableMap(metadata);
     }
 
+    /** The label of a new payment intent. The column {@code payment_intent.scenario_label} uses the same rule. */
+    public @Nullable String scenarioLabel() {
+        Map<String, String> metadata = metadata();
+        String scenario = metadata.get("scenario");
+        return scenario == null ? metadata.get("order_id") : scenario;
+    }
+
     private static String baseName(String name) {
         int bracket = name.indexOf('[');
         return bracket < 0 ? name : name.substring(0, bracket);

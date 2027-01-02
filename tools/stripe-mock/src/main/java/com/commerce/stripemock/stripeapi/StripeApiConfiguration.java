@@ -2,6 +2,7 @@ package com.commerce.stripemock.stripeapi;
 
 import com.commerce.stripemock.platform.StripeIds;
 import com.commerce.stripemock.platform.StripeMockProperties;
+import java.time.Clock;
 import java.util.List;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
@@ -13,8 +14,8 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 class StripeApiConfiguration implements WebMvcConfigurer {
 
     @Bean
-    FilterRegistrationBean<StripeHeadersFilter> stripeHeadersFilter(StripeIds ids) {
-        var registration = new FilterRegistrationBean<>(new StripeHeadersFilter(ids));
+    FilterRegistrationBean<StripeHeadersFilter> stripeHeadersFilter(StripeIds ids, Clock clock) {
+        var registration = new FilterRegistrationBean<>(new StripeHeadersFilter(ids, clock));
         registration.addUrlPatterns("/v1/*");
         registration.setOrder(1);
         return registration;

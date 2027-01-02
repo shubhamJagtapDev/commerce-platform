@@ -12,6 +12,7 @@ import javax.sql.DataSource;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 /**
@@ -43,10 +44,21 @@ public final class StripeMockTestApplication implements AutoCloseable {
      * {@code --stripe-mock.refund.fail-delay=200ms} (lld.md, section 14). The receiver already has the webhook URL.
      */
     public static StripeMockTestApplication start(String... overrides) {
+        return start(new SpringApplication(StripeMockApplication.class), overrides);
+    }
+
+    /** Starts stripe-mock with {@code stub} in place of its own bean of this type (lld.md, section 14, hook tests). */
+    public static <T> StripeMockTestApplication startWith(Class<T> type, T stub, String... overrides) {
+        SpringApplication application = new SpringApplication(StripeMockApplication.class);
+        application.addInitializers(context -> ((GenericApplicationContext) context)
+                .registerBean("stub", type, () -> stub, definition -> definition.setPrimary(true)));
+        return start(application, overrides);
+    }
+
+    private static StripeMockTestApplication start(SpringApplication application, String... overrides) {
         WebhookReceiver receiver = WebhookReceiver.start();
         try {
-            ConfigurableApplicationContext context =
-                    SpringApplication.run(StripeMockApplication.class, arguments(receiver, overrides));
+            ConfigurableApplicationContext context = application.run(arguments(receiver, overrides));
             try {
                 return new StripeMockTestApplication(context, receiver);
             } catch (RuntimeException exception) {

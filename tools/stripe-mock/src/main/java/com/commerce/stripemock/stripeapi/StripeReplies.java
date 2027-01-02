@@ -1,5 +1,6 @@
 package com.commerce.stripemock.stripeapi;
 
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
@@ -49,6 +50,18 @@ public class StripeReplies {
                 .header("Idempotent-Replayed", "true")
                 .header("Original-Request", originalRequestId)
                 .body(savedResponse.getBody());
+    }
+
+    /**
+     * The object of a reply. A saved reply has only its text, and no column holds the ID, so it is read from the text.
+     * {@code null} for an error.
+     */
+    @Nullable
+    String objectIdOf(StripeReply reply) {
+        if (reply.objectId() != null || reply.statusCode() != 200) {
+            return reply.objectId();
+        }
+        return jsonMapper.readTree(reply.body()).path("id").asString(null);
     }
 
     private record ErrorBody(StripeError error) {}
