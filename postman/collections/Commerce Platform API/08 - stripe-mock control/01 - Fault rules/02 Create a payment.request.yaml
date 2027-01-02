@@ -1,0 +1,25 @@
+$kind: http-request
+order: 2000
+url: "{{stripeMockBaseUrl}}/v1/payment_intents"
+method: POST
+headers:
+  Authorization: "Bearer {{stripeMockApiKey}}"
+body:
+  type: urlencoded
+  content:
+    - key: amount
+      value: "1000"
+    - key: currency
+      value: "inr"
+    - key: automatic_payment_methods[allow_redirects]
+      value: "never"
+    - key: metadata[scenario]
+      value: "{{faultScenario}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The payment exists', function () {
+        pm.response.to.have.status(200);
+        pm.variables.set('faultIntentId', pm.response.json().id);
+      });

@@ -1,0 +1,24 @@
+$kind: http-request
+order: 1000
+url: "{{stripeMockBaseUrl}}/_control/faults"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"scenario":"{{faultScenario}}","operation":"payment_intent.confirm","action":{"type":"error","status":429},"times":1}'
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('faultScenario', 'postman:' + pm.variables.replaceIn('{{$guid}}'));
+      pm.variables.set('faultConfirmKey', pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The rule is stored', function () {
+        pm.response.to.have.status(201);
+        const rule = pm.response.json();
+        pm.expect(rule.remaining).to.eql(1);
+        pm.variables.set('faultRuleId', rule.id);
+      });

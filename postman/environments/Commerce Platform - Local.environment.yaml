@@ -4,6 +4,10 @@ values:
     value: 'http://localhost:8080'
   - key: catalogBaseUrl
     value: 'http://localhost:8081'
+  - key: stripeMockBaseUrl
+    value: 'http://localhost:8084'
+  - key: stripeMockApiKey
+    value: ''
   - key: keycloakBaseUrl
     value: 'http://localhost:8082'
   - key: realm

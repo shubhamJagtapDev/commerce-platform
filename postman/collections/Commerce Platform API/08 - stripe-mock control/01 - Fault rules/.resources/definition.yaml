@@ -1,0 +1,16 @@
+$kind: collection
+description: |-
+  Run the requests in order. Each run uses a new scenario label, so old rules do no harm.
+
+  | Request | Expected |
+  |---|---|
+  | 01 Add a rule | 201, `remaining` 1 |
+  | 02 Create a payment | 200 |
+  | 03 Confirm, and the rule refuses it | 429 `rate_limit_error` |
+  | 04 Confirm again with the same key | 200 `succeeded` |
+  | 05 List the rules | 200, `remaining` 0 |
+  | 06 Reject a bad rule | 400 with two violations |
+  | 07 Delete the rule | 204 |
+  | 08 Delete the rule again | 404 `FAULT_RULE_NOT_FOUND` |
+  | 09 Delete all rules of the scenario | 204 |
+order: 1000

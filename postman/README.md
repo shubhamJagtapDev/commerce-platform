@@ -83,6 +83,10 @@ Run `scripts/verify-local-maintainer-runtime.py` against the enabled Docker stac
 
 Each folder creates the data that it needs. Run a folder with the Collection Runner. The description of each folder gives the sequence and the expected results. A new command gets the next numbered folder with its own description.
 
+## stripe-mock control folder
+
+`08 - stripe-mock control` sets fault rules, and shows their effect on a payment. Start only the order service and stripe-mock with `./dev-order-service start`. Set `stripeMockApiKey` from `STRIPE_API_KEY` in `.env`. The description of each folder gives the sequence and the expected results.
+
 ## COM-86 local customer ownership
 
 1. Start the stack with `COMMERCE_LOCAL_BEARER_ENABLED=true ./dev start`.

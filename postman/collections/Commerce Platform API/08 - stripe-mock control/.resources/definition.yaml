@@ -1,0 +1,17 @@
+$kind: collection
+name: 08 - stripe-mock control
+description: |-
+  The control API of stripe-mock, and the `/v1` calls that show its effect. Contract: `contracts/openapi/stripe-mock-control-v1.yaml`.
+
+  **Before you run**
+
+  1. Start the stack: `./dev-order-service start`.
+  2. Select the `Commerce Platform - Local` environment.
+  3. Set `stripeMockApiKey` from `STRIPE_API_KEY` in `.env`. It is not a key of a Stripe account.
+
+  The control API has no authentication. stripe-mock listens on this machine only.
+
+  | Folder | What it proves |
+  |---|---|
+  | 01 - Fault rules | A rule makes one confirm fail with `429`. The same key then pays |
+order: 8000

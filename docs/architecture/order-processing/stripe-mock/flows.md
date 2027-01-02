@@ -363,7 +363,7 @@ flowchart TD
 ```
 
 - Each label belongs to one test run (DEC-007 decision 20), so rules of two runs never meet.
-- `remaining` drops in the same statement that finds the rule, so two concurrent calls cannot both use the last one.
+- `remaining` drops in the same transaction that finds and locks the rule, so two concurrent calls cannot both use the last one.
 
 ## 14. Phase 2: settle a refund
 

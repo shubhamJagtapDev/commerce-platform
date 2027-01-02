@@ -694,7 +694,9 @@ UPDATE stripe_mock.fault_rule r
 RETURNING r.*;
 ```
 
-One statement finds the oldest matching rule and uses it once. Two concurrent calls cannot both use the last `remaining`: the second waits for the row lock, then sees `remaining = 0` and takes the next matching rule, if there is one.
+**In the code:** HQL has no `UPDATE … RETURNING`. So `FaultRuleService.useOldest` runs the `SELECT … FOR NO KEY UPDATE` and the `UPDATE` as two statements in one short transaction (COM-154). The row lock gives the same result.
+
+The lock finds the oldest matching rule and uses it once. Two concurrent calls cannot both use the last `remaining`: the second waits for the row lock, then sees `remaining = 0` and takes the next matching rule, if there is one.
 
 ### 6.7 Startup: remove claims left by a stop
 

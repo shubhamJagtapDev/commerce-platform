@@ -316,7 +316,7 @@ public enum WebhookSendFailure { TIMEOUT, CONNECTION_ERROR }
 **Matching.**
 
 - A rule matches when its label and its operation are equal to those of the call, and `remaining` is above 0.
-- The oldest matching rule is used first. Each use lowers `remaining` by 1, in the same statement that finds the rule. So two calls cannot both use the last one.
+- The oldest matching rule is used first. Each use lowers `remaining` by 1, in the same transaction that finds and locks the rule. So two calls cannot both use the last one.
 - A call or event with no label never matches. There are no global rules.
 - One event asks for a rule once, at its first claim.
 

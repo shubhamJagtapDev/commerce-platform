@@ -58,7 +58,8 @@ class StartTest {
                         "charge",
                         "event",
                         "refund",
-                        "webhook_delivery");
+                        "webhook_delivery",
+                        "fault_rule");
     }
 
     @Test
