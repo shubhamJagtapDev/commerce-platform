@@ -631,7 +631,7 @@ Both methods run in the sender's transaction, so the use of a rule and the chang
 
 ### 7.3 Changes to phase 1 code
 
-The developer approved these changes on 2027-01-01 (COM-153). Any other change needs a new approval, and the PR names it.
+The developer approved these changes on 2027-01-01 (COM-153). They approved the two rows marked 2027-01-02 during COM-149. Any other change needs a new approval, and the PR names it.
 
 | Package | Change | Slice |
 |---|---|---|
@@ -639,9 +639,11 @@ The developer approved these changes on 2027-01-01 (COM-153). Any other change n
 | | `StripeCall` gets the operation, label, object ID and time of arrival. New enum `Operation` | COM-149 |
 | | `StripeForm.scenarioLabel()` | COM-149 |
 | | `StripeHeadersFilter` passes on the time of arrival, and clears `label`. `StripeApiConfiguration` gives it the `Clock` | COM-149 |
+| | `StripeReplies.objectIdOf` reads the ID of a replayed create from the saved text (2027-01-02) | COM-149 |
 | | `StripeException.fault(status, code)` is public. `StripeReplies.of` makes the reply from it | 119-1 |
 | | `IdempotencyClaims` is public, with `expire(key)` | 119-5 |
 | `paymentintent`, `refund` | Both controllers give `StripeCall` the operation, label and object ID. `PaymentIntents` and `Refunds` get `findLabel(id)` | COM-149 |
+| `refund` | `CreateRefundCommand` holds the label rule of a refund. `CreateRefund` and `RefundController` use it (2027-01-02) | COM-149 |
 | `webhook` | `WebhookSender` calls `DeliveryHook`. `Event`, `WebhookSendResult` and `WebhookSendFailure` are public, with the methods that the hook uses | COM-152 |
 | | `EventType.value` is public. `DeliveryStatus` gets `DROPPED`, and `Event` gets `markDropped()` | 119-4 |
 | `refund` | New public class `SettleRefund`. `Refunds` gets `lockById(id)` | 119-5 |

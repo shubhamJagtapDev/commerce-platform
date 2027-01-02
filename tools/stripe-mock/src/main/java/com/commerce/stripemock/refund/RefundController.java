@@ -7,7 +7,6 @@ import com.commerce.stripemock.stripeapi.StripeCalls;
 import com.commerce.stripemock.stripeapi.StripeForm;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Set;
-import org.jspecify.annotations.Nullable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -43,7 +42,8 @@ class RefundController {
     @PostMapping("/refunds")
     ResponseEntity<String> create(HttpServletRequest request, StripeForm form) {
         var command = CreateRefundCommand.from(form);
-        var call = StripeCall.of(Operation.REFUND_CREATE, request, form, null, labelOf(command));
+        String label = command.labelOr(paymentIntentsRepo.findLabel(command.intentId()));
+        var call = StripeCall.of(Operation.REFUND_CREATE, request, form, null, label);
         return calls.run(call, () -> createRefund.run(command, call.eventCaller()));
     }
 
@@ -64,11 +64,5 @@ class RefundController {
                 command.intentId(),
                 paymentIntentsRepo.findLabel(command.intentId()));
         return calls.run(call, () -> listRefunds.run(command));
-    }
-
-    /** The same rule as in {@link CreateRefund}: an {@code order_id} on the refund is plain metadata. */
-    private @Nullable String labelOf(CreateRefundCommand command) {
-        String ownLabel = command.metadata().get("scenario");
-        return ownLabel == null ? paymentIntentsRepo.findLabel(command.intentId()) : ownLabel;
     }
 }

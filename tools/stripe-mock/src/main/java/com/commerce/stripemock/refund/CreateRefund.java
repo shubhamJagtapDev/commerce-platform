@@ -92,9 +92,7 @@ class CreateRefund {
             return replies.of(StripeException.refundTooLarge(amount, unRefundedAmount, charge.getCurrency()));
         }
 
-        // Only the scenario of the refund is its own label. An order_id on it is plain metadata.
-        String ownLabel = command.metadata().get("scenario");
-        String label = ownLabel == null ? paymentIntent.getScenarioLabel() : ownLabel;
+        String label = command.labelOr(paymentIntent.getScenarioLabel());
         var refund = newRefund(charge, amount, command.metadata(), label);
         entityManager.persist(refund);
 
