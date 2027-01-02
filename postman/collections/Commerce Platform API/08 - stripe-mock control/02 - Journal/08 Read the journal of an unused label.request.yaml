@@ -1,0 +1,20 @@
+$kind: http-request
+order: 8000
+url: "{{stripeMockBaseUrl}}/_control/scenarios/{{journalUnusedScenario}}/journal"
+method: GET
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      pm.variables.set('journalUnusedScenario', 'postman:' + pm.variables.replaceIn('{{$guid}}'));
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('All lists are empty', function () {
+        pm.response.to.have.status(200);
+        pm.expect(pm.response.json()).to.eql({
+          scenario: pm.variables.get('journalUnusedScenario'),
+          entries: [],
+          objects: { paymentIntents: [], charges: [], refunds: [] },
+        });
+      });

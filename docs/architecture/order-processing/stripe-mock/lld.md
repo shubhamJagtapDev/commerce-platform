@@ -36,7 +36,7 @@ This document says how stripe-mock is built in code: packages, classes, transact
 | **COM-136** scaffold | 2, 8.1, 11, 12, 13 |
 | **COM-116** `/v1` API | 3 to 9, then 10.2 and 10.3 |
 | **COM-121** webhooks | 7.2, 10.1, 8.2 |
-| **COM-119** phase 2 | 7, 17. A separate design session comes first (L30) |
+| **COM-119** phase 2 | 7, then 3.1, 3.2 and 10.1 for the places of the two hooks |
 
 - Code blocks show the **shape**: names, order of steps and transaction limits. They are not complete code. The [coding standard](../../../development/java-spring-boot-coding-standards.md) decides the rest.
 - `L` numbers are the choices of this document ([section 15](#15-choices-made-in-this-session)). `C` numbers are in [`schema.md`](schema.md#9-choices-made-in-com-113), `A` numbers in [`api.md`](api.md#7-choices-made-in-com-113), and `F` numbers in [`fault-testing.md`](../fault-testing.md).
@@ -102,7 +102,7 @@ com.commerce.stripemock
 │   ├── Sha256Hasher             the API key hash and the request hash
 │   ├── LeftoverClaimCleanJob    at startup
 │   ├── IdempotencyRetentionCleanupJob  every hour
-│   └── CallHook, Decision, CallResult, NoCallHook
+│   └── CallHook, Decision, CallResult                           COM-119
 │
 ├── paymentintent
 │   ├── PaymentIntentController
@@ -117,20 +117,22 @@ com.commerce.stripemock
 │   ├── CreateRefund, RetrieveRefund, ListRefunds
 │   ├── Refund, RefundStatus, Refunds
 │   ├── RefundReply, RefundListReply
-│   └── RefundStatusChangeJob
+│   ├── RefundStatusChangeJob
+│   └── SettleRefund                                             COM-119
 │
 ├── webhook
 │   ├── Event, EventType, Events, EventWriter, EventReply        COM-116
 │   ├── DeliveryStatus, WebhookDelivery, WebhookDeliveries       COM-121
 │   ├── WebhookSender, WebhookClient, WebhookSignature           COM-121
-│   └── DeliveryHook, WebhookSendResult, NoDeliveryHook          COM-121
+│   ├── WebhookSendResult                                        COM-121
+│   └── DeliveryHook, NoDeliveryHook                             COM-119
 │
 ├── platform                     no Stripe rules
 │   ├── StripeMockProperties, StartupCheck, ProfileCheck, PlatformConfiguration
 │   ├── DatabaseTime, StripeIds, UuidV7Generator
 │   └── LogField
 │
-└── control                      phase 2 (COM-119)
+└── control                      phase 2 (COM-119), classes in 7.4
 ```
 
 A plural name (`PaymentIntents`, `Charges`, `Refunds`, `Events`) is a Spring Data repository. Classes stay package-private unless another package in 2.2 uses them.
@@ -139,8 +141,9 @@ A plural name (`PaymentIntents`, `Charges`, `Refunds`, `Events`) is a Spring Dat
 
 ```mermaid
 flowchart LR
-    C["control (phase 2)"] --> PI["paymentintent"] & R["refund"] & S["stripeapi"] & W["webhook"]
-    R --> PI
+    C["control (phase 2)"] --> R["refund"] & S["stripeapi"] & W["webhook"]
+    C -. "journal reads, HQL only" .-> PI
+    R --> PI["paymentintent"]
     PI & R --> S & W
     W --> S
     PI & R & S & W & C --> P["platform"]
@@ -206,7 +209,7 @@ ResponseEntity<String> confirm(@PathVariable String id, StripeForm form, HttpSer
 
 `StripeCall.of` also checks the length of `Idempotency-Key`, after the parameters. More than 255 characters gives `400 idempotency_error`.
 
-**The label (L18), from 116-8.** The controller reads it before the claim, because a replay and a `409` also need it for the hook. A label never changes, so the early read is safe.
+**The label (L18), from COM-149.** The controller reads it before the claim, because a replay and a `409` also need it for the hook. A label never changes, so the early read is safe.
 
 | Operation | Label |
 |---|---|
@@ -508,7 +511,19 @@ COM-121 adds one line here: the new event also sets `next_attempt_at = now` ([`s
 
 ## 7. The two hooks
 
-Phase 1 calls both hooks and ships a class for each that does nothing: `NoCallHook` and `NoDeliveryHook`. Phase 2 deletes these two classes and adds its own `@Component` in `control`. No other phase 1 class changes.
+COM-149 and COM-152 add the hooks, each with a class that does nothing: `NoCallHook` and `NoDeliveryHook`. The fault slices then delete these two classes, and add `FaultCallHook` and `FaultDeliveryHook` in `control`. [7.3](#73-changes-to-phase-1-code) lists every change to phase 1 code.
+
+```mermaid
+flowchart LR
+    subgraph V1["/v1 call, in StripeCalls"]
+        A["claim key"] --> B{{"beforeProcessing"}} --> C["work, commit"] --> D{{"beforeReply"}} --> E["reply"]
+    end
+    subgraph WH["webhook, in WebhookSender"]
+        F["event is due"] --> G{{"shouldSend"}} --> H["send"] --> I["record"] --> J{{"afterSend"}}
+    end
+```
+
+The COM-153 session checked both interfaces against each fault rule on 2027-01-01. One thing changed: `Proceed` now carries the wait.
 
 ### 7.1 `CallHook`: around each `/v1` call
 
@@ -526,15 +541,17 @@ public interface CallHook {
 }
 
 public sealed interface Decision {
-    static Decision proceed() { return new Proceed(null); }        // no rule
-    record Proceed(@Nullable UUID ruleId) implements Decision {}
+    static Decision proceed() { return new Proceed(null, Duration.ZERO); }        // no rule
+    record Proceed(@Nullable UUID ruleId, Duration waitBeforeReply) implements Decision {}
     record Refuse(StripeReply reply, boolean saveForKey, UUID ruleId) implements Decision {}
 }
 
 public record CallResult(int status, @Nullable String objectId, boolean replayed) {}
 ```
 
-`StripeCall` holds the operation, the label, the object ID, the key, the request ID and the time of arrival.
+`StripeCall` holds the operation, the label, the object ID, the key, the request ID and the time of arrival. `StripeHeadersFilter` reads the time and passes it on as a request attribute.
+
+**Why `Proceed` carries the wait (L34).** `beforeProcessing` finds the rule in the table `fault_rule`. `beforeReply` needs only the wait, and the rule ID for the journal. With only the ID, it would read the rule a second time, and a test can delete the rule between the two reads.
 
 | Call | `beforeProcessing` | `beforeReply` |
 |---|---|---|
@@ -564,7 +581,7 @@ public record CallResult(int status, @Nullable String objectId, boolean replayed
 | `delay before_processing` (F09) | waits, then `Proceed` | runs after the wait | writes the journal |
 | `error 500` (F07) | `Refuse(…, saveForKey = true)` | does not run | writes the journal |
 | `error 429`, `400`, `403` (F08, F34) | `Refuse(…, saveForKey = false)` | does not run | writes the journal |
-| `delay after_processing` (F06) | `Proceed` with the rule | runs and commits | writes the journal, **then** waits |
+| `delay after_processing` (F06) | `Proceed(ruleId, 90 s)` | runs and commits | writes the journal, **then** waits |
 
 ### 7.2 `DeliveryHook`: around each webhook send
 
@@ -593,28 +610,76 @@ public enum WebhookSendFailure { TIMEOUT, CONNECTION_ERROR }
 | Fault rule | `shouldSend` | `afterSend` |
 |---|---|---|
 | none | `true` | nothing |
-| `drop` | marks the event dropped, `false` | — |
+| `drop` | `event.markDropped()`, `false` | — |
 | `delay 5 s` | moves `next_attempt_at` 5 s later, `false`. The next time it answers `true` | nothing |
-| `duplicate`, `count 2` (F13) | stores "2 copies", `true` | after a `2xx`, makes the event due again until no copy is left. A failed copy is not retried |
+| `duplicate`, `count 2` (F13) | stores "2 extra sends" in the plan, `true` | from the first `2xx`: makes the event due again until 2 copies are sent, then `event.markDelivered()` |
 
 The sender does not know that a send is a copy. It finds a due event and does its normal work.
 
 Both methods run in the sender's transaction, so the use of a rule and the change of the event commit together.
 
-### 7.3 What must be public for `control`
+**Retry or copy? The first `2xx` row decides (L36).** `afterSend` counts the copies from the rows of `webhook_delivery` ([`schema.md`, 6.8](schema.md#68-copies-sent-com-119)). Example with `count 2`:
 
-Phase 2 may not change phase 1 classes. So these are `public` from the start:
+| `try_number` | Reply | What it is | `afterSend` |
+|---|---|---|---|
+| 1 | `500` | first send | no `2xx` yet: keeps the retry of the sender |
+| 2 | `200` | first `2xx` | 0 of 2 copies sent: due now |
+| 3 | `500` | copy 1 | 1 of 2: due now. The copy is not retried |
+| 4 | `200` | copy 2 | 2 of 2: `markDelivered()` |
 
-| Package | Public for phase 2 | Used for |
+- The sender first does its normal work for a copy too, so it can plan a retry or mark the event `failed`. `afterSend` replaces that state in the same transaction. The log line of the sender can name a retry that does not happen, so `FaultDeliveryHook` logs `copy 1 of 2` after it.
+- If all retries fail, there is no `2xx`. The event is `failed`, and no copy is sent.
+
+### 7.3 Changes to phase 1 code
+
+The developer approved these changes on 2027-01-01 (COM-153). They approved the two rows marked 2027-01-02 during COM-149. Any other change needs a new approval, and the PR names it.
+
+| Package | Change | Slice |
 |---|---|---|
-| `stripeapi` | `CallHook`, `Decision`, `CallResult`, `StripeCall`, `Operation`, `EventCaller`; `StripeReplies` with a method for a fault error (status, optional code) | the `/v1` hook, building a `Refuse` |
-| | `IdempotencyClaims.expire(key)` | `DELETE /_control/idempotency-keys/{key}` |
-| `webhook` | `DeliveryHook`, `WebhookSendResult`, `Event` with `id()`, `type()`, `scenarioLabel()` and `dueAt(…)`; `EventType`, `EventWriter` | the delivery hook, settle |
-| `refund` | `Refund.settle()`, `Refund.fail(…)`, `Refunds.lockById(…)`, `RefundReply` | settle |
-| `paymentintent` | `Charges.findById(…)` | the refund reply in settle |
-| `platform` | `StripeIds`, `UuidV7Generator`, `DatabaseTime` | IDs and times |
+| `stripeapi` | `StripeCalls` calls `CallHook`, and sets the log field `label` | COM-149 |
+| | `StripeCall` gets the operation, label, object ID and time of arrival. New enum `Operation` | COM-149 |
+| | `StripeForm.scenarioLabel()` | COM-149 |
+| | `StripeHeadersFilter` passes on the time of arrival, and clears `label`. `StripeApiConfiguration` gives it the `Clock` | COM-149 |
+| | `StripeReplies.objectIdOf` reads the ID of a replayed create from the saved text (2027-01-02) | COM-149 |
+| | `StripeException.fault(status, code)` is public. `StripeReplies.of` makes the reply from it | 119-1 |
+| | `IdempotencyClaims` is public, with `expire(key)` | 119-5 |
+| `paymentintent`, `refund` | Both controllers give `StripeCall` the operation, label and object ID. `PaymentIntents` and `Refunds` get `findLabel(id)` | COM-149 |
+| `refund` | `CreateRefundCommand` holds the label rule of a refund. `CreateRefund` and `RefundController` use it (2027-01-02) | COM-149 |
+| `webhook` | `WebhookSender` calls `DeliveryHook`. `Event`, `WebhookSendResult` and `WebhookSendFailure` are public, with the methods that the hook uses | COM-152 |
+| | `EventType.value` is public. `DeliveryStatus` gets `DROPPED`, and `Event` gets `markDropped()` | 119-4 |
+| `refund` | New public class `SettleRefund`. `Refunds` gets `lockById(id)` | 119-5 |
 
-The journal and the object list read with their own queries in `control`.
+`Refund`, `Refunds` and `RefundReply` stay package-private. `SettleRefund` changes the refund and writes its events, so `control` does not know how a refund works (L37).
+
+### 7.4 The classes of `control`
+
+| Classes | Work | Slice |
+|---|---|---|
+| `FaultRuleController`, `FaultRuleRequest`, `FaultRuleReply`, `FaultRuleListReply` | the three `/_control/faults` endpoints | 119-1 |
+| `FaultRuleService`, `FaultActionBody`, `ScenarioLabel`, `ActionFitsOperation` | adds, lists, deletes and uses rules, for the controllers and the hooks; the JSON of an action; the Bean Validation rule for its members (COM-154) | 119-1 |
+| `FaultRule`, `FaultRules`, `FaultAction`, `FaultOperation`, `FaultActionType`, `FaultPhase` | the table `fault_rule`, and the match ([`schema.md`, 6.6](schema.md#66-fault-rule-match-com-119)) | 119-1 |
+| `FaultCallHook` | `CallHook`: finds the rule, refuses or waits, writes the journal | 119-1 to 119-3 |
+| `ScenarioController` | deletes the rules of a label; reads the journal | 119-1, 119-2 |
+| `JournalService`, `JournalEntry`, `JournalEntries`, `JournalReply` | adds the calls for the hook; the table `journal_entry`; the reads of [`schema.md`, 6.9](schema.md#69-journal-read-com-119) and their JSON (COM-155) | 119-2 |
+| `FaultDeliveryHook`, `EventDeliveryPlan`, `EventDeliveryPlans` | `DeliveryHook`, and the table `event_delivery_plan` | 119-4 |
+| `SettleRefundController`, `IdempotencyKeyController` | the two calls that end a wait | 119-5 |
+| `ControlErrorHandler`, `UnknownControlPathController`, `ProblemCode`, `ControlProblemException` and its subclasses, `Violation`, `ViolationCode` | RFC 9457 problems | 119-1 |
+| `ControlConfiguration` | strict JSON for request bodies, and the title of the OpenAPI page | 119-1 |
+
+- The journal has two exceptions to the coding standard (COM-155). `JournalEntries` selects straight into the records of `JournalReply`, because a second set of equal records would add no meaning. The reply has no limit, because a label belongs to one test run, and a test must see all its calls.
+- `ControlErrorHandler` covers only the controllers of `control`, and comes before `StripeErrorHandler`. So `StripeErrorHandler` does not change.
+- `UnknownControlPathController` maps `/_control/**`. It answers each unknown path or method with `404 not-found`, because Spring prefers the exact paths of the other controllers (L38).
+
+### 7.5 The test image
+
+A `Dockerfile` in `tools/stripe-mock` copies the boot JAR that Gradle already built. The Gradle task `testImage` runs `docker build` with the tag `commerce/stripe-mock:test`. The root build makes the order service's `test` task depend on it (L39).
+
+| Part | Value |
+|---|---|
+| Profile | `test`. It listens on all addresses of the container. `local` listens on `127.0.0.1` only, so no test could reach it |
+| Database | the PostgreSQL container of the test, through `STRIPE_MOCK_DB_URL`, `STRIPE_MOCK_DB_USER` and `STRIPE_MOCK_DB_PASSWORD` |
+| Ready when | `GET /actuator/health/readiness` answers `200` |
+| Webhook URL | `http://host.testcontainers.internal:<port of the test>/webhooks/stripe` |
 
 ## 8. Persistence with JPA
 
@@ -662,14 +727,17 @@ List<Event> lockDue(Instant now, Limit limit);
 |---|---|---|
 | Label read | controller | one `SELECT` |
 | Claim; delete claim; save a fault `500` | `IdempotencyClaims` | one statement each |
+| Use a fault rule (COM-154) | `FaultRuleService.useOldest` | lock one rule → lower `remaining`. It commits before the work |
 | **Work** | `StripeCalls.workAndSave` | lock → change → event → saved reply |
+| Add a journal entry (COM-155) | `JournalService.add` | one `INSERT`, after the commit of the work and before the reply |
+| Read the journal (COM-155) | `JournalService.read` | the reads of [`schema.md`, 6.9](schema.md#69-journal-read-com-119), read-only, `REPEATABLE READ` |
 | Send: claim | `WebhookSender` | lock one event → `shouldSend` → lease, only if the answer is `true` |
 | Send: record | `WebhookSender` | event result → delivery row → `afterSend` |
 | Refund timer batch | `RefundStatusChangeJob` | up to 50 refunds and their events |
 | Cleanup batch | `IdempotencyRetentionCleanupJob` | up to 500 rows |
 | Leftover claims | `LeftoverClaimCleanJob` | one `DELETE`, at startup |
 
-All run under `READ COMMITTED`. The hook waits, and the webhook HTTP call, run between transactions. So a call that is held for 90 s holds no connection and no lock.
+All run under `READ COMMITTED`, except the journal read, which needs one moment for all its parts. The hook waits, and the webhook HTTP call, run between transactions. So a call that is held for 90 s holds no connection and no lock.
 
 ## 10. Background work
 
@@ -826,7 +894,7 @@ Plain text, one line for each `/v1` call and one for each webhook try (L28):
 ```
 
 - `logging.pattern.console` in `application.yml` is the pattern of the order service's `application-idea.yml`. It prints the log fields (MDC) in `{…}`.
-- `StripeHeadersFilter` sets `requestId` and writes the line of each `/v1` call, so a `401` and a `404` also have one (amended 2026-12-27, COM-142). Its logger and text are `METHOD path key=K → status`. `StripeCalls` (from 116-8, amended 2026-12-28, COM-143) and `WebhookSender` set `label`. Each one clears its field when it ends. `StripeHeadersFilter` writes its line after `StripeCalls` returns, so 116-8 must also decide how the label gets into that line.
+- `StripeHeadersFilter` sets `requestId` and writes the line of each `/v1` call, so a `401` and a `404` also have one (amended 2026-12-27, COM-142). Its logger and text are `METHOD path key=K → status`. `StripeCalls` (from COM-149) and `WebhookSender` set `label`. `WebhookSender` clears it after each event. For a `/v1` call, `StripeHeadersFilter` clears it, because it writes its line after `StripeCalls` returns (decided 2027-01-01, COM-153).
 - `application-idea.yml` holds only `spring.output.ansi.enabled: always`. In the main file, it would write color codes into the log file of `./dev-order-service`.
 - An unexpected error is one `ERROR` line with its stack trace.
 - **Never logged:** the API key and the signing secret.
@@ -861,7 +929,7 @@ A fake clock was rejected. The tests would need your class names, and `stripe-ja
 
 ## 15. Choices made in this session
 
-The product owner confirmed L1 to L30 in the COM-113 LLD session on 2026-12-22, and L31 to L33 after the design review on 2026-12-23.
+The product owner confirmed L1 to L30 in the COM-113 LLD session on 2026-12-22, and L31 to L33 after the design review on 2026-12-23. L34 to L37 were confirmed in the COM-153 session on 2027-01-01, and L38 and L39 on 2027-01-02.
 
 | # | Point | Answer |
 |---|---|---|
@@ -898,6 +966,12 @@ The product owner confirmed L1 to L30 in the COM-113 LLD session on 2026-12-22, 
 | L31 | Object ID of a replayed create (design review, D1) | Read from the saved text; no new column |
 | L32 | Tests of the hook paths (design review, D2) | About seven phase 1 tests with stub hooks |
 | L33 | `beforeReply` fails (design review, D3) | Log an `ERROR`, and send the real reply |
+| L34 | Wait of `delay after_processing` (COM-153) | `Proceed` carries it. No second read of the rule |
+| L35 | Webhook plan (COM-153) | Its own table, `event_delivery_plan`. `event` gets only the status `dropped` |
+| L36 | Retry or copy (COM-153) | Count the `webhook_delivery` rows after the first `2xx`. No stored counter |
+| L37 | Phase 1 changes (COM-153) | The list of 7.3. `SettleRefund` keeps the refund classes private |
+| L38 | Unknown `/_control` path (COM-153) | `404 not-found`, RFC 9457 |
+| L39 | Test image (COM-153) | A `Dockerfile` and a Gradle task |
 
 **Known differences from Stripe:**
 
@@ -932,7 +1006,7 @@ From the source of `stripe-java` 31.2.0: a `POST` without a key gets a random on
 
 ## 17. Open points
 
-1. **Phase 2 state on `event`.** [`schema.md`, 2.3](schema.md#23-com-119-fault-rules-and-journal) plans four columns. A test showed that `control` can map its own entity on the same table, so `Event` does not change. The COM-119 session decides the final form.
-2. **Errors of an unknown `/_control` path.** In phase 1, `StripeErrorHandler` answers them in Stripe's format. COM-119 adds the RFC 9457 handler for `control`.
+1. ~~Phase 2 state on `event`.~~ Closed on 2027-01-01 (COM-153): its own table, `event_delivery_plan` (L35).
+2. ~~Errors of an unknown `/_control` path.~~ Closed on 2027-01-01 (COM-153): `404 not-found` (L38).
 3. **An empty `Idempotency-Key` header** counts as no key. Stripe's behaviour was not checked, because the CLI adds its own key.
-4. **An image for JUnit** and its health wait belong to COM-119.
+4. ~~An image for JUnit and its health wait.~~ Closed on 2027-01-01 (COM-153): [7.5](#75-the-test-image).

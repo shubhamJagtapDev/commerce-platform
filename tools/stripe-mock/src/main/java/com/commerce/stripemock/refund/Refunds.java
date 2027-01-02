@@ -4,6 +4,7 @@ import jakarta.persistence.LockModeType;
 import jakarta.persistence.QueryHint;
 import java.time.Instant;
 import java.util.List;
+import org.jspecify.annotations.Nullable;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
@@ -13,6 +14,11 @@ import org.springframework.stereotype.Repository;
 
 @Repository
 interface Refunds extends JpaRepository<Refund, String> {
+
+    /** {@code null} for an unknown refund, or one without a label. */
+    @Query("select refund.scenarioLabel from Refund refund where refund.id = :id")
+    @Nullable
+    String findLabel(String id);
 
     /** For the refund total. Lock the charge first, or another refund can commit after this read. */
     List<Refund> findAllByChargeId(String chargeId);

@@ -31,11 +31,14 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.flywaydb:flyway-database-postgresql")
     implementation(libs.java.uuid.generator)
+    implementation(libs.springdoc.webmvc.ui)
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:testcontainers-postgresql")
     testImplementation(libs.archunit.junit5)
+    // Checks the control API against its contract.
+    testImplementation(libs.json.schema.validator)
     // The real SDK is the client of the tests.
     testImplementation(libs.stripe.java)
     testCompileOnly(libs.jspecify)
@@ -46,6 +49,10 @@ tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     // The JDK must not send a POST a second time. If it does, one SDK call becomes two calls.
     jvmArgs("-Dsun.net.http.retryPost=false")
+    // The contract test reads this file, so a change of it runs the tests again.
+    val controlContract = rootProject.file("contracts/openapi/stripe-mock-control-v1.yaml")
+    inputs.file(controlContract).withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("stripe-mock.control-contract", controlContract.path)
 }
 
 // The local profile reads the .env file of the repository root.

@@ -1,0 +1,22 @@
+$kind: http-request
+order: 6000
+url: "{{stripeMockBaseUrl}}/_control/faults"
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"scenario":"{{faultScenario}}","operation":"payment_intent.confirm","action":{"type":"error","millis":5}}'
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The reply names each bad member', function () {
+        pm.response.to.have.status(400);
+        const problem = pm.response.json();
+        pm.expect(problem.code).to.eql('INVALID_REQUEST');
+        pm.expect(problem.violations).to.have.deep.members([
+          { field: 'action.status', code: 'REQUIRED' },
+          { field: 'action.millis', code: 'NOT_ALLOWED' },
+        ]);
+      });

@@ -173,6 +173,26 @@ public class StripeException extends RuntimeException {
                         + " " + currency + ")");
     }
 
+    /**
+     * The error of a fault rule. {@code code} is for a {@code 400} or a {@code 403}: the other two never have one.
+     */
+    public static StripeException fault(int status, @Nullable String code) {
+        return switch (status) {
+            case 400, 403 -> invalidRequest(status, code, null, "Fault injected by stripe-mock.");
+            case 429 ->
+                new StripeException(
+                        429,
+                        new StripeError(
+                                "rate_limit_error", null, null, "Too many requests (fault injected by stripe-mock)."));
+            case 500 ->
+                new StripeException(
+                        500,
+                        new StripeError(
+                                "api_error", null, null, "An unknown error occurred (fault injected by stripe-mock)."));
+            default -> throw new IllegalArgumentException("No fault has the status " + status);
+        };
+    }
+
     int statusCode() {
         return statusCode;
     }

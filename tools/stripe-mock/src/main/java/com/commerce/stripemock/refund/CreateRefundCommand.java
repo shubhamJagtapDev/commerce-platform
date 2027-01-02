@@ -21,4 +21,11 @@ record CreateRefundCommand(String intentId, @Nullable Long amount, Map<String, S
         }
         return new CreateRefundCommand(intentId, amount, form.metadata());
     }
+
+    /** Only the scenario of the refund is its own label. An {@code order_id} on it is plain metadata. */
+    @Nullable
+    String labelOr(@Nullable String intentLabel) {
+        String ownLabel = metadata.get("scenario");
+        return ownLabel == null ? intentLabel : ownLabel;
+    }
 }

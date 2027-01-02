@@ -1,0 +1,12 @@
+$kind: http-request
+order: 8000
+url: "{{stripeMockBaseUrl}}/_control/faults/{{faultRuleId}}"
+method: DELETE
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The rule is not there', function () {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().code).to.eql('FAULT_RULE_NOT_FOUND');
+      });

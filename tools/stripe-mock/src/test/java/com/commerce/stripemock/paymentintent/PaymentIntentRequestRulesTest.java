@@ -4,10 +4,12 @@ import static com.commerce.stripemock.support.RawStripeHttp.assertError;
 import static com.commerce.stripemock.support.RawStripeHttp.header;
 import static com.commerce.stripemock.support.RawStripeHttp.json;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.commerce.stripemock.support.RawStripeHttp;
 import com.commerce.stripemock.support.StripeMockTestApplication;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -222,13 +224,15 @@ class PaymentIntentRequestRulesTest {
         HttpResponse<String> reply = http.send("GET", PATH + "/pi_logged", null);
 
         String requestId = header(reply, "Request-Id");
-        assertThat(output.getAll().lines().filter(line -> line.contains(requestId)))
-                .singleElement()
-                .asString()
-                .contains("requestId=" + requestId)
-                .contains("GET " + PATH + "/pi_logged")
-                .contains("404")
-                .doesNotContain(stripeMock.property("stripe-mock.api-key"));
+        // The reply can arrive before the filter has written its line.
+        await().atMost(Duration.ofSeconds(5))
+                .untilAsserted(() -> assertThat(output.getAll().lines().filter(line -> line.contains(requestId)))
+                        .singleElement()
+                        .asString()
+                        .contains("requestId=" + requestId)
+                        .contains("GET " + PATH + "/pi_logged")
+                        .contains("404")
+                        .doesNotContain(stripeMock.property("stripe-mock.api-key")));
     }
 
     /** T116-07 for confirm. */

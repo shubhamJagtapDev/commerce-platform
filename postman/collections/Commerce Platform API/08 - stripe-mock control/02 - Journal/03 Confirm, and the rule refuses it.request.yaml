@@ -1,0 +1,21 @@
+$kind: http-request
+order: 3000
+url: "{{stripeMockBaseUrl}}/v1/payment_intents/{{journalIntentId}}/confirm"
+method: POST
+headers:
+  Authorization: Bearer {{stripeMockApiKey}}
+  Idempotency-Key: "{{journalConfirmKey}}"
+body:
+  type: urlencoded
+  content:
+    payment_method: pm_card_visa
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test('The rule refuses the call', function () {
+        pm.response.to.have.status(429);
+      });
+    language: text/javascript
+  - type: beforeRequest
+    code: pm.environment.set('journalConfirmKey', pm.variables.replaceIn('{{$guid}}'));
+    language: text/javascript

@@ -156,14 +156,14 @@ Product owner decision, 2026-12-21.
 |---|---|---|---|---|---|
 | 1 | COM-113 design | the five documents, the control contract | – | – | – |
 | 2 | COM-136 scaffold | an empty application, build and script wiring, test support | Claude | Claude | `ready-for-agent` |
-| 3 | COM-116 phase 1 | `/v1` payments, refunds, idempotency, event rows, `/v1` hook with no logic | **Developer, by hand** | Claude, before the code | `ready-for-human` |
-| 4 | COM-121 phase 1 | webhook sender, delivery hook with no logic | **Developer, by hand** | Claude, before the code | `ready-for-human` |
-| 5 | COM-119 phase 2 | fault rules, journal, control API, image, SDK times | Claude, only behind the two hooks | Claude | `ready-for-agent` |
+| 3 | COM-116 phase 1 | `/v1` payments, refunds, idempotency, event rows | **Developer, by hand** | Claude, before the code | `ready-for-human` |
+| 4 | COM-121 phase 1 | webhook sender | **Developer, by hand** | Claude, before the code | `ready-for-human` |
+| 5 | COM-119 phase 2 | the two hooks, fault rules, journal, control API, image, SDK times | Claude, only behind the two hooks | Claude | `ready-for-agent` |
 
 - **Phase 1:** for each slice, Claude writes the tests first, in the developer's working tree, and does not commit them. The developer then makes them pass. Each slice is one commit with its tests and code. Each build ticket has one PR, merged with a merge commit.
 - If a phase 1 test fails, Claude reports the cause. Claude changes no phase 1 test and no phase 1 production code without the developer's approval.
-- **Phase 2:** a change to phase 1 code outside the two hooks needs the developer's approval first, and the PR names it.
-- **A design session comes first in COM-119** (L30). It fixes the phase 2 classes, the control API classes and the final `event` columns.
+- **Phase 2:** the developer approved the phase 1 changes of [`lld.md`, 7.3](lld.md#73-changes-to-phase-1-code) on 2027-01-01. Any other change needs approval first, and the PR names it.
+- **A design session came first in COM-119** (L30, COM-153). It fixed the phase 2 classes, the control API classes and the table for the webhook plan. The two hooks moved from COM-116 and COM-121 to COM-119 on 2026-12-30.
 
 ## 5. Scope checklist
 
@@ -185,9 +185,9 @@ Product owner decision, 2026-12-21.
 | ☐ | Idempotency: claim, replay, `409`, other body, retention | DEC-007 10–13; Flow 3; added checks | [6.2](#62-idempotency) | COM-116 |
 | ☐ | Scenario label | DEC-007 19, 20 | [6.4](#64-fault-rules-phase-2) | COM-116 |
 | ☐ | Event row in the transaction of the change | DEC-007 15, 16; Flow 5 | [`api.md`, 5.1](api.md#51-event-body) | COM-116 |
-| ☐ | `/v1` hook with no logic | COM-113 | [6.3](#63-the-two-hooks) | COM-116 |
+| ☐ | `/v1` hook with no logic | COM-113 | [6.3](#63-the-two-hooks) | COM-119 |
 | ☐ | Sender: signature, retries, delivery rows, restart | DEC-007 14, 16, 17; Flow 5 | [6.5](#65-webhook-sender) | COM-121 |
-| ☐ | Delivery hook with no logic | COM-113 | [6.3](#63-the-two-hooks) | COM-121 |
+| ☐ | Delivery hook with no logic | COM-113 | [6.3](#63-the-two-hooks) | COM-119 |
 | ☐ | Fault rules on `/v1` and on webhooks | DEC-007 18–22, action tables | [6.4](#64-fault-rules-phase-2) | COM-119 |
 | ☐ | Journal with calls, deliveries, drops and objects | DEC-007 control endpoints; A10, A12 | [`api.md`, 6.4](api.md#64-journal) | COM-119 |
 | ☐ | Settle a refund; delete a key; delete a scenario's rules | DEC-007 13, control endpoints | [`api.md`, 6.1](api.md#61-endpoints) | COM-119 |
@@ -253,9 +253,9 @@ At startup, before the port opens, every claim with no reply is deleted. This ne
 
 ### 6.3 The two hooks
 
-Phase 1 calls both hooks and ships one class for each that does nothing. Phase 2 replaces only those two classes. The interfaces are fixed. They are a copy of [`lld.md`, 7](lld.md#7-the-two-hooks), which also explains each rule. A change is made in both documents.
+COM-149 and COM-152 add the hooks, each with a class that does nothing. The fault slices replace those two classes. The interfaces are fixed. They are a copy of [`lld.md`, 7](lld.md#7-the-two-hooks), which also explains each rule. A change is made in both documents.
 
-**Around each `/v1` call (COM-116):**
+**Around each `/v1` call (COM-149):**
 
 ```java
 public interface CallHook {
@@ -268,15 +268,15 @@ public interface CallHook {
 }
 
 public sealed interface Decision {
-    static Decision proceed() { return new Proceed(null); }
-    record Proceed(@Nullable UUID ruleId) implements Decision {}
+    static Decision proceed() { return new Proceed(null, Duration.ZERO); }
+    record Proceed(@Nullable UUID ruleId, Duration waitBeforeReply) implements Decision {}
     record Refuse(StripeReply reply, boolean saveForKey, UUID ruleId) implements Decision {}
 }
 
 public record CallResult(int status, @Nullable String objectId, boolean replayed) {}
 ```
 
-**Around each webhook send (COM-121):**
+**Around each webhook send (COM-152):**
 
 ```java
 public interface DeliveryHook {
@@ -316,7 +316,7 @@ public enum WebhookSendFailure { TIMEOUT, CONNECTION_ERROR }
 **Matching.**
 
 - A rule matches when its label and its operation are equal to those of the call, and `remaining` is above 0.
-- The oldest matching rule is used first. Each use lowers `remaining` by 1, in the same statement that finds the rule. So two calls cannot both use the last one.
+- The oldest matching rule is used first. Each use lowers `remaining` by 1, in the same transaction that finds and locks the rule. So two calls cannot both use the last one.
 - A call or event with no label never matches. There are no global rules.
 - One event asks for a rule once, at its first claim.
 
@@ -325,13 +325,13 @@ public enum WebhookSendFailure { TIMEOUT, CONNECTION_ERROR }
 | Operation | Action | Hook | Effect | Scenarios |
 |---|---|---|---|---|
 | `/v1` | `delay before_processing` | `beforeProcessing` waits, then `Proceed` | nothing has happened yet, but it still will | F09, F33 (b) |
-| `/v1` | `delay after_processing` | `beforeReply` writes the journal, then waits | the work is done, the reply is late | F05, F06, F12, F13, F14, F20 (a), (c), (d), F21 (b), (c), F27, F28 |
+| `/v1` | `delay after_processing` | `beforeProcessing`: `Proceed` with the wait. `beforeReply` writes the journal, then waits | the work is done, the reply is late | F05, F06, F12, F13, F14, F20 (a), (c), (d), F21 (b), (c), F27, F28 |
 | `/v1` | `error 500` | `beforeProcessing`: `Refuse`, saved | no work; the key always gives this `500` | F07, F12, F20 (b), F31 |
 | `/v1` | `error 429` | `beforeProcessing`: `Refuse`, not saved | no work; the same key works later | F08, F11, F21 (a) |
 | `/v1` | `error 400`, `error 403` | `beforeProcessing`: `Refuse`, not saved | no work; the given error | F34 (a), (b), (c) |
 | `webhook.*` | `drop` | `shouldSend` marks the event dropped, `false` | the event is never sent | F06, F12, F14, F20 (a), F21, F22, F23, F25, F26, F27, F30, F31 (b), F32, F34 (b), (c) |
 | `webhook.*` | `delay` | `shouldSend` moves the event later, `false`; then `true` | the event is late | F15, F17 |
-| `webhook.*` | `duplicate` | `afterSend` makes the event due again after a `2xx` | extra copies with the same event ID | F13 |
+| `webhook.*` | `duplicate` | `afterSend` makes the event due again, from the first `2xx` until all copies are sent | extra copies with the same event ID. A failed copy is not retried, and the next copy is still sent | F13 |
 
 F23 also uses `POST /_control/refunds/{id}/settle`, which is a control call and not a rule. A decline is not a fault action: it comes from a test card (DEC-007 decision 21).
 
@@ -382,7 +382,7 @@ There are three seams. The product owner confirmed seams 1 and 2 in the LLD sess
 | 2 | **The two hook interfaces.** A stub replaces the class that does nothing | the seven tests of L32 | the interfaces of [6.3](#63-the-two-hooks) |
 | 3 | **Raw HTTP,** for a request that the SDK cannot send | no API key, an unknown path, a broken form, exact header and byte checks | the wire replies |
 
-Seam 2 is needed, because a hook with no logic never refuses and never waits. So seam 1 cannot reach that code in phase 1.
+Seam 2 is needed, because a hook with no logic never refuses and never waits. So seam 1 cannot reach that code before the fault rules exist.
 
 ### 7.2 Rules
 
@@ -584,13 +584,12 @@ flowchart LR
         B4 --> B5["116-5<br/>cancel"]
         B3 --> B6["116-6<br/>refund"]
         B6 --> B7["116-7<br/>refund changes later"]
-        B3 --> B8["116-8<br/>/v1 hook"]
     end
     subgraph S121["COM-121 · developer"]
-        C1["121-1<br/>signed webhook"] --> C2["121-2<br/>retry, restart"] --> C3["121-3<br/>delivery hook"]
+        C1["121-1<br/>signed webhook"] --> C2["121-2<br/>retry, restart"]
     end
     subgraph S119["COM-119 · Claude"]
-        D0["design session"] --> D1["119-1<br/>refuse a call"] --> D2["119-2<br/>journal"] --> D3["119-3<br/>slow, lost reply"]
+        D0["design session"] --> B8["116-8<br/>/v1 hook"] --> C3["121-3<br/>delivery hook"] --> D1["119-1<br/>refuse a call"] --> D2["119-2<br/>journal"] --> D3["119-3<br/>slow, lost reply"]
         D2 --> D4["119-4<br/>webhook faults"]
         D2 --> D5["119-5<br/>settle, expire key"]
         D0 --> D6["119-6<br/>image"]
@@ -620,11 +619,8 @@ An arrow means "must be done first". Slices with no arrow between them can be bu
 | **116-5** Cancel a payment | cancel an open intent, and see a paid one refuse it | cancel; its event; the race with a confirm | 116-4 | T116-33 to 35 |
 | **116-6** Refund a payment | refund in two parts, and see the third refused | table `refund`; create, retrieve, list; the lock on the charge | 116-3 | T116-36 to 44 |
 | **116-7** A refund changes later | watch a refund become `failed` by itself | the two refund cards; the timer; its events | 116-6 | T116-45 to 49 |
-| **116-8** Phase 2 can stand around a call | run the stub tests | `CallHook`, `Decision`, `CallResult`, `NoCallHook`; the calls in `StripeCalls`; the label of each call and its log field; the public types of `lld.md` 7.3 | 116-3 | T116-50 to 55 |
 
 **Parameter tests grow with the endpoints.** T116-05 to 07 start with create in 116-1. Each later slice adds the rows for the parameters of its own endpoints.
-
-**Why the hook is its own slice.** It changes `StripeCalls` in one visible step, after the normal path works. Its tests need a confirm.
 
 ### 9.4 COM-121: webhooks (developer)
 
@@ -632,18 +628,19 @@ An arrow means "must be done first". Slices with no arrow between them can be bu
 |---|---|---|---|---|
 | **121-1** A paid order rings the webhook | pay, and see a signed event arrive | delivery columns, table `webhook_delivery`; sender with claim, send and record; signature | COM-116 | T121-01 to 06 |
 | **121-2** No event is lost | answer `500` once and get it again; restart and still get it | retries, failures, final state, lease | 121-1 | T121-07 to 12 |
-| **121-3** Phase 2 can stand around a send | run the stub test | `DeliveryHook`, `WebhookSendResult`, `NoDeliveryHook`; the two calls in the sender | 121-2 | T121-13 |
 
 ### 9.5 COM-119: faults (Claude)
 
-The design session comes first and is its own sub-task (L30).
+The design session comes first and is its own sub-task (L30, COM-153). The two hooks are next. They keep their old numbers, because they moved here from COM-116 and COM-121. Each hook is its own slice, so that the change to the developer's class is one small commit.
 
 | Slice | When it is done, you can … | Contains | Blocked by | Tests |
 |---|---|---|---|---|
-| **119-1** A test makes a call fail | add a rule, and get one `429` | table `fault_rule`; the rules API; matching; the three error groups; problem replies | design session | T119-01 to 09, 19 (rules) |
+| **116-8** Phase 2 can stand around a call (COM-149) | run the stub tests | `CallHook`, `Decision`, `CallResult`, `NoCallHook`; the calls in `StripeCalls`; the label of each call and its log field; the COM-149 rows of [`lld.md`, 7.3](lld.md#73-changes-to-phase-1-code) | design session | T116-50 to 55 |
+| **121-3** Phase 2 can stand around a send (COM-152) | run the stub test | `DeliveryHook`, `NoDeliveryHook`; the two calls in the sender; the COM-152 row of [`lld.md`, 7.3](lld.md#73-changes-to-phase-1-code) | design session | T121-13 |
+| **119-1** A test makes a call fail | add a rule, and get one `429` | table `fault_rule`; the rules API; matching; the three error groups; problem replies | 116-8 | T119-01 to 09, 19 (rules) |
 | **119-2** A test reads what happened | read the journal of one label | table `journal_entry`; calls, normal deliveries and objects | 119-1 | T119-12, 13, 19 (journal) |
 | **119-3** A reply is slow or lost | time out, and find the charge | both delays | 119-2 | T119-10, 11 |
-| **119-4** A webhook is dropped, copied or late | get one event three times | delivery plan columns; the three webhook actions; `drop` entries | 119-2 | T119-14 to 16 |
+| **119-4** A webhook is dropped, copied or late | get one event three times | table `event_delivery_plan`; the three webhook actions; `drop` entries | 121-3, 119-2 | T119-14 to 16 |
 | **119-5** A test ends a wait | settle a refund, and expire a key | the two control calls | 119-2 | T119-17, 18 |
 | **119-6** An order-service test starts its own copy | run one container test | image task, root build wiring | design session | T119-20, 21 |
 | **119-7** The time budget rests on facts | read the measured table | the measurement of [8.7](#87-the-plan-to-measure-the-stripe-java-time-limits) | 119-3 | M1 to M5 |
@@ -761,7 +758,7 @@ Before you write the code:
 - [ ] **Flows** [§5 Same key again: replay, busy, other body](flows.md#5-same-key-again-replay-busy-other-body) — replay, `409` and other body.
 - [ ] **Flows** [§9 Stop and restart](flows.md#9-stop-and-restart) — the first two rows.
 - [ ] **Flows** [§10 Retention cleanup](flows.md#10-retention-cleanup) — why a live claim is never deleted.
-- [ ] **LLD** [§3.2 `StripeCalls`](lld.md#32-stripecalls) — the order of the steps. The hook calls come in 116-8.
+- [ ] **LLD** [§3.2 `StripeCalls`](lld.md#32-stripecalls) — the order of the steps. The hook calls come in COM-119.
 - [ ] **LLD** [§3.3 Return to commit, throw to undo](lld.md#33-return-to-commit-throw-to-undo) — which replies are saved, and which delete the claim.
 - [ ] **LLD** [§3.4 Unexpected errors (L10)](lld.md#34-unexpected-errors-l10) — what happens to the claim after an unexpected error.
 - [ ] **LLD** [§4 Idempotency in code](lld.md#4-idempotency-in-code) — the claim in code, and why not `persist`.
@@ -865,22 +862,6 @@ Before you write the code:
 - [ ] **PostgreSQL concepts** [§12 SKIP LOCKED leases](../postgres-concepts.md#12-skip-locked-leases) — `SKIP LOCKED`.
 - [ ] **Gate:** I can explain why a restart loses no refund change, and why a replay still says `succeeded`. Then I start.
 
-#### 116-8: Phase 2 can stand around a call
-
-Before you write the code:
-
-- [ ] **Spec** [§6.3 The two hooks](#63-the-two-hooks) — the interfaces, and the four rules.
-- [ ] **Spec** [§6.2 Idempotency](#62-idempotency) — the table of hook positions.
-- [ ] **LLD** [§7.1 `CallHook`: around each `/v1` call](lld.md#71-callhook-around-each-v1-call) — which calls reach which method, and the object ID.
-- [ ] **LLD** [§7.3 What must be public for `control`](lld.md#73-what-must-be-public-for-control) — what must be public.
-- [ ] **LLD** [§3.2 `StripeCalls`](lld.md#32-stripecalls) — `refuse`, `answer`, and a hook that fails.
-- [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the six stub tests of `/v1`.
-- [ ] **LLD** [§3.1 Filter, form and controller](lld.md#31-filter-form-and-controller) — where the label of each operation comes from.
-- [ ] **LLD** [§13 Logs and health](lld.md#13-logs-and-health) — the log field `label`, and the open question about its line.
-- [ ] **Flows** [§11 Phase 2: the `/v1` hook positions](flows.md#11-phase-2-the-v1-hook-positions) — what phase 2 does at each position.
-- [ ] **Schema** [§6.1 Claim an idempotency key (C5)](schema.md#61-claim-an-idempotency-key-c5) — what the table holds at each position.
-- [ ] **Gate:** I can show where the hook positions are in my code, and what a second call with the same key gets at each one. Then I start.
-
 #### 121-1: A paid order rings the webhook
 
 Before you write the code:
@@ -921,29 +902,45 @@ Before you write the code:
 - [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the keys for fast retries and for the restart test.
 - [ ] **Gate:** I can explain what the database holds when stripe-mock stops during a send, and what happens after the start. Then I start.
 
-#### 121-3: Phase 2 can stand around a send
-
-Before you write the code:
-
-- [ ] **Spec** [§6.3 The two hooks](#63-the-two-hooks) — the interface and its rules.
-- [ ] **LLD** [§7.2 `DeliveryHook`: around each webhook send](lld.md#72-deliveryhook-around-each-webhook-send) — what each method may do.
-- [ ] **LLD** [§7.3 What must be public for `control`](lld.md#73-what-must-be-public-for-control) — what must be public in `webhook`.
-- [ ] **LLD** [§10.1 `WebhookSender` (COM-121)](lld.md#101-webhooksender-com-121) — `claimNext` and `record`.
-- [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the last stub test.
-- [ ] **Flows** [§12 Phase 2: the delivery plan](flows.md#12-phase-2-the-delivery-plan) — what phase 2 does with it.
-- [ ] **Gate:** I can show where the delivery hook is in my sender, and why the sender must not touch the event after `false`. Then I start.
-
 #### COM-119: Design session
 
 Before the session:
 
 - [ ] **LLD** [§7 The two hooks](lld.md#7-the-two-hooks) — both hooks.
 - [ ] **LLD** [§17 Open points](lld.md#17-open-points) — the open points of phase 2.
-- [ ] **Schema** [§2.3 COM-119: fault rules and journal](schema.md#23-com-119-fault-rules-and-journal) — the provisional `event` columns.
+- [ ] **Schema** [§2.3 COM-119: fault rules and journal](schema.md#23-com-119-fault-rules-and-journal) — the state of the webhook plan.
 - [ ] **Flows** [§11 Phase 2: the `/v1` hook positions](flows.md#11-phase-2-the-v1-hook-positions) — the `/v1` hook positions.
 - [ ] **Flows** [§12 Phase 2: the delivery plan](flows.md#12-phase-2-the-delivery-plan) — the delivery plan.
 - [ ] **API** [§6 Control API](api.md#6-control-api) — the control API.
 - [ ] **Gate:** I can name every phase 2 class that touches my code, and it does so only through the two hooks. Then I start the session.
+
+#### 116-8: Phase 2 can stand around a call
+
+Before you review the PR:
+
+- [ ] **Spec** [§6.3 The two hooks](#63-the-two-hooks) — the interfaces, and the four rules.
+- [ ] **Spec** [§6.2 Idempotency](#62-idempotency) — the table of hook positions.
+- [ ] **LLD** [§7.1 `CallHook`: around each `/v1` call](lld.md#71-callhook-around-each-v1-call) — which calls reach which method, and the object ID.
+- [ ] **LLD** [§7.3 Changes to phase 1 code](lld.md#73-changes-to-phase-1-code) — the COM-149 rows.
+- [ ] **LLD** [§3.2 `StripeCalls`](lld.md#32-stripecalls) — `refuse`, `answer`, and a hook that fails.
+- [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the six stub tests of `/v1`.
+- [ ] **LLD** [§3.1 Filter, form and controller](lld.md#31-filter-form-and-controller) — where the label of each operation comes from.
+- [ ] **LLD** [§13 Logs and health](lld.md#13-logs-and-health) — the log field `label`, and how it gets into the line of the call.
+- [ ] **Flows** [§11 Phase 2: the `/v1` hook positions](flows.md#11-phase-2-the-v1-hook-positions) — what phase 2 does at each position.
+- [ ] **Schema** [§6.1 Claim an idempotency key (C5)](schema.md#61-claim-an-idempotency-key-c5) — what the table holds at each position.
+- [ ] **Gate:** I can show where the hook positions are in the code, and what a second call with the same key gets at each one. Then I review.
+
+#### 121-3: Phase 2 can stand around a send
+
+Before you review the PR:
+
+- [ ] **Spec** [§6.3 The two hooks](#63-the-two-hooks) — the interface and its rules.
+- [ ] **LLD** [§7.2 `DeliveryHook`: around each webhook send](lld.md#72-deliveryhook-around-each-webhook-send) — what each method may do.
+- [ ] **LLD** [§7.3 Changes to phase 1 code](lld.md#73-changes-to-phase-1-code) — the COM-152 row.
+- [ ] **LLD** [§10.1 `WebhookSender` (COM-121)](lld.md#101-webhooksender-com-121) — `claimNext` and `record`.
+- [ ] **LLD** [§14 What the code must allow the tests to do](lld.md#14-what-the-code-must-allow-the-tests-to-do) — the last stub test.
+- [ ] **Flows** [§12 Phase 2: the delivery plan](flows.md#12-phase-2-the-delivery-plan) — what phase 2 does with it.
+- [ ] **Gate:** I can show where the delivery hook is in the sender, and why the sender must not touch the event after `false`. Then I review.
 
 #### 119-1: A test makes a call fail
 
@@ -989,7 +986,7 @@ Before you review the PR:
 Before you review the PR:
 
 - [ ] **Flows** [§12 Phase 2: the delivery plan](flows.md#12-phase-2-the-delivery-plan) — the four plans.
-- [ ] **Schema** [§2.3 COM-119: fault rules and journal](schema.md#23-com-119-fault-rules-and-journal) — the columns for the plan.
+- [ ] **Schema** [§2.3 COM-119: fault rules and journal](schema.md#23-com-119-fault-rules-and-journal) — the table for the plan.
 - [ ] **LLD** [§7.2 `DeliveryHook`: around each webhook send](lld.md#72-deliveryhook-around-each-webhook-send) — which method applies which action.
 - [ ] **API** [§6.4 Journal](api.md#64-journal) — the `drop` entry.
 - [ ] **Fault guide** [§8.1 Trigger control: webhooks and the job](../fault-testing.md#81-trigger-control-webhooks-and-the-job) — rules 2 and 5.
@@ -1062,5 +1059,5 @@ Before you review the PR:
 
 | # | Point | Decided by |
 |---|---|---|
-| 1 | Final phase 2 `event` columns, phase 2 classes, journal queries | the design session of COM-119 |
+| 1 | ~~Final phase 2 `event` columns, phase 2 classes, journal queries~~ | Closed on 2027-01-01 (COM-153): [`lld.md`, 7](lld.md#7-the-two-hooks), [`schema.md`, 2.3 and 6.9](schema.md#69-journal-read-com-119) |
 | 2 | The order service still reads a decline from a canceled intent | [COM-137](https://shubhamjagtap.atlassian.net/browse/COM-137) |

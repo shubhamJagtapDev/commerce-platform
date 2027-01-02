@@ -1,0 +1,28 @@
+$kind: http-request
+order: 7000
+url: "{{stripeMockBaseUrl}}/_control/scenarios/{{journalScenario}}/journal"
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      const journal = pm.response.json();
+
+      pm.test('The calls are there in time order, also the rule that is deleted', function () {
+        pm.response.to.have.status(200);
+        const calls = journal.entries.filter((entry) => entry.kind === 'call');
+        pm.expect(calls.map((call) => [call.operation, call.status, call.replayed, call.faultRuleId])).to.eql([
+          ['payment_intent.create', 200, false, null],
+          ['payment_intent.confirm', 429, false, pm.variables.get('journalRuleId')],
+          ['payment_intent.confirm', 200, false, null],
+          ['payment_intent.confirm', 200, true, null],
+        ]);
+      });
+
+      pm.test('Three confirms made exactly one charge', function () {
+        const intentId = pm.variables.get('journalIntentId');
+        pm.expect(journal.objects.paymentIntents).to.eql([{ id: intentId, status: 'succeeded' }]);
+        pm.expect(journal.objects.charges).to.have.length(1);
+        pm.expect(journal.objects.charges[0]).to.include({ paymentIntent: intentId, status: 'succeeded' });
+        pm.expect(journal.objects.refunds).to.eql([]);
+      });

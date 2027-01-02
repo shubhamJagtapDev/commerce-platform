@@ -56,6 +56,14 @@ spring:
     # A migration that waits for a table lock also stops the requests behind it.
     init-sqls: "SET lock_timeout = '3s'"
 
+# The local profile turns both on. /v1 copies Stripe and has no contract of ours, so only the control API is shown.
+springdoc:
+  paths-to-match: /_control/**
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
 logging:
   pattern:
     # "%mdc" shows the log fields. "%replace" removes the empty "{}" when no field is set.

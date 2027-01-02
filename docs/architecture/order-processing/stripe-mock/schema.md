@@ -28,7 +28,7 @@ The schema fixes **what is stored** and **which statements touch it**. How the c
 
 One database, `stripe_mock`, owned by the role `stripe_mock_app` (DEC-007 decision 4). All tables are in one PostgreSQL schema, also named `stripe_mock` (C10). Flyway creates the schema (`spring.flyway.schemas=stripe_mock`).
 
-Solid lines are foreign keys. `journal_entry.fault_rule_id` holds an ID with no foreign key (C11).
+Solid lines are foreign keys. `journal_entry.fault_rule_id` and `event_delivery_plan.rule_id` hold an ID with no foreign key (C11).
 
 ```mermaid
 erDiagram
@@ -37,6 +37,8 @@ erDiagram
     charge ||--o{ refund : "refunded by"
     event ||--o{ webhook_delivery : "sent as"
     fault_rule |o..o{ journal_entry : "fault_rule_id, no FK"
+    event ||--o| event_delivery_plan : "planned by"
+    fault_rule |o..o{ event_delivery_plan : "rule_id, no FK"
 
     payment_intent {
         text id PK "pi_ + 24"
@@ -106,6 +108,13 @@ erDiagram
         smallint response_status
         uuid fault_rule_id "no FK"
     }
+    event_delivery_plan {
+        text event_id PK, FK
+        uuid rule_id "no FK, NULL = no rule"
+        text action "drop, delay, duplicate"
+        integer extra_sends "duplicate only"
+        timestamptz planned_at
+    }
 ```
 
 ### Who adds, writes and reads each table
@@ -120,6 +129,7 @@ erDiagram
 | `webhook_delivery` | COM-121 | webhook sender | journal (COM-119), phase 1 tests |
 | `fault_rule` | COM-119 | `POST /_control/faults`, `DELETE /_control/faults/{id}`, `DELETE /_control/scenarios/{scenario}`, the two hooks (`remaining`) | the two hooks, `GET /_control/faults` |
 | `journal_entry` | COM-119 | the `/v1` hook | `GET /_control/scenarios/{scenario}/journal` |
+| `event_delivery_plan` | COM-119 | the delivery hook | the delivery hook, the journal |
 
 COM-116 and COM-121 are phase 1: you write the code and the migrations (COM-113 grilling Q19). COM-119 is phase 2: Claude adds its own migrations, and changes no phase 1 migration (C9).
 
@@ -436,16 +446,37 @@ CREATE INDEX refund_scenario ON stripe_mock.refund (scenario_label) WHERE scenar
 - **Deliveries are not copied into the journal.** `GET …/journal` reads them from `webhook_delivery`, joined to `event` by `scenario_label`. `event_scenario` serves that join. It is created by COM-119, because phase 1 has no query for it.
 - **Objects of a scenario (D5).** The journal also lists the scenario's intents, charges and refunds, so a test can count "1 charge" directly. `payment_intent_scenario` and `refund_scenario` serve those reads; charges come through their intent.
 
-**Columns that COM-119 adds to `event` (provisional).** The delivery-plan hook needs state that survives a restart. The current plan:
+**The webhook plan (final, COM-153, 2027-01-01).** The delivery hook asks for a rule once for each event. The answer is one row, so it survives a restart.
 
-| Column | Use |
+```sql
+ALTER TABLE stripe_mock.event
+    DROP CONSTRAINT event_delivery_status,
+    ADD CONSTRAINT event_delivery_status CHECK (delivery_status IN ('pending', 'delivered', 'failed', 'dropped'));
+
+CREATE TABLE stripe_mock.event_delivery_plan (
+    event_id    text PRIMARY KEY REFERENCES stripe_mock.event (id),
+    rule_id     uuid,
+    action      text CONSTRAINT event_delivery_plan_action CHECK (action IN ('drop', 'delay', 'duplicate')),
+    extra_sends integer CONSTRAINT event_delivery_plan_extra_sends_positive CHECK (extra_sends > 0),
+    planned_at  timestamptz NOT NULL,
+    CONSTRAINT event_delivery_plan_rule_has_action CHECK ((rule_id IS NULL) = (action IS NULL)),
+    CONSTRAINT event_delivery_plan_extra_sends_iff_duplicate
+        CHECK ((action IS NOT DISTINCT FROM 'duplicate') = (extra_sends IS NOT NULL))
+);
+```
+
+| Row | Meaning |
 |---|---|
-| `delivery_planned_at timestamptz` | The hook was asked once. A `delay` plan must not ask again after the wait. |
-| `extra_sends_remaining integer NOT NULL DEFAULT 0` | `duplicate`: copies still to send after the first 2xx. |
-| `delivery_status` adds `dropped` | `drop`: the event is final with no send. |
-| `delivery_rule_id uuid` (no foreign key) | The rule that shaped the plan (`drop`, `delay` or `duplicate`). The journal shows it on each delivery, and on a dropped event, so a test can prove that the rule was applied (fault guide, invariant 7 and rule 5 of 8.1). |
+| no row | The hook was not asked yet, or the event has no label |
+| `rule_id` is `NULL` | The hook was asked, and no rule matched. It does not ask again |
+| `action = 'delay'` | The wait was applied. The next claim finds the row and sends |
+| `action = 'duplicate'` | `extra_sends` copies follow the first `2xx`. Section 6.8 counts them |
 
-The hook interface is `DeliveryHook` in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). The COM-119 design session makes these columns final. They do not change phase 1 columns.
+- **The row never changes.** The number of sent copies comes from `webhook_delivery`, so no counter can disagree with the rows.
+- **`event` gets no fault column.** It gets only the final status `dropped`, which `event_next_attempt_iff_pending` already covers.
+- **`rule_id` has no foreign key (C11),** because a test can delete the rule. The journal still names it, which proves that the rule was applied (fault guide, rule 5 of 8.1).
+
+The hook interface is `DeliveryHook` in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send).
 
 ## 3. Reply fields with no column
 
@@ -503,6 +534,9 @@ Replays and webhooks do not use this builder for old data. A replay sends the sa
 | A send has a reply or a failure | `webhook_delivery_reply_or_failure` | `CHECK` | — |
 | A rule has a valid action | `fault_rule_action_shape` | `CHECK` | Bean Validation first |
 | `0 ≤ remaining ≤ times` | `fault_rule_remaining_range` | `CHECK` | Decrement in one statement (6.6) |
+| One plan per event | `event_delivery_plan_pkey` | `PRIMARY KEY` | — |
+| A plan has a rule and its action, or neither | `event_delivery_plan_rule_has_action` | `CHECK` | — |
+| A copy count only on `duplicate` | `event_delivery_plan_extra_sends_iff_duplicate` | `CHECK` | — |
 
 ## 5. Indexes and the queries they serve
 
@@ -521,7 +555,9 @@ The plans were checked with `EXPLAIN` on PostgreSQL 18.4 (section 11). The table
 | `webhook_delivery_try_unique (event_id, try_number)` | Unique | try count; deliveries of an event |
 | `fault_rule_match (scenario, operation, created_at, id) WHERE remaining > 0` | Partial | rule match (6.6) |
 | `journal_entry_scenario (scenario_label, occurred_at, id)` | B-tree | journal read |
-| `event_scenario (scenario_label, created_at) WHERE scenario_label IS NOT NULL` | Partial | journal read: deliveries of a scenario |
+| `event_scenario (scenario_label, created_at) WHERE scenario_label IS NOT NULL` | Partial | journal read: deliveries and drops of a scenario |
+| `payment_intent_scenario (scenario_label)`, `refund_scenario (scenario_label)`, both `WHERE scenario_label IS NOT NULL` | Partial | journal read: objects of a scenario |
+| `event_delivery_plan_pkey (event_id)` | Primary key | plan of an event; journal read |
 
 ## 6. Key statements
 
@@ -658,7 +694,9 @@ UPDATE stripe_mock.fault_rule r
 RETURNING r.*;
 ```
 
-One statement finds the oldest matching rule and uses it once. Two concurrent calls cannot both use the last `remaining`: the second waits for the row lock, then sees `remaining = 0` and skips it.
+**In the code:** HQL has no `UPDATE … RETURNING`. So `FaultRuleService.useOldest` runs the `SELECT … FOR NO KEY UPDATE` and the `UPDATE` as two statements in one short transaction (COM-154). The row lock gives the same result.
+
+The lock finds the oldest matching rule and uses it once. Two concurrent calls cannot both use the last `remaining`: the second waits for the row lock, then sees `remaining = 0` and takes the next matching rule, if there is one.
 
 ### 6.7 Startup: remove claims left by a stop
 
@@ -667,6 +705,53 @@ DELETE FROM stripe_mock.idempotency_record WHERE response_status IS NULL;
 ```
 
 This is safe: a claim with no reply proves that 6.2 did not commit, because the reply commits only with the work. It assumes **one stripe-mock process per database**, which is true for `local`, `test` and the test image (DEC-007 decisions 3 and 23).
+
+### 6.8 Copies sent (COM-119)
+
+```sql
+SELECT max(try_number) - min(try_number) FILTER (WHERE reply_status BETWEEN 200 AND 299) AS copies_sent
+  FROM stripe_mock.webhook_delivery
+ WHERE event_id = :event_id;
+```
+
+`NULL` means no `2xx` yet, so a failure is a normal failed try. From the first `2xx`, each later row is a copy. The subtraction is correct, because `try_number` has no gaps: the sender counts the rows while it holds the lock on the event.
+
+### 6.9 Journal read (COM-119)
+
+Six reads in one read-only `REPEATABLE READ` transaction, so that all parts show the same moment.
+
+```sql
+-- call entries
+SELECT * FROM stripe_mock.journal_entry WHERE scenario_label = :label ORDER BY occurred_at, id;
+
+-- delivery entries
+SELECT d.attempted_at, e.id, e.type, d.try_number, d.reply_status, d.failure, p.rule_id
+  FROM stripe_mock.event e
+  JOIN stripe_mock.webhook_delivery d ON d.event_id = e.id
+  LEFT JOIN stripe_mock.event_delivery_plan p ON p.event_id = e.id
+ WHERE e.scenario_label = :label ORDER BY d.attempted_at, d.id;
+
+-- drop entries
+SELECT p.planned_at, e.id, e.type, p.rule_id
+  FROM stripe_mock.event e
+  JOIN stripe_mock.event_delivery_plan p ON p.event_id = e.id
+ WHERE e.scenario_label = :label AND e.delivery_status = 'dropped' ORDER BY p.planned_at, e.id;
+
+-- objects
+SELECT id, status FROM stripe_mock.payment_intent WHERE scenario_label = :label ORDER BY created_at, id;
+
+SELECT ch.id, ch.payment_intent_id, ch.status
+  FROM stripe_mock.charge ch JOIN stripe_mock.payment_intent pi ON pi.id = ch.payment_intent_id
+ WHERE pi.scenario_label = :label ORDER BY ch.created_at, ch.id;
+
+SELECT r.id, ch.payment_intent_id, r.status
+  FROM stripe_mock.refund r JOIN stripe_mock.charge ch ON ch.id = r.charge_id
+ WHERE r.scenario_label = :label ORDER BY r.created_at, r.id;
+```
+
+The code merges the three lists of entries by time, then by ID.
+
+**In the code (COM-155):** the reads are HQL in `JournalEntries`. The plan table and the drop entries come with slice 119-4. Until then, the code runs five of the six reads, and `faultRuleId` of a delivery is `null`.
 
 ## 7. Retention and cleanup
 
@@ -699,7 +784,7 @@ The database starts empty. One Flyway history covers the schema. Migrations neve
 | COM-121 | `V005__add_webhook_delivery.sql` | `event` delivery columns, `event_due`, `webhook_delivery`. Then `UPDATE event SET delivery_status = 'delivered', next_attempt_at = NULL`, so events written before COM-121 are not all sent at its first start |
 | COM-119 | `V006__create_fault_rule.sql` | `fault_rule`, `fault_rule_match` |
 | COM-119 | `V007__create_journal_entry.sql` | `journal_entry`, its index, `event_scenario`, `payment_intent_scenario`, `refund_scenario` |
-| COM-119 | `V008__add_event_delivery_plan.sql` | the provisional `event` columns (section 2.3), final after the COM-119 design session |
+| COM-119 | `V008__create_event_delivery_plan.sql` | `event_delivery_plan`, and the status `dropped` on `event` |
 
 ## 9. Choices made in COM-113
 
@@ -715,14 +800,14 @@ The product owner confirmed each choice in the COM-113 schema session on 2026-12
 | C6 | Scenario label | Stored in phase 1: generated on `payment_intent`, set at create on `refund`, copied on `event` |
 | C7 | Webhook sender claim | Lease on `event.next_attempt_at`; the HTTP call runs with no open transaction |
 | C8 | Refund timers | `refund.auto_change_at`; the next state comes from the current state |
-| C9 | Phase 2 columns | Added by COM-119 migrations only; `try_number` counts every send of an event |
+| C9 | Phase 2 state | Added by COM-119 migrations only; `try_number` counts every send of an event. Since COM-153 the webhook plan has its own table |
 | C10 | Schema name and retention | Schema `stripe_mock`; only `idempotency_record` is cleaned up |
 | C11 | Journal keys | UUIDv7 IDs; `fault_rule_id` with no foreign key |
 
 ## 10. Open points
 
 1. ~~`last_payment_error` on a canceled intent after a decline.~~ Closed on 2026-12-21: Stripe test mode returned `null` after the cancel ([`observed-behaviour.md`](../spikes/stripe/observed-behaviour.md#added-checks-com-113-2026-12-21)). Section 3 says so.
-2. **Provisional `event` columns for the delivery plan** (section 2.3). The hook interface is fixed in [`lld.md`, 7.2](lld.md#72-deliveryhook-around-each-webhook-send). The COM-119 design session makes the columns final.
+2. ~~Provisional `event` columns for the delivery plan.~~ Closed on 2027-01-01 (COM-153): the table `event_delivery_plan` (section 2.3).
 3. ~~`request_hash` parameter order.~~ Closed: [`api.md`](api.md), section 2.5. How Spring binds the form body is in `lld.md`.
 
 ## 11. Verification on PostgreSQL 18.4
@@ -744,3 +829,9 @@ Also checked:
 - `ON CONFLICT DO NOTHING` on an existing claim inserted nothing.
 - `DELETE` of a scenario's rules kept its journal rows.
 - `EXPLAIN` used `fault_rule_match` (with `LockRows`) for 6.6, `event_due` for 6.5, `refund_due` for 6.4, `refund_charge` for the refund total, and `charge_intent_and_id` with `refund_charge` for the refund list. That list plan was for the earlier design with a join. Since COM-147, the list reads the intent, its latest charge and then the refunds, and was not checked again with `EXPLAIN`.
+
+**Added on 2027-01-01 (COM-153).** The migrations `V001` to `V005` and then the COM-119 tables of section 2.3 ran in a `postgres:18.4` container:
+- `event_delivery_plan` refused a `duplicate` with no count, a count with no `duplicate`, and a rule with no action.
+- The query of 6.8 gave `NULL`, 0, 1, 2 after the replies `500`, `200`, `500`, `200`.
+- The delivery and drop reads of 6.9 gave the expected rows. The charge and refund reads ran on empty tables only.
+- Two calls at the same moment, with two rules of one use each: the first used the older rule, and the second used the next one.

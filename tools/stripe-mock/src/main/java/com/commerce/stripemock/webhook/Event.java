@@ -13,7 +13,7 @@ import org.jspecify.annotations.Nullable;
 @Entity
 @Table(name = "event", schema = "stripe_mock")
 @Getter
-class Event {
+public class Event {
 
     @Id
     private String id;
@@ -46,14 +46,14 @@ class Event {
         this.nextAttemptAt = createdAt;
     }
 
-    /** For the lease now, and for a retry later. */
-    void dueAt(Instant time) {
+    /** For the lease now, and for a retry later. A {@link DeliveryHook} uses it for a late event or a copy. */
+    public void dueAt(Instant time) {
         this.deliveryStatus = DeliveryStatus.PENDING;
         this.nextAttemptAt = time;
     }
 
     /** Final. {@code event_next_attempt_iff_pending} allows a next attempt only for a pending event. */
-    void markDelivered() {
+    public void markDelivered() {
         this.deliveryStatus = DeliveryStatus.DELIVERED;
         this.nextAttemptAt = null;
     }

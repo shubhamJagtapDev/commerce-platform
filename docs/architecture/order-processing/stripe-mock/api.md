@@ -504,7 +504,10 @@ Each problem is RFC 9457 `application/problem+json`. The `type` is `urn:commerce
 | `fault-rule-not-found` | 404 | delete of an unknown rule | — |
 | `refund-not-found` | 404 | settle of an unknown refund | — |
 | `refund-not-pending` | 409 | settle of a refund that is not `pending` | — |
+| `not-found` | 404 | an unknown `/_control` path, or a method that the path does not have (COM-153) | — |
 | `internal-error` | 500 | anything else | — |
+
+A body that is not a JSON object gives one violation with the field `body`. An unknown member or a wrong JSON type stops the reading, so only the first one is reported. All other violations come together (COM-154). A member with the value `null` counts as not sent, although the contract does not list `null`.
 
 ### 6.4 Journal
 

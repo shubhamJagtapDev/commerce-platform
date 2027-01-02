@@ -1,0 +1,11 @@
+$kind: http-request
+order: 9000
+url: "{{stripeMockBaseUrl}}/_control/scenarios/{{faultScenario}}"
+method: DELETE
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The scenario has no rules', function () {
+        pm.response.to.have.status(204);
+      });

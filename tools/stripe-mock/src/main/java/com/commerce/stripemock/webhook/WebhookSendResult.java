@@ -5,7 +5,8 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpStatusCode;
 
 /** The end of one webhook send request. Exactly one of {@code status} and {@code failure} is set. */
-record WebhookSendResult(@Nullable Integer status, @Nullable WebhookSendFailure failure, Instant attemptedAt) {
+public record WebhookSendResult(
+        @Nullable Integer status, @Nullable WebhookSendFailure failure, Instant attemptedAt) {
 
     static WebhookSendResult replied(int status, Instant attemptedAt) {
         return new WebhookSendResult(status, null, attemptedAt);
@@ -15,7 +16,7 @@ record WebhookSendResult(@Nullable Integer status, @Nullable WebhookSendFailure 
         return new WebhookSendResult(null, failure, attemptedAt);
     }
 
-    boolean delivered() {
+    public boolean delivered() {
         return status != null && HttpStatusCode.valueOf(status).is2xxSuccessful();
     }
 

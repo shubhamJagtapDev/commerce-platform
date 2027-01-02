@@ -1,0 +1,17 @@
+$kind: http-request
+order: 5000
+url: "{{stripeMockBaseUrl}}/_control/faults?scenario={{faultScenario}}"
+method: GET
+queryParams:
+  - key: scenario
+    value: "{{faultScenario}}"
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('The rule is used up', function () {
+        pm.response.to.have.status(200);
+        const rules = pm.response.json().rules;
+        pm.expect(rules).to.have.length(1);
+        pm.expect(rules[0].remaining).to.eql(0);
+      });

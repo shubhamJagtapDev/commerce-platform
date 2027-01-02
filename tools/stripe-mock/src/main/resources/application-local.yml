@@ -15,3 +15,11 @@ stripe-mock:
   api-key: ${STRIPE_API_KEY:sk_test_stripe_mock}
   webhook:
     signing-secret: ${STRIPE_WEBHOOK_SECRET:whsec_stripe_mock_local}
+
+# http://127.0.0.1:8084/swagger-ui.html
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    enabled: true
+    path: /swagger-ui.html
